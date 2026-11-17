@@ -1,0 +1,12 @@
+{
+  "id": "pp_engine_preview",
+  "version": "0.1.0",
+  "title": "PP Engine Preview",
+  "description": "Engine summary for a first install test. All readings are simulated.",
+  "mguHmi": [
+    "ID8"
+  ],
+  "requires": {
+    "mgu-deploy": "0.7.5"
+  }
+}

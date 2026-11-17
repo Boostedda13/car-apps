@@ -1,0 +1,17 @@
+{
+  "id": "pp_engine_preview",
+  "version": "0.1.0",
+  "title": "PP Engine Preview",
+  "description": "Engine summary for a first install test. All readings are simulated.",
+  "readings": {
+    "Engine speed": "2,850 rpm",
+    "Boost": "0.92 bar",
+    "Power": "132 hp",
+    "Torque": "330 Nm",
+    "Speed": "88 km/h",
+    "Engine oil": "89 °C",
+    "Coolant": "92 °C",
+    "Intake air": "28 °C",
+    "Battery": "14.4 V"
+  }
+}
