@@ -1,7 +1,7 @@
 {
   "id": "pp_engine_preview",
-  "version": "0.1.0",
-  "title": "PP Engine Preview",
+  "version": "0.1.1",
+  "title": "PP DATA",
   "description": "Engine summary for a first install test. All readings are simulated.",
   "mguHmi": [
     "ID8"

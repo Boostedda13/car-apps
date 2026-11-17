@@ -10,15 +10,15 @@ class EnginePreview extends OnlineApp {
         this.stopping = false;
         this.on('initialized', () => {
             if (this.initialization) return;
-            this.initialization = this.setup().catch((error) => console.error('Engine Preview setup:', error.message));
+            this.initialization = this.setup().catch((error) => console.error('PP DATA setup:', error.message));
         });
         this.on('entryPointExecute', (uuid) => {
             if (!this.initialization) return;
             this.initialization.then(() => this.open(uuid))
-                .catch((error) => console.error('Engine Preview open:', error.message));
+                .catch((error) => console.error('PP DATA open:', error.message));
         });
         this.on('shutdown', () => this.stop());
-        this.on('error', (error) => console.error('Engine Preview:', error.message));
+        this.on('error', (error) => console.error('PP DATA:', error.message));
     }
 
     async setup() {
@@ -38,7 +38,7 @@ class EnginePreview extends OnlineApp {
                 await entry.entryPoint.setText(descriptor.textId);
                 await entry.entryPoint.setIcon(descriptor.icon);
             } catch (error) {
-                console.warn('Engine Preview tile resources:', error.message);
+                console.warn('PP DATA tile resources:', error.message);
             }
             await entry.setAvailability('ENABLED');
             this.entryUuid = descriptor.uuid;
@@ -50,7 +50,7 @@ class EnginePreview extends OnlineApp {
             try {
                 await this.registerActive();
             } catch (error) {
-                console.warn('Engine Preview active status:', error.message);
+                console.warn('PP DATA active status:', error.message);
             }
         }
         await this.initialized();
@@ -69,11 +69,11 @@ class EnginePreview extends OnlineApp {
             if (this.initialization) await this.initialization;
             await this.destroyBundles();
         } catch (error) {
-            console.error('Engine Preview shutdown:', error.message);
+            console.error('PP DATA shutdown:', error.message);
         }
         process.exit(0);
     }
 }
 
 const app = new EnginePreview();
-app.start().catch((error) => console.error('Engine Preview start:', error.message));
+app.start().catch((error) => console.error('PP DATA start:', error.message));
