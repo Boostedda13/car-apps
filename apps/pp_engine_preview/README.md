@@ -5,8 +5,8 @@ power, torque, speed, temperatures and voltage. It uses native RHMI text and
 its own `pp_engine_preview` app ID. It has no vehicle-data subscriptions,
 diagnostics, background service or installation hooks.
 
-In MGU Store, choose the `pp-engine-preview` branch of the manually added
-`Boostedda13/car-apps` source. Install **PP DATA** and restart the
+In MGU Store, refresh the manually added `Boostedda13/car-apps` source on
+`main`. Install **PP DATA** and restart the
 head unit when the Store indicates the installation is pending a restart.
 Open the app from All apps to check the Engine page.
 
