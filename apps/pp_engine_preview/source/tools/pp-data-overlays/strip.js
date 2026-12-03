@@ -16,7 +16,6 @@ const PRESS_MS = 950;
 const HANDSHAKE_MS = 6000;
 const FRAME_ACK_MS = 4000;
 const HEAT_SPOTS = { 'driver.wheel': 20, 'driver.heat': 864, 'passenger.heat': 2486 };
-const SEAT_BACKDROP = '#010408';
 const SEAT_LINE_Y = 99;
 const SEAT_GAP = 8;
 
@@ -45,8 +44,7 @@ function drawControl(record, box, slot, heat, pictures, picture, pressed) {
     if (typeof box.key === 'string') {
         if (!pictures || !heat) return;
         if (box.key !== 'driver.wheel') {
-            // Replace the seat artwork inside its own column. The HMI can still draw a glyph and line below us.
-            record.fillRect(x, y + 8, w, HEIGHT - 16, SEAT_BACKDROP);
+            // Keep the HMI visible through the glyph and the gaps between segments.
             record.image(pictures[heat.level > 0 ? 1 : 0], x + 84 - OEM_SIZE / 2, y + 55 - OEM_SIZE / 2, OEM_SIZE, OEM_SIZE);
             if (!heat.level) return;
             const barWidth = (w - (heat.max - 1) * SEAT_GAP) / heat.max;
@@ -155,8 +153,7 @@ function startStrip(createClient, onGesture, onStatus, clock = Date.now) {
 
     function place(control) {
         const { client, box } = control;
-        // Climate Menu and temperature controls belong to the HMI. Each overlay
-        // buffer covers only its own button, even if the compositor ignores alpha.
+        // Climate Menu and temperature controls belong to the HMI and stay outside each overlay surface.
         client.place({ x: box.x, y: TOP + box.y, w: box.w, h: box.h, scale: 1 });
     }
 

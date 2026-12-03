@@ -61,38 +61,42 @@ function bars(canvas, y) {
 }
 
 function assertSeatFrame(client, level) {
-    const clean = new Canvas(SEAT_WIDTH + 2, HEIGHT).clear('#070707');
-    // The neighboring factory controls must stay readable outside the button.
-    clean.fillRect(0, 0, 1, HEIGHT, [...NATIVE, 255]);
-    clean.fillRect(SEAT_WIDTH + 1, 0, 1, HEIGHT, [...NATIVE, 255]);
-    const layered = new Canvas(clean.w, clean.h);
-    layered.blit(clean, 0, 0);
-    // Simulate shifted firmware art and a full native bar at maximum heat.
-    layered.fillRect(16, 24, 32, 40, [...NATIVE, 255]);
-    if (level === 4) {
-        layered.fillRect(1, 106, SEAT_WIDTH, 6, [...NATIVE, 255]);
+    const background = new Canvas(SEAT_WIDTH + 2, HEIGHT).clear('#3a5672');
+    // Contrast beneath the glyph, between the segments, and below the bar.
+    background.fillRect(0, 30, 52, 50, [...NATIVE, 255]);
+    background.fillRect(0, 101, background.w, 16, '#4c9db3');
+    const layered = new Canvas(background.w, HEIGHT).blit(background, 0, 0);
+    const { canvas } = client;
+    layered.blit(canvas, 1, client.placement.y - TOP);
+    for (let y = 0; y < HEIGHT; y++) {
+        for (let x = 0; x < SEAT_WIDTH; x++) {
+            const glyph = x >= 67 && x < 99 && y >= 36 && y < 76;
+            const segment = level > 0 && y >= 99 && y < 107 && x % 32 < 24;
+            const expectedAlpha = segment ? 255 : glyph ? level ? 255 : 153 : 0;
+            const alpha = canvas.d[4 * (y * SEAT_WIDTH + x) + 3];
+            if (alpha !== expectedAlpha) {
+                assert.equal(alpha, expectedAlpha, `level ${level}, seat pixel (${x}, ${y})`);
+            }
+            if (!expectedAlpha) {
+                assert.ok(sameColor(layered, x + 1, y, rgb(background, x + 1, y)));
+            }
+        }
     }
-    layered.blit(client.canvas, 1, client.placement.y - TOP);
-    clean.blit(client.canvas, 1, client.placement.y - TOP);
-    assert.equal(Buffer.compare(Buffer.from(layered.d), Buffer.from(clean.d)), 0,
-        'the mask hides shifted firmware art without blending it into the overlay');
     assert.equal(client.imageCount, 1);
     const glyph = rgb(layered, 85, 55);
     if (level) assert.deepEqual(glyph, HEAT);
-    else assert.ok(Math.min(...glyph) >= 150 && Math.max(...glyph) - Math.min(...glyph) <= 4, 'neutral off icon');
+    else assert.ok(glyph.every((channel, i) => channel > rgb(background, 85, 55)[i]), 'off glyph remains visible');
     const opaqueGlyph = [];
     for (let x = 1; x <= SEAT_WIDTH; x++) {
         if (sameColor(layered, x, 55, glyph)) opaqueGlyph.push(x);
     }
     assert.deepEqual(opaqueGlyph, Array.from({ length: 32 }, (_, index) => index + 68), 'the glyph stays aligned at every level');
-    const stripes = bars(layered, 102);
-    assert.equal(stripes.length, level);
-    assert.ok(stripes.every((width) => width >= 20), 'heat segments retain readable width');
+    assert.deepEqual(bars(layered, 102), Array(level).fill(24), 'heat segments retain readable width');
     assert.deepEqual(rgb(layered, 0, 55), NATIVE);
-    assert.deepEqual(rgb(layered, SEAT_WIDTH + 1, 103), NATIVE);
+    assert.deepEqual(rgb(layered, SEAT_WIDTH + 1, 103), rgb(background, SEAT_WIDTH + 1, 103));
 }
 
-test('confirmed seat presses retain one surface, one glyph and full-width separated heat bars', () => {
+test('seat frames draw one glyph and separated heat bars on a transparent surface at every level', () => {
     const worker = new EventEmitter();
     const requests = [];
     worker.connected = true;

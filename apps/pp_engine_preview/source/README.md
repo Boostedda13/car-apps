@@ -1,6 +1,6 @@
 # PP DATA development
 
-This source builds PP DATA `0.2.25` with PP DATA Overlays `0.1.9`. In MGU Store, add `Boostedda13/PP-ID8-APPS` manually and follow `main`. The Store installs the companion as a dependency. [Personal Store](https://github.com/Boostedda13/PP-ID8-APPS)
+This source builds PP DATA `0.2.26` with PP DATA Overlays `0.1.10`. In MGU Store, add `Boostedda13/PP-ID8-APPS` manually and follow `main`. The Store installs the companion as a dependency. [Personal Store](https://github.com/Boostedda13/PP-ID8-APPS)
 
 Development source, tests, and notes live on `main` in `Boostedda13/car-apps`, under `apps/pp_engine_preview/source`. Change the source there and use the separate Store repository for installable packages.
 
@@ -37,7 +37,7 @@ python3 tests/test_store_package.py
 python3 tools/pp-data-overlays/build.py --out /tmp/pp-data-artifacts --repo-out /tmp/pp-data-store
 ```
 
-The tests cover native tab and button focus, the idle timeout, knob editing and Back, number-first gear display, settings in English and Spanish, shortcut artwork, all four confirmed seat levels and the composite, Settings socket recovery, dashboard recovery, and Store package contents. Before publishing, validate both packages with mgu-deploy. On the target head unit, check both seats from Off through maximum and back, touches beside the buttons, factory temperature and Climate Menu controls, Settings reconnect, and renderer recovery. On-car behavior for the `0.2.25` changes is pending.
+The tests cover native tab and button focus, the idle timeout, knob editing and Back, number-first gear display, settings in English and Spanish, shortcut artwork, seat transparency from Off through maximum, Settings socket recovery, dashboard recovery, and Store package contents. Before publishing, validate both packages with mgu-deploy. On the target head unit, check both seats from Off through maximum and back, including factory artwork visible through the seat overlay. Check touches beside the buttons, factory temperature and Climate Menu controls, Settings reconnect, and renderer recovery. The `0.2.26` transparency update and the M Mode changes introduced in `0.2.25` still need on-car validation.
 
 ## Publishing
 
