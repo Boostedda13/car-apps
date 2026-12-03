@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "id": "pp_engine_preview",
+  "version": "0.2.19",
+  "tree": "package",
+  "mguHmi": [
+    "ID8"
+  ],
+  "modules": [
+    "src/main.js",
+    "src/telemetry.js",
+    "src/engine-config.js",
+    "src/units.js"
+  ],
+  "sdk": [
+    "oap-sdk/src/core/OnlineApp.js",
+    "oap-sdk/src/someip/someipBuilders"
+  ]
+}

@@ -1,0 +1,205 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
+const test = require('node:test');
+const { createController } = require('../tools/pp-data-overlays/service');
+const { defaults } = require('../tools/pp-data-overlays/config');
+const { hitAreas, paint, startStrip } = require('../tools/pp-data-overlays/strip');
+const { Recorder, makeImage, dropImage, play } = require('../package/renderer/kit/record');
+const { Canvas } = require('../package/renderer/kit/canvas');
+const { APP, appPlacement } = require('../package/renderer/dashboard');
+
+const markers = ['M', 'N', 'P', 'A'].map((mark) => ({ mark }));
+const heaters = { 'driver.heat': { level: 3, max: 3 }, 'passenger.heat': { level: 0, max: 3 }, 'driver.wheel': { level: 1, max: 1 } };
+const pending = () => {
+    let finish;
+    const promise = new Promise((resolve) => { finish = resolve; });
+    return { promise, finish };
+};
+
+test('0 to 4 shortcuts and the three OE heater positions leave stock temperature and Climate Menu clear', () => {
+    const x = [[], [1132], [1132, 1617], [1059, 1204, 1617], [1059, 1204, 1544, 1689]];
+    const protectedAreas = [[365, 843], [1386, 1495], [1987, 2465]];
+    for (let count = 0; count <= 4; count++) {
+        assert.deepEqual(hitAreas(count).map((area) => area.x), x[count]);
+        const zones = hitAreas(count, heaters);
+        assert.deepEqual(zones.slice(count).map((area) => area.x), [20, 864, 2486]);
+        assert.ok(zones.every((area) => area.y >= 0 && area.y + area.h <= 120));
+        assert.ok(zones.every((area) => protectedAreas.every(([left, right]) => area.x >= right || area.x + area.w <= left)));
+        for (const area of zones) {
+            assert.ok(zones.every((other) => area === other || area.x >= other.x + other.w || area.x + area.w <= other.x));
+        }
+    }
+});
+
+test('the dashboard surface ends before the factory climate bar while preserving logical coordinates', () => {
+    assert.deepEqual(appPlacement(2880, 960),
+        { x: 0, y: 76, w: 2880, h: 764, scale: 1, ox: 0, oy: -76 });
+    for (const [w, h] of [[2880, 960], [1920, 720], [2879, 960]]) {
+        const bounds = appPlacement(w, h);
+        const top = (h - 960 * bounds.scale) / 2;
+        assert.ok(bounds.y >= top + APP.y * bounds.scale);
+        assert.ok(bounds.y + bounds.h <= top + (APP.y + APP.h) * bounds.scale);
+        const screenY = top + 400 * bounds.scale;
+        assert.ok(Math.abs((screenY - bounds.y - bounds.oy) / bounds.scale - 400) < 1e-6);
+    }
+});
+
+test('both seat heaters keep four distinct illuminated segments at maximum', () => {
+    const icon = makeImage(1, 1, Buffer.alloc(4));
+    try {
+        const climate = { 'driver.heat': { level: 4, max: 4 }, 'passenger.heat': { level: 4, max: 4 } };
+        const areas = hitAreas(0, climate);
+        const icons = { 'driver.heat': [icon, icon], 'passenger.heat': [icon, icon] };
+        const recording = paint(new Recorder(2880, 120), [], areas, null, climate, icons);
+        const canvas = new Canvas(2880, 120);
+        play(recording.words(), canvas);
+        for (const box of areas) {
+            const active = (x) => canvas.d[((box.y + 89) * 2880 + box.x + x) * 4 + 3] > 0;
+            const segments = [];
+            let start;
+            for (let x = 0; x <= box.w; x++) {
+                if (active(x) && start === undefined) start = x;
+                else if (!active(x) && start !== undefined) { segments.push([start, x]); start = undefined; }
+            }
+            assert.equal(segments.length, 4);
+            assert.ok(segments.slice(1).every(([left], i) => left - segments[i][1] >= 8));
+        }
+    } finally { dropImage(icon); }
+});
+
+test('a cold shortcut launches the app, then opens its screen after registration', async () => {
+    const state = defaults();
+    state.count = 1;
+    state.slots[0] = { target: { app: 'sample', state: 3000, offset: 0 }, icon: null };
+    const history = [];
+    let started = false;
+    const hmi = {
+        async open(route) {
+            history.push({ route, at: Date.now() });
+            if (!started) throw Error('screen not registered');
+        },
+        async start(name) {
+            history.push({ name, at: Date.now() });
+            started = true;
+        },
+    };
+    const controller = createController(state, async () => {}, async () => [{ id: 'sample', applet: 20001 }], hmi, () => {});
+    await controller.gesture(0, false);
+    assert.deepEqual(history.map((entry) => entry.name || entry.route.applet), [20001, 'sample', 20001]);
+    assert.ok(history[2].at - history[1].at >= 1400);
+});
+
+test('retains all assignments as shortcut count changes, and publishes only saved updates', async () => {
+    const changes = [];
+    const written = [];
+    const app = { id: 'sample', title: 'Example', applet: 20034, state: 3000, offset: 0 };
+    const controller = createController(defaults(), async (next) => written.push(next), async () => [app], {}, (view) => changes.push(view));
+    controller.start();
+    assert.equal(controller.view().count, 0);
+    for (const count of [1, 2, 3, 4, 0, 4]) {
+        const response = await controller.command({ op: 'count', count });
+        assert.equal(response.state.count, count);
+        assert.equal(written.at(-1).count, count);
+        assert.equal(changes.at(-1).count, count);
+    }
+    assert.equal((await controller.command({ op: 'targets' })).targets.apps[0].id, 'sample');
+    const assigned = await controller.command({ op: 'slot', i: 0, target: { app: 'sample', state: 3000, offset: 0 } });
+    assert.equal(assigned.state.slots[0].title, 'Example');
+    assert.equal((await controller.command({ op: 'icon', i: 0, icon: 'phone' })).state.slots[0].iconName, 'Phone');
+    assert.equal((await controller.command({ op: 'slot', i: 0, target: null })).state.slots[0].empty, true);
+    assert.ok((await controller.command({ op: 'slot', i: 0, target: { state: 45678, applet: 9876 } })).error);
+    assert.equal((await controller.command({ op: 'icons', q: 'phone' })).icons.items[0].name, 'Phone');
+    assert.equal((await controller.command({ op: 'reset' })).state.slots[0].title, 'Media');
+});
+
+test('a competing commit cannot overwrite a write in progress or a stale hold', async () => {
+    const disk = pending();
+    const current = pending();
+    const untilWrite = pending();
+    const hmi = { current: () => current.promise };
+    const controller = createController(defaults(), () => { untilWrite.finish(); return disk.promise; }, async () => [], hmi, () => {});
+    const first = controller.command({ op: 'count', count: 3 });
+    await untilWrite.promise;
+    assert.equal(controller.view().count, 0);
+    assert.equal((await controller.command({ op: 'count', count: 4 })).error, 'Overlays is busy');
+    disk.finish();
+    assert.equal((await first).state.count, 3);
+
+    const holding = controller.gesture(0, true);
+    await controller.command({ op: 'count', count: 2 });
+    current.finish({ state: 1, applet: 4 });
+    await holding;
+    assert.equal(controller.view().count, 2);
+    assert.equal(controller.view().slots[0].title, 'Media');
+});
+
+test('a rejected persistence write leaves the last confirmed count intact', async () => {
+    const controller = createController(defaults(), async () => { throw Error('disk fixture'); }, async () => [], {}, () => {});
+    const response = await controller.command({ op: 'count', count: 4 });
+    assert.ok(response.error);
+    assert.equal(controller.view().count, 0);
+});
+
+test('renderer confines surfaces and touch claims to individual controls and closes them', () => {
+    const recording = new Recorder(2880, 120);
+    const zones = hitAreas(4, heaters);
+    for (let n = 0; n < 10000; n++) paint(recording, markers, zones, n % 4, heaters);
+    assert.equal(recording.buf.byteLength, 65536);
+
+    class RenderFixture extends EventEmitter {
+        connect() {
+            this.ready = true;
+            this.emit('ready', { w: 2880, h: 960 }, { touch: true });
+        }
+        close() { this.closed = true; }
+        place(placement) { this.placement = placement; }
+        claim(rects) { this.claims = rects; }
+        show(value) { this.visible = value; }
+        frame(value) { this.lastFrame = value; }
+    }
+    const clients = [];
+    let now = 0;
+    const actions = [];
+    const createClient = () => {
+        const client = new RenderFixture();
+        clients.push(client);
+        return client;
+    };
+    const strip = startStrip(createClient, (...args) => actions.push(args), () => {}, () => now);
+    try {
+        strip.replace(4, markers, heaters);
+        assert.equal(clients.length, 7);
+        assert.ok(clients.every((client) => !client.visible));
+        now = 16000;
+        strip.replace(4, markers, heaters);
+        zones.forEach(({ x, y, w, h }, i) => {
+            const client = clients[i];
+            assert.deepEqual(client.placement, { x, y: 840 + y, w, h, scale: 1 });
+            assert.deepEqual(client.claims, [{ x: 0, y: 0, w, h }]);
+            assert.ok(client.visible);
+            assert.ok([[365, 843], [1386, 1495], [1987, 2465]].every(([left, right]) => x >= right || x + w <= left));
+        });
+        const first = clients[0];
+        const frame = new Canvas(132, 94);
+        frame.clear('#000000');
+        play(first.lastFrame.words(), frame);
+        assert.equal(frame.d[3], 0, 'unused corners of a button remain transparent');
+        assert.ok(frame.d.some((value, index) => index % 4 === 3 && value > 0), 'the shortcut icon is drawn');
+        first.emit('touch', 'down', 1400, 50);
+        first.emit('touch', 'up', 1400, 50);
+        first.emit('touch', 'down', 21, 50);
+        first.emit('touch', 'up', 21, 50);
+        clients[5].emit('touch', 'down', 36, 50);
+        clients[5].emit('touch', 'up', 36, 50);
+        assert.deepEqual(actions, [[0, false], ['driver.heat', false]]);
+        strip.replace(1, markers, heaters);
+        assert.equal(first.placement.x, hitAreas(1)[0].x);
+        assert.ok(clients.slice(1, 4).every((client) => client.closed && !client.claims.length));
+        strip.replace(0, markers, heaters);
+        assert.equal(clients.filter((client) => client.visible).length, 3);
+        strip.replace(0, markers);
+    } finally { strip.close(); }
+    assert.ok(clients.every((client) => client.closed && !client.visible && !client.claims.length));
+});

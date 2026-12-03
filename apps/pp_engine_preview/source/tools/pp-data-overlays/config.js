@@ -1,0 +1,144 @@
+'use strict';
+
+const fs = require('fs');
+const { promisify } = require('util');
+const { validCount } = require('../../package/data/shortcut-layout');
+const { iconSource } = require('./app-icons');
+
+const open = promisify(fs.open);
+const close = promisify(fs.close);
+const fstat = promisify(fs.fstat);
+const readBytes = promisify(fs.read);
+const rename = promisify(fs.rename);
+const unlink = promisify(fs.unlink);
+const APP_ID = 'pp_engine_preview';
+const APP_ROOT = '/var/opt/public/oap';
+const REGISTRY = APP_ROOT + '/oap_12201/data/apps';
+const ID = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/;
+const ICONS = [
+    { id: 'music', name: 'Media', mark: 'M' },
+    { id: 'navigation', name: 'Navigation', mark: 'N' },
+    { id: 'phone', name: 'Phone', mark: 'P' },
+    { id: 'apps', name: 'All apps', mark: 'A' },
+    { id: 'home', name: 'Home', mark: 'H' },
+    { id: 'climate', name: 'Climate', mark: 'C' },
+    { id: 'screen', name: 'Screen', mark: 'S' },
+];
+const SCREENS = [
+    { title: 'Media', state: 2, applet: 23, icon: 'music' },
+    { title: 'Navigation', state: 1, applet: 32, icon: 'navigation' },
+    { title: 'Phone', state: 24, applet: 34, icon: 'phone' },
+    { title: 'All apps', state: 20, applet: 4, icon: 'apps' },
+    { title: 'Home', state: 20000, applet: 4, icon: 'home' },
+    { title: 'Climate', state: 3, applet: 517, icon: 'climate' },
+];
+
+const index = (value) => Number.isInteger(value) && value >= 0 && value < 4;
+const address = (value) => Number.isInteger(value) && value >= 0 && value <= 0x7fffffff;
+const iconFor = (id) => ICONS.find((icon) => icon.id === id);
+const label = (value) => typeof value === 'string' ? value.replace(/[\x00-\x1f\x7f]/g, '').slice(0, 60) : '';
+
+function target(value) {
+    if (!value || !address(value.state)) return null;
+    if (typeof value.app === 'string' && ID.test(value.app) && [0, 3000].includes(value.offset)) {
+        return { app: value.app, state: value.state, offset: value.offset };
+    }
+    if (address(value.applet)) return { state: value.state, applet: value.applet };
+    return null;
+}
+
+function defaults() {
+    return { count: 0, slots: SCREENS.slice(0, 4).map((item) => ({ target: target(item), icon: null })) };
+}
+
+function config(value) {
+    if (!value || !validCount(value.count) || !Array.isArray(value.slots) || value.slots.length !== 4) {
+        throw new Error('Invalid saved settings');
+    }
+    return { count: value.count, slots: value.slots.map((item) => ({
+        target: target(item && item.target), icon: item && iconFor(item.icon) ? item.icon : null,
+    })) };
+}
+
+function describe(slot, apps) {
+    const t = slot.target;
+    const app = t && t.app ? apps.find((item) => item.id === t.app) : null;
+    const screen = t && !t.app ? SCREENS.find((item) => item.applet === t.applet && item.state === t.state) : null;
+    const title = !t ? '' : (app && app.title) || (screen && screen.title) || t.app || 'Saved screen';
+    const icon = iconFor(slot.icon || (screen && screen.icon) || (t && t.app ? 'apps' : 'screen'));
+    return { title, iconName: slot.icon ? icon.name : '', missing: !!(t && t.app && !app),
+        empty: !t, mark: icon.mark, symbol: icon.id, previewId: !slot.icon && app && app.iconSource ? app.id : '' };
+}
+
+async function readJson(file, limit, owners) {
+    const fd = await open(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    try {
+        const st = await fstat(fd);
+        if (!st.isFile() || st.size > limit || (owners && (!owners.includes(st.uid) || (st.mode & 0o022)))) {
+            throw new Error('Unexpected file: ' + file);
+        }
+        const contents = Buffer.alloc(st.size);
+        let received = 0;
+        while (received < contents.length) {
+            const part = await readBytes(fd, contents, received, contents.length - received, received);
+            if (!part.bytesRead) throw new Error('Short read: ' + file);
+            received += part.bytesRead;
+        }
+        return JSON.parse(contents.toString('utf8').replace(/^\ufeff/, ''));
+    } finally { await close(fd); }
+}
+
+async function registryUid(id, registry = REGISTRY) {
+    const entry = await readJson(registry + '/' + id + '.json', 65536, [0, 12201]);
+    const uid = entry && entry.userId;
+    if (!Number.isInteger(uid) || uid < 12202 || uid >= 65534 || (entry.appId && entry.appId !== id)) {
+        throw new Error('Invalid registered application');
+    }
+    return uid;
+}
+
+async function installedApps() {
+    const names = (await promisify(fs.readdir)(REGISTRY)).filter((name) => name.endsWith('.json') && ID.test(name.slice(0, -5))).slice(0, 150);
+    const apps = [];
+    for (const name of names) {
+        const id = name.slice(0, -5);
+        try {
+            const uid = await registryUid(id);
+            const dir = APP_ROOT + '/oap_' + uid;
+            const rhmi = (await readJson(dir + '/rhmiData/application.json', 65536)).application;
+            if (!rhmi || rhmi.name !== id || !address(rhmi.appletId) || !Array.isArray(rhmi.entryPoints) || !rhmi.entryPoints.length) continue;
+            const ui = await readJson(dir + '/rhmiData/uiDescriptions/ID8/uiDescription.json', 1024 * 1024);
+            const states = Object.keys(ui.containers || {}).map(Number).filter((key) =>
+                address(key) && ui.containers[key] && ui.containers[key].type === 'state');
+            if (!states.length) continue;
+            const app = await readJson(dir + '/source/package.json', 65536).catch(() => ({}));
+            apps.push({ id, title: label(app.productName) || id, state: Math.min(...states),
+                applet: rhmi.appletId, offset: 0, iconSource: iconSource(rhmi, uid) });
+        } catch (error) {
+            // A stale registry entry or app with no ID8 UI has no selectable destination.
+        }
+    }
+    return apps.sort((a, b) => a.title.localeCompare(b.title));
+}
+
+async function load(file) {
+    try { return config(await readJson(file, 8192, [0])); }
+    catch (error) { if (error.code === 'ENOENT') return defaults(); throw error; }
+}
+
+async function save(file, state) {
+    const temp = file + '.next';
+    const fd = await open(temp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | fs.constants.O_NOFOLLOW, 0o600);
+    try {
+        try {
+            await promisify(fs.writeFile)(fd, JSON.stringify(state) + '\n');
+            await promisify(fs.fsync)(fd);
+        } finally { await close(fd); }
+        await rename(temp, file);
+    } catch (error) {
+        await unlink(temp).catch(() => {});
+        throw error;
+    }
+}
+
+module.exports = { APP_ROOT, APP_ID, REGISTRY, ICONS, SCREENS, index, iconFor, target, defaults, describe, readJson, registryUid, installedApps, load, save };

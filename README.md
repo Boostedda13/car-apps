@@ -1,5 +1,7 @@
 # car-apps
 
+PP DATA development is maintained on this fork's `main`. See [PP DATA source, tests, and release notes](apps/pp_engine_preview/README.md). Install releases from [Boostedda13/PP-ID8-APPS](https://github.com/Boostedda13/PP-ID8-APPS).
+
 > [!WARNING]
 > **Not tested on iDrive 7.** These apps and tools have been tested only on iDrive 8, in the emulator and on a real
 > car. Drive Recorder installs on iDrive 7 too; 2.3.5 to 2.3.12 recorded, saved and copied clips on one G20, 2.4.0's

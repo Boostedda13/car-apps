@@ -1,0 +1,70 @@
+import hashlib
+import json
+from pathlib import Path
+import runpy
+import tarfile
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+TOOL = ROOT / "tools/pp-data-overlays"
+
+
+def read_json(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+class StorePackageTest(unittest.TestCase):
+    def test_store_build_stages_matching_runtime_packages(self):
+        build = runpy.run_path(str(TOOL / "build.py"))["build"]
+        source = read_json(ROOT / "mgu-app.json")
+        tool_source = read_json(TOOL / "component.json")
+        with tempfile.TemporaryDirectory(prefix="pp-data-store-test-") as directory:
+            artifacts = Path(directory) / "artifacts"
+            store = Path(directory) / "store"
+            build(artifacts, repo_out=store)
+
+            catalog = read_json(artifacts / "catalog.json")
+            app, companion = catalog["components"]
+            self.assertEqual(catalog["schema"], 2)
+            self.assertEqual((app["id"], app["version"]), (source["id"], source["version"]))
+            self.assertEqual((companion["id"], companion["version"]), (tool_source["id"], tool_source["version"]))
+            self.assertEqual(app["mguHmi"], ["ID8"])
+            self.assertEqual(app["requires"][companion["id"]], companion["version"])
+            for component in (app, companion):
+                artifact = component["artifact"]
+                data = (artifacts / artifact["name"]).read_bytes()
+                self.assertEqual(len(data), artifact["size"])
+                self.assertEqual(hashlib.sha256(data).hexdigest(), artifact["sha256"])
+
+            listing = read_json(store / "mgu-repo.json")
+            self.assertEqual(listing["apps"]["path"], "apps/*")
+            tool, = listing["tools"]
+            self.assertEqual(tool["id"], companion["id"])
+            app_dir = store / "apps" / app["id"]
+            staged_app = read_json(app_dir / "app.json")
+            self.assertEqual(staged_app["version"], app["version"])
+            self.assertEqual(staged_app["requires"], app["requires"])
+            app_archive = app_dir / app["artifact"]["name"]
+            self.assertEqual(app_archive.read_bytes(), (artifacts / app_archive.name).read_bytes())
+            with tarfile.open(app_archive, "r:gz") as archive:
+                members = archive.getnames()
+                self.assertIn("mgu-app.json", members)
+                self.assertIn("src/main.js", members)
+                self.assertIn("package/renderer/tab-controls.js", members)
+                for name in members:
+                    self.assertTrue(name == "mgu-app.json" or name.startswith(("package/", "src/")), name)
+                    self.assertNotIn("/node_modules/", name)
+                    self.assertFalse(name.endswith("/javascript/app.js"), name)
+
+            tool_dir = store / tool["path"]
+            staged_tool = read_json(tool_dir / "component.json")
+            self.assertEqual(staged_tool["version"], companion["version"])
+            self.assertEqual(staged_tool["requires"], companion["requires"])
+            for entry in staged_tool["files"] + staged_tool["units"] + staged_tool["dropins"]:
+                self.assertGreater((tool_dir / entry["from"]).stat().st_size, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

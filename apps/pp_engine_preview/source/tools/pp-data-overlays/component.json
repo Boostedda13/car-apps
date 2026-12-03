@@ -1,0 +1,47 @@
+{
+  "id": "pp-data-overlays",
+  "kind": "tool",
+  "version": "0.1.3",
+  "title": "PP DATA Overlays",
+  "description": "Optional iDrive 8 shortcut strip for PP DATA.",
+  "mguHmi": ["ID8"],
+  "optional": true,
+  "uninstallable": true,
+  "requires": {
+    "mgu-deploy": "0.7.11",
+    "mgu-render": "0.6.10"
+  },
+  "files": [
+    { "path": "tools/pp-data-overlays/app-icons.js", "from": "app-icons.js", "mode": "0644" },
+    { "path": "tools/pp-data-overlays/climate-worker.js", "from": "climate-worker.js", "mode": "0644" },
+    { "path": "tools/pp-data-overlays/climate.js", "from": "climate.js", "mode": "0644" },
+    { "path": "tools/pp-data-overlays/config.js", "from": "config.js", "mode": "0644" },
+    { "path": "tools/pp-data-overlays/navigation-worker.js", "from": "navigation-worker.js", "mode": "0644" },
+    { "path": "tools/pp-data-overlays/navigation.js", "from": "navigation.js", "mode": "0644" },
+    { "path": "tools/pp-data-overlays/oe-icons.js", "from": "oe-icons.js", "mode": "0644" },
+    { "path": "tools/pp-data-overlays/service.js", "from": "service.js", "mode": "0644" },
+    { "path": "tools/pp-data-overlays/strip.js", "from": "strip.js", "mode": "0644" },
+    { "path": "package/data/shortcut-layout.js", "from": "../../package/data/shortcut-layout.js", "mode": "0644" },
+    { "path": "package/renderer/theme.js", "from": "../../package/renderer/theme.js", "mode": "0644" },
+    { "path": "package/renderer/shortcut-icons.js", "from": "../../package/renderer/shortcut-icons.js", "mode": "0644" },
+    { "path": "package/renderer/kit/canvas.js", "from": "../../package/renderer/kit/canvas.js", "mode": "0644" },
+    { "path": "package/renderer/kit/fonts.js", "from": "../../package/renderer/kit/fonts.js", "mode": "0644" },
+    { "path": "package/renderer/kit/record.js", "from": "../../package/renderer/kit/record.js", "mode": "0644" },
+    { "path": "package/renderer/kit/LICENSE", "from": "../../package/renderer/kit/LICENSE", "mode": "0644" },
+    { "path": "package/renderer/kit/SOURCE", "from": "../../package/renderer/kit/SOURCE", "mode": "0644" },
+    { "path": "package/renderer/kit/fonts/NOTICE", "from": "../../package/renderer/kit/fonts/NOTICE", "mode": "0644" },
+    { "path": "package/renderer/kit/fonts/label.json", "from": "../../package/renderer/kit/fonts/label.json", "mode": "0644" },
+    { "path": "package/renderer/kit/fonts/num.json", "from": "../../package/renderer/kit/fonts/num.json", "mode": "0644" },
+    { "path": "package/renderer/kit/fonts/value.json", "from": "../../package/renderer/kit/fonts/value.json", "mode": "0644" }
+  ],
+  "units": [
+    { "name": "pp-data-overlays.service", "from": "systemd/pp-data-overlays.service" }
+  ],
+  "enable": [
+    { "unit": "pp-data-overlays.service", "target": "multi-user.target" }
+  ],
+  "restart": ["pp-data-overlays.service"],
+  "dropins": [
+    { "unit": "mgu-render.service", "name": "50-pp-data-overlays.conf", "from": "systemd/50-pp-data-overlays.conf" }
+  ]
+}

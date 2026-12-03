@@ -1,0 +1,6 @@
+canvas.js, fonts.js, record.js and renderd.js are from the MIT-licensed drawing
+runtime (renderer/kit) in IterioDev Car Data 1.4.1, based on the iDrive App Kit
+(https://github.com/cauliflowermossgrape/idrive7-apps, f277cc9). See LICENSE.
+
+The glyph atlases were baked from the PP DATA owner's supplied typefaces
+with the iDrive App Kit's bake_fonts.py. See fonts/NOTICE.

@@ -1,0 +1,171 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+const { EventEmitter } = require('node:events');
+const test = require('node:test');
+const { iconSource, loadIcon, createAppIcons } = require('../tools/pp-data-overlays/app-icons');
+const { createController, createPreviewQueue, encodePreview } = require('../tools/pp-data-overlays/service');
+const Overlays = require('../package/data/overlays');
+const { ContentGrid } = require('../package/renderer/pages');
+const { defaults } = require('../tools/pp-data-overlays/config');
+const { hitAreas, paint } = require('../tools/pp-data-overlays/strip');
+const { Recorder, dropImage, imageById } = require('../package/renderer/kit/record');
+const { application } = require('../package/rhmiData/application.json');
+
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+const installed = {
+    id: 'pp_engine_preview', title: 'PP DATA', state: 3000, applet: 20200, offset: 0,
+    iconSource: iconSource(application, 12227),
+};
+
+test('reads the actual installed PP DATA icon and renders its texture with no text', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pp-shortcut-icon-'));
+    let picture;
+    try {
+        const asset = installed.iconSource.paths[0];
+        const pathOnUnit = path.join(root, 'oap_12227', ...asset);
+        await fs.mkdir(path.dirname(pathOnUnit), { recursive: true });
+        const ppLogo = path.join(__dirname, '../package', ...asset);
+        await fs.copyFile(ppLogo, pathOnUnit);
+        picture = await loadIcon(installed.iconSource, root);
+        assert.equal(picture.w, 84);
+        assert.equal(picture.h, 84);
+        assert.ok(picture.data.some((red, i, pixels) => i % 4 === 0 && red > 50 &&
+            pixels[i + 2] > pixels[i + 1] + 45 && pixels[i + 3] > 200), 'the PP logo keeps its violet color');
+
+        const controller = createController(defaults(), async () => {}, async () => [installed], {}, () => {});
+        await controller.command({ op: 'count', count: 1 });
+        await controller.command({ op: 'slot', i: 0, target: { app: installed.id, state: installed.state, offset: 0 } });
+        const rec = new Recorder(2880, 120);
+        const view = controller.view();
+        paint(rec, view.slots, hitAreas(1), null, {}, {}, [picture]);
+        assert.deepEqual([...rec.images], [picture.imageId]);
+        assert.equal(rec.atlases.size, 0);
+
+        await fs.unlink(pathOnUnit);
+        await fs.symlink(ppLogo, pathOnUnit);
+        assert.equal(await loadIcon(installed.iconSource, root), null);
+        paint(rec, view.slots, hitAreas(1), null);
+        assert.equal(rec.images, null);
+        assert.equal(rec.atlases.size, 0, 'generic fallback is a drawn glyph');
+    } finally {
+        if (picture) dropImage(picture);
+        await fs.rm(root, { recursive: true, force: true });
+    }
+});
+
+test('uses the new destination’s default icon after a shortcut is reassigned', async () => {
+    const published = [];
+    const controller = createController(defaults(), async () => {}, async () => [installed], {}, (view, icons) => published.push(icons));
+    controller.start();
+    await controller.command({ op: 'count', count: 1 });
+    await controller.command({ op: 'icon', i: 0, icon: 'phone' });
+    await controller.command({ op: 'slot', i: 0, target: { app: installed.id, state: installed.state, offset: 0 } });
+    assert.equal(controller.view().slots[0].iconName, '');
+    assert.deepEqual(published.at(-1), [installed.iconSource]);
+    await controller.command({ op: 'icon', i: 0, icon: 'phone' });
+    assert.deepEqual(published.at(-1), [null]);
+    await controller.command({ op: 'icon', i: 0, icon: null });
+    assert.deepEqual(published.at(-1), [installed.iconSource]);
+});
+
+test('superseded icon loads never update the strip and free both texture allocations', async () => {
+    const loads = [];
+    const changes = [];
+    const releases = [];
+    const manager = createAppIcons((source) => new Promise((resolve) => loads.push({ source, resolve })),
+        (pictures) => changes.push(pictures), (picture) => releases.push(picture));
+    assert.deepEqual(manager.replace([{ uid: 12227 }]), [null]);
+    await settle();
+    assert.deepEqual(manager.replace([{ uid: 12228 }]), [null]);
+    assert.equal(loads.length, 1, 'a second load waits');
+    loads[0].resolve('stale');
+    await settle();
+    assert.deepEqual(changes, []);
+    assert.deepEqual(releases, ['stale']);
+    loads[1].resolve('current');
+    await settle();
+    assert.deepEqual(changes, [['current']]);
+    assert.deepEqual(manager.replace([null, { uid: 12228 }]), [null, 'current']);
+    assert.equal(loads.length, 2, 'moving an icon keeps its existing texture');
+    manager.close();
+    assert.deepEqual(releases, ['stale', 'current']);
+    assert.equal(imageById.size, 0);
+});
+
+test('the settings thumbnail and its lower-bar icon come from the same installed asset', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pp-picker-icons-'));
+    const socket = new EventEmitter();
+    socket.setEncoding = () => {};
+    socket.destroy = () => { socket.destroyed = true; };
+    const sent = [];
+    socket.write = (message) => sent.push(JSON.parse(message));
+    const receive = (reply) => socket.emit('data', JSON.stringify(reply) + '\n');
+    const overlays = new Overlays(() => socket);
+    let picture;
+    try {
+        const asset = installed.iconSource.paths[0];
+        const file = path.join(root, 'oap_12227', ...asset);
+        await fs.mkdir(path.dirname(file), { recursive: true });
+        await fs.copyFile(path.join(__dirname, '../package', ...asset), file);
+        picture = await loadIcon(installed.iconSource, root);
+        const preview = encodePreview(picture);
+        const configured = defaults();
+        configured.count = 1;
+        configured.slots[0] = { target: { app: installed.id, state: installed.state, offset: 0 }, icon: null };
+        const controller = createController(configured, async () => {}, async () => [installed], {}, () => {});
+        await controller.catalog();
+        overlays.enter();
+        receive({ state: controller.view() });
+        assert.deepEqual(sent.pop(), { op: 'previews', seq: 1, ids: [installed.id] });
+        overlays.action('overlay:slot:0');
+        assert.equal(sent.pop().op, 'targets', 'a pending thumbnail never blocks choosing a slot');
+
+        const response = await controller.command({ op: 'targets' });
+        receive(response);
+        assert.equal(overlays.view().items[0].symbol, 'music');
+        receive({ preview: { seq: 0, id: installed.id, image: preview } });
+        assert.equal(overlays.view().previews.size, 0);
+        receive({ preview: { seq: 1, id: installed.id, image: preview } });
+        const grid = new ContentGrid(1);
+        const view = overlays.view();
+        assert.equal(view.items.find((item) => item.label === 'PP DATA').previewId, installed.id);
+        const uiPicture = view.previews.get(installed.id);
+        assert.equal(uiPicture.w, 36);
+        assert.deepEqual(uiPicture.data, Buffer.from(preview.rgba, 'base64'));
+        grid.update({ page: 'settings', pages: [], content: { overlays: view } });
+        assert.deepEqual([...grid.recording.images], [uiPicture.imageId]);
+        assert.equal(view.busy, false);
+        overlays.leave();
+        assert.equal(imageById.has(uiPicture.imageId), false);
+    } finally {
+        overlays.leave();
+        if (picture) dropImage(picture);
+        await fs.rm(root, { recursive: true, force: true });
+    }
+});
+
+test('an old picker page cannot publish thumbnails over a newer page', async () => {
+    const events = [];
+    const work = [];
+    const queue = createPreviewQueue((id) => new Promise((resolve) => work.push({ id, resolve })),
+        (event) => events.push(event));
+    queue.replace({ seq: 1, ids: ['visible', 'abandoned'] });
+    await settle();
+    queue.replace({ seq: 2, ids: ['new', 'new'] });
+    work[0].resolve('old result');
+    await settle();
+    assert.deepEqual(work.map(({ id }) => id), ['visible', 'new']);
+    work[1].resolve('new result');
+    await settle();
+    assert.deepEqual(events, [{ preview: { seq: 2, id: 'new', image: 'new result' } }]);
+    queue.replace({ seq: 3, ids: ['closed'] });
+    await settle();
+    queue.close();
+    work[2].resolve('late');
+    await settle();
+    assert.equal(events.length, 1);
+});

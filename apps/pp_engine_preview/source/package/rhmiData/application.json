@@ -1,0 +1,53 @@
+{
+  "schemaVersion": "1.3.0",
+  "application": {
+    "uuid": "3e0d177f-e8a8-55bd-8823-f2df5cca8fec",
+    "type": "OnlineApp",
+    "name": "pp_engine_preview",
+    "vendor": "custom",
+    "version": "0.2.19",
+    "defaultLanguage": "en_GB",
+    "uiDescriptions": [
+      {
+        "applicationFilePath": "./uiDescriptions/ID8/application.xml",
+        "uiDescriptionFilePath": "./uiDescriptions/ID8/uiDescription.json",
+        "hmi": [
+          "ID8"
+        ]
+      }
+    ],
+    "stringBundleUuid": "d829c408-355b-5901-bd77-41934ab66e65",
+    "resourceBundleUuid": "9a9fc476-3cfa-5ce3-843c-e107ef9786ee",
+    "variantGroups": [
+      {
+        "stringsPath": "./variantGroups/Common/texts",
+        "resourcesPath": "./variantGroups/Common/images",
+        "hmi": [
+          "ID8"
+        ],
+        "brands": [
+          "BMW"
+        ]
+      }
+    ],
+    "entryPoints": [
+      {
+        "name": "pp_engine_preview",
+        "uuid": "c04a4346-ae73-5862-bdb7-ff80961b311a",
+        "textId": "SID_PP_ENGINE_PREVIEW_TITLE",
+        "icon": "pp_engine_preview_icon_0_2_17.png",
+        "insertionStateId": 20974,
+        "insertionFocusId": 2,
+        "insertionMode": "INSERT_BELOW",
+        "insertionOrder": 0,
+        "insertionPriority": 0,
+        "previewType": "NONE",
+        "bookmarkable": true,
+        "private": false,
+        "appearance": "DEFAULT",
+        "isGroupHeader": false,
+        "insertionGroup": 0
+      }
+    ]
+  }
+}

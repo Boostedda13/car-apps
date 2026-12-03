@@ -1,0 +1,4 @@
+MIT-licensed files from cauliflowermossgrape/idrive7-apps at bf4b190f64fe50740657d926b5592070665d2408.
+diag, readonly-diag and sgbd come from kit/runtime. std, useful, the fuel counter and the engine
+catalog come from apps/live_data. The ZF 8HP catalog and decoder in ../egs come from apps/zf8hp.
+See LICENSE for the full notice. PP DATA's pages and scheduler are independent implementations.

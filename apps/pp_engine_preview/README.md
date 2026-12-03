@@ -1,25 +1,7 @@
 # PP DATA
 
-This iDrive 8 test app shows a single Engine page with simulated RPM, boost,
-power, torque, speed, temperatures and voltage. It uses native RHMI text and
-its own `pp_engine_preview` app ID. It has no vehicle-data subscriptions,
-diagnostics, background service or installation hooks.
+Development source, tests, and notes for PP DATA `0.2.19` and PP DATA Overlays `0.1.3` are in the [source directory](source/README.md) on `main`.
 
-In MGU Store, refresh the manually added `Boostedda13/car-apps` source on
-`main`. Install **PP DATA** and restart the
-head unit when the Store indicates the installation is pending a restart.
-Open the app from All apps to check the Engine page.
+Add [Boostedda13/PP-ID8-APPS](https://github.com/Boostedda13/PP-ID8-APPS) to MGU Store and follow `main` to install. The Store updates the Overlays companion with PP DATA.
 
-The source archive follows the [MGU Store source package format](https://github.com/robertnisipeanu/mgu-store/blob/main/docs/PUBLISHING.md#source-packages-mgu-appjson).
-The head unit's deploy tool supplies the OAP SDK during installation.
-
-To rebuild, use Python 3 with Pillow and check out the
-[MIT-licensed iDrive App Kit](https://github.com/cauliflowermossgrape/idrive7-apps/tree/bf4b190f64fe50740657d926b5592070665d2408)
-at `bf4b190`. From the directory containing `build-package.py`:
-
-```sh
-python3 build-package.py /path/to/catalog/app/folder --kit /path/to/idrive7-apps
-```
-
-The app kit is used for its RHMI layout generator and platform manifest. Its
-license is included inside the archive.
+The simulated `0.1.1` installer was retired from this fork's catalog. Its source and archive remain in Git history.
