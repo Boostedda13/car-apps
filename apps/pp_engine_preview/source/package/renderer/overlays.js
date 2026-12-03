@@ -3,10 +3,11 @@
 const { COLOR, FONT, SIZE, METRIC_COLORS, THRESHOLD_COLORS, OVERLAY_COLORS } = require('./theme');
 const { positions } = require('../data/shortcut-layout');
 const { drawShortcutIcon } = require('./shortcut-icons');
+const { drawShiftLights } = require('./shift-light-settings');
 
 const LEFT = 56;
 const RIGHT = 2824;
-const CLIMATE_X = 1524;
+const SHIFT_X = 1524;
 const SHORTCUT_W = 1440;
 const BODY_X = LEFT + 24;
 const BODY_W = SHORTCUT_W - 48;
@@ -52,7 +53,7 @@ function fitText(canvas, text, width, size, options) {
 }
 
 function drawOverlays(canvas, view, targets, t) {
-    const { panel, busy, slots, climateRows, items } = view;
+    const { panel, busy, slots, items } = view;
     const iconCaption = (label, icon, x, y, w, { centered = false, shade = COLOR.text, size = SIZE.compact, font = FONT.label } = {}) => {
         const type = { font };
         const paren = { font: FONT.value };
@@ -79,7 +80,7 @@ function drawOverlays(canvas, view, targets, t) {
             drawShortcutIcon(canvas, icon.symbol, centerX, centerY, shade, 0.76);
         }
     };
-    const button = (id, label, x, y, w, { selected = false, enabled = true, icon, h = 50, accent = SHORTCUT_COLOR } = {}) => {
+    const button = (id, label, x, y, w, { selected = false, enabled = true, icon, h = 50, accent = SHORTCUT_COLOR, adjustment = false } = {}) => {
         if (selected || enabled) canvas.roundRect(x, y, w, h, 8, accent + (selected ? TINT.selected : TINT.control));
         const outline = selected ? accent : accent + (enabled ? TINT.border : TINT.disabled);
         canvas.strokeRoundRect(x, y, w, h, 8, selected ? 4 : 2, outline);
@@ -91,7 +92,11 @@ function drawOverlays(canvas, view, targets, t) {
             const text = fitText(canvas, t(label), w - 20, SIZE.compact, font);
             canvas.text(text, x + w / 2, y + h / 2 + 10, SIZE.compact, shade, font);
         }
-        if (enabled) targets.push({ id: 'overlay:' + id, x, y, w, h });
+        if (enabled) {
+            const target = { id: 'overlay:' + id, x, y, w, h };
+            if (adjustment) { target.adjustment = true; target.repeat = true; }
+            targets.push(target);
+        }
     };
     const text = (label, x, y, width, size, shade = COLOR.text, font) =>
         canvas.text(fitText(canvas, t(label), width, size, font), x, y, size, shade, font);
@@ -105,10 +110,10 @@ function drawOverlays(canvas, view, targets, t) {
         canvas.strokeRoundRect(x, y, w, h, 12, 4, accent);
     };
     const mModeCard = (mode) => {
-        const x = CLIMATE_X + 24;
-        const right = RIGHT - 24;
+        const x = BODY_X;
+        const right = BODY_X + BODY_W;
         const w = right - x;
-        const y = 500;
+        const y = 504;
         const accent = OVERLAY_COLORS.sections.mMode;
         const shared = mode.capability === 'shared';
         const rows = shared ? [['m1', 'M1 / M2 on'], ['off', 'M1 / M2 off']] :
@@ -118,7 +123,7 @@ function drawOverlays(canvas, view, targets, t) {
         const context = [active, M_MODE_LABEL[mode.mode], M_MODE_STATUS[mode.status]].filter(Boolean).join(' · ');
         const statusColor = mode.status === 'request-failed' ? THRESHOLD_COLORS.alarm :
             (mode.status === 'ready' || mode.status === 'unchanged') ? COLOR.text : THRESHOLD_COLORS.warn;
-        card(CLIMATE_X, y, RIGHT - CLIMATE_X, mode.hasSettings ? 160 + rows.length * 52 : HEADER_H, accent);
+        card(LEFT, y, SHORTCUT_W, mode.hasSettings ? 160 + rows.length * 52 : HEADER_H, accent);
         section('M Mode', x, y + 53, 245, accent);
         text(context || 'Ready', right, y + 51, w - 260, SIZE.compact, statusColor, RIGHT_VALUE);
         if (!mode.hasSettings) return;
@@ -163,7 +168,7 @@ function drawOverlays(canvas, view, targets, t) {
         healthy ? METRIC_COLORS.coolant : THRESHOLD_COLORS.warn, RIGHT_VALUE);
 
     const expanded = ['targets', 'icons', 'keyboard'].includes(panel);
-    card(LEFT, TOP, SHORTCUT_W, expanded ? 602 : 364, SHORTCUT_COLOR);
+    card(LEFT, TOP, SHORTCUT_W, expanded ? 602 : panel === 'reset' ? 364 : 272, SHORTCUT_COLOR);
     section('Shortcuts', BODY_X, 269, BODY_W, SHORTCUT_COLOR);
     text('Shortcut count', BODY_X, 324, 350, SIZE.label);
     for (let count = 0; count <= 4; count++) {
@@ -183,28 +188,11 @@ function drawOverlays(canvas, view, targets, t) {
     });
     canvas.fillRect(BODY_X, PICKER_TOP, BODY_W, 2, SHORTCUT_COLOR + TINT.divider);
 
-    const climateW = RIGHT - CLIMATE_X;
-    const climateColor = OVERLAY_COLORS.sections.Climate;
-    card(CLIMATE_X, TOP, climateW, 263, climateColor);
-    section('Climate', CLIMATE_X + 24, 269, climateW - 48, climateColor);
-    climateRows.forEach((row, index) => {
-        const x = CLIMATE_X + 24;
-        const y = 287 + index * 57;
-        const w = climateW - 48;
-        canvas.roundRect(x, y, w, 48, 8, climateColor + TINT.row);
-        canvas.strokeRoundRect(x, y, w, 48, 8, 2, climateColor + TINT.border);
-        canvas.roundRect(x + 9, y + 11, 4, 26, 2, OVERLAY_COLORS.settings[row.key]);
-        const unavailable = row.status === 'Unavailable' || row.status === 'Checking availability';
-        text(row.label, x + 28, y + 34, w - 430, SIZE.label);
-        text(row.status, x + w - 24, y + 34, 380, SIZE.compact, unavailable ? COLOR.disabled : COLOR.text, RIGHT_VALUE);
-    });
     if (panel === 'settings') {
+        text(view.shortcutCount ? 'Hold a shortcut on the strip to save the current screen.' : 'Choose a shortcut count to show slots.',
+            BODY_X, 477, BODY_W, SIZE.compact);
         if (view.mMode) mModeCard(view.mMode);
-        const hint = view.shortcutCount ? 'Tap a slot to choose a destination.' : 'Choose a shortcut count to show slots.';
-        text(hint, BODY_X, 497, BODY_W, SIZE.compact);
-        if (view.shortcutCount) {
-            text('Hold a shortcut on the strip to save the current screen.', BODY_X, 540, BODY_W, SIZE.compact);
-        }
+        drawShiftLights(view.shift, busy, SHIFT_X, TOP, RIGHT - SHIFT_X, { card, section, text, button, targets });
         return;
     }
     if (panel === 'reset') {

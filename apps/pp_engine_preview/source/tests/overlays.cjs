@@ -351,6 +351,64 @@ test('retains all assignments as shortcut count changes, and publishes only save
     assert.equal((await controller.command({ op: 'reset' })).state.slots[0].title, 'Media');
 });
 
+test('the companion starts shift lights from saved settings and applies only committed edits', async () => {
+    const oldSettings = { count: 0, slots: resetSlots() };
+    const writes = [];
+    const changes = [];
+    const configured = [];
+    let closed = false;
+    let factoryLights = false;
+    let failWrite = false;
+    const shift = (changed) => ({
+        configure(settings) { configured.push(settings); },
+        setFactory(value) { factoryLights = value; changed(); },
+        view() { return { own: factoryLights, renderer: 'off' }; },
+        close() { closed = true; },
+    });
+    const start = (initial) => createController(initial, async (next) => {
+        if (failWrite) throw Error('disk fixture');
+        writes.push(next);
+    }, async () => [], {}, (view) => changes.push(view), Date.now, undefined, undefined, shift);
+    const controller = start(oldSettings);
+    controller.start();
+    const edit = (key, value) => controller.command({ op: 'shift', key, value });
+    try {
+        assert.deepEqual(configured, [{ on: false, hud: true, start: 4500, flash: 6500 }]);
+        assert.deepEqual(controller.view().shift.settings, configured[0]);
+        for (const [key, value] of [['auto', true], ['__proto__', 1], ['hud', 1], ['start', 1999],
+            ['flash', 10001], ['start', 4510]]) {
+            assert.equal((await edit(key, value)).error, 'Invalid shift light setting');
+        }
+        assert.equal(writes.length, 0);
+        await edit('on', true);
+        await edit('hud', false);
+        await edit('start', 9000);
+        assert.equal(writes.at(-1).shift.start, 6000);
+        await edit('flash', 3000);
+        assert.deepEqual(configured.at(-1), { on: true, hud: false, start: 2500, flash: 3000 });
+        assert.deepEqual(changes.at(-1).shift.settings, configured.at(-1));
+        assert.deepEqual(writes.at(-1).slots, oldSettings.slots);
+        assert.equal(writes.at(-1).count, oldSettings.count);
+        await edit('flash', 3000);
+        assert.equal(writes.length, 4, 'unchanged settings skip disk and renderer');
+        failWrite = true;
+        assert.equal((await edit('flash', 7000)).error, 'Could not save Overlays settings');
+        assert.equal(controller.view().shift.settings.flash, 3000);
+        assert.equal(configured.length, 5);
+        controller.mModeEvent({ type: 'availability', ready: true });
+        controller.mModeEvent({ type: 'vehicle', awake: true });
+        controller.mModeEvent({ type: 'setup', active: 0, split: true });
+        assert.equal(changes.at(-1).shift.own, true, 'a confirmed MDrive setup identifies factory lights');
+    } finally { controller.close(); }
+    assert.equal(closed, true);
+
+    const restarted = start(writes.at(-1));
+    try {
+        restarted.start();
+        assert.deepEqual(configured.at(-1), writes.at(-1).shift);
+    } finally { restarted.close(); }
+});
+
 test('a competing commit cannot overwrite a write in progress or a stale hold', async () => {
     const disk = pending();
     const current = pending();

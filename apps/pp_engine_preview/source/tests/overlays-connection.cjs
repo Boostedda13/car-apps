@@ -166,3 +166,96 @@ test('reconnecting during picker loading allows a fresh destination and icon req
         overlays.leave();
     }
 });
+
+test('shift-light controls use confirmed companion settings and the visible page', () => {
+    const { overlays, sockets, deliver, ready } = fixture();
+    const settings = { on: false, hud: true, start: 4500, flash: 6500 };
+    const state = { count: 1, slots: [{}, {}, {}, {}], shift: { settings, own: false, renderer: 'connected', layer: 'waiting' } };
+    try {
+        overlays.enter();
+        ready(1);
+        overlays.action('overlay:shift:on:toggle');
+        assert.equal(overlays.view().shift.hasSettings, false);
+        assert.deepEqual(sockets[0].requests, [], 'older companion has no editable shift-light settings');
+        deliver({ update: true, state });
+        assert.equal(overlays.view().shift.layer, 'waiting');
+        assert.equal(overlays.view().shift.renderer, 'connected');
+        for (const [key, choice, value] of [['on', 'toggle', true], ['hud', 'toggle', false], ['start', '+', 4600], ['flash', '-', 6400]]) {
+            overlays.action(`overlay:shift:${key}:${choice}`);
+            assert.deepEqual(sockets[0].requests.shift(), { op: 'shift', key, value });
+            assert.notEqual(overlays.view().shift.settings[key], value, 'the request alone does not apply a value');
+            overlays.action(`overlay:shift:${key}:${choice}`);
+            assert.deepEqual(sockets[0].requests, [], 'pending writes cannot overlap');
+            settings[key] = value;
+            deliver({ state });
+            assert.equal(overlays.view().shift.settings[key], value);
+        }
+        state.shift.own = true;
+        settings.start = settings.flash - 500;
+        deliver({ update: true, state });
+        assert.equal(overlays.view().shift.controls.start.canPlus, false);
+        overlays.action('overlay:shift:hud:toggle');
+        overlays.action('overlay:shift:start:+');
+        assert.deepEqual(sockets[0].requests, []);
+        overlays.action('overlay:slot:0');
+        assert.deepEqual(sockets[0].requests.shift(), { op: 'targets' });
+        deliver({ targets: {} });
+        overlays.action('overlay:shift:on:toggle');
+        assert.deepEqual(sockets[0].requests, [], 'picker never submits settings from the overview');
+    } finally {
+        overlays.leave();
+    }
+});
+
+test('shift RPM drafts save once and expire on settings or socket changes', () => {
+    const { overlays, sockets, deliver, fail } = fixture();
+    const settings = { on: true, hud: true, start: 6000, flash: 6500 };
+    const state = { count: 0, slots: [{}, {}, {}, {}], shift: { settings, renderer: 'connected' } };
+    const begin = () => overlays.startShiftEdit('overlay:shift:flash');
+    try {
+        overlays.enter();
+        deliver({ state });
+        let edit = begin();
+        assert.ok(overlays.rotateShiftEdit(edit, -2));
+        assert.deepEqual(overlays.view().shift.settings, { ...settings, start: 5800, flash: 6300 });
+        state.shift.layer = 'shown';
+        deliver({ update: true, state });
+        assert.equal(overlays.view().shift.editing, 'flash', 'status-only updates preserve the draft');
+        assert.ok(overlays.rotateShiftEdit(edit, 2));
+        assert.deepEqual(overlays.view().shift.settings, settings);
+        overlays.finishShiftEdit(edit, true);
+        assert.deepEqual(sockets[0].requests, [], 'returning to the saved value does not write');
+        edit = begin();
+        overlays.rotateShiftEdit(edit, 1);
+        overlays.finishShiftEdit(edit, false);
+        assert.deepEqual(overlays.view().shift.settings, settings);
+        edit = begin();
+        overlays.rotateShiftEdit(edit, 1);
+        overlays.finishShiftEdit(edit, true);
+        assert.deepEqual(sockets[0].requests.shift(), { op: 'shift', key: 'flash', value: 6600 });
+        deliver({ state });
+        edit = begin();
+        overlays.rotateShiftEdit(edit, 1);
+        settings.start = 5900;
+        deliver({ update: true, state });
+        assert.equal(overlays.view().shift.editing, null);
+        overlays.finishShiftEdit(edit, true);
+        assert.deepEqual(sockets[0].requests, []);
+        edit = begin();
+        overlays.rotateShiftEdit(edit, 1);
+        state.shift.own = true;
+        deliver({ update: true, state });
+        overlays.finishShiftEdit(edit, true);
+        assert.deepEqual(sockets[0].requests, [], 'a change of factory ownership invalidates the draft');
+        edit = begin();
+        overlays.rotateShiftEdit(edit, 1);
+        fail('ECONNRESET');
+        overlays.action('overlay:retry');
+        deliver({ state });
+        assert.equal(overlays.rotateShiftEdit(edit, 1), false);
+        overlays.finishShiftEdit(edit, true);
+        assert.deepEqual(sockets[1].requests, []);
+    } finally {
+        overlays.leave();
+    }
+});

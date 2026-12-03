@@ -103,7 +103,7 @@ class Features {
     pause(keepDialEdit = false) {
         if (!keepDialEdit) this.finishDialEdit(false);
         this.flushSettings();
-        this.overlays.suspend();
+        if (!(keepDialEdit && this.dialEdit && this.dialEdit.shift)) this.overlays.suspend();
         this.faults.cancel();
         this.mhd.cancel();
         this.diagnostics.reset();
@@ -165,7 +165,13 @@ class Features {
     }
 
     startDialEdit(field) {
-        if (this.page !== 'settings' || this.overlays.open || this.dialEdit) return false;
+        if (this.page !== 'settings' || this.dialEdit) return false;
+        if (this.overlays.open) {
+            const shift = this.overlays.startShiftEdit(field);
+            if (!shift) return false;
+            this.dialEdit = { field, shift };
+            return true;
+        }
         const [key, limit] = field.split(':');
         const card = this.display.view().cards.find((item) => item.key === key);
         const value = card && (limit ? card.limits.find((item) => item.key === limit && item.enabled) : card.max);
@@ -179,6 +185,7 @@ class Features {
     rotateDial(detents) {
         const edit = this.dialEdit;
         if (!edit) return false;
+        if (edit.shift) return this.overlays.rotateShiftEdit(edit.shift, detents);
         const action = edit.field + (detents > 0 ? ':+' : ':-');
         let changed = false;
         for (let step = 0; step < Math.abs(detents); step++) {
@@ -192,6 +199,10 @@ class Features {
     finishDialEdit(commit) {
         const edit = this.dialEdit;
         this.dialEdit = null;
+        if (edit && edit.shift) {
+            this.overlays.finishShiftEdit(edit.shift, commit);
+            return;
+        }
         if (!edit || !commit || !edit.changed) return;
         this.display = edit.display;
         this.saveSettings();

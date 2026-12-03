@@ -30,6 +30,7 @@ function state(count) {
             'passenger.heat': { level: 0, max: 3 },
             'driver.wheel': { level: 1, max: 1 },
         },
+        shift: { settings: { on: false, hud: true, start: 4500, flash: 6500 }, renderer: 'off', layer: 'hidden', own: false },
         mMode: {
             settings: { enabled: false, m1: 'sport', m2: 'sport', off: 'road', bootSport: false },
             capability: 'split', active: 1, mode: 'sport', status: 'ready',
@@ -65,7 +66,7 @@ function tap(id) {
 
 function selectByKnob(id) {
     assert(render().has('overlay:' + id), 'missing knob target ' + id);
-    const items = grid.targets.filter(({ id }) => !id.startsWith('page:')).sort((a, b) => a.y - b.y || a.x - b.x);
+    const items = grid.targets.filter(({ id, knobOnly }) => !id.startsWith('page:') && !knobOnly).sort((a, b) => a.y - b.y || a.x - b.x);
     const buttons = items.map((_, index) => Object.assign(new EventEmitter(), { getId: () => index, setProperty() {} }));
     const rhmi = new EventEmitter();
     rhmi.getByName = (name) => name.startsWith('CONTROL_') ? buttons[Number(name.slice(8))] : undefined;
@@ -92,7 +93,8 @@ function checkOverview(language, expected, removed) {
         return canvasText.call(this, label, ...args);
     };
     try {
-        render(language, 'settings-' + language);
+        grid.last = '';
+        render(language);
         for (const label of expected) assert(labels.includes(label), 'missing active section or control: ' + label);
         for (const label of removed) assert(!labels.includes(label), 'obsolete overlay card: ' + label);
     } finally {
@@ -112,14 +114,46 @@ try {
     assert(!render().has('overlay:slot:0'));
     deliver({ state: state(4) });
     assert.strictEqual(overlays.view().busy, false);
-    assert.deepStrictEqual(overlays.view().climateRows.map(({ status }) => status), ['2 / 3', 'Off', '1 / 1']);
-    checkOverview('en', ['Shortcuts', 'Climate', 'Driver seat heat', 'Passenger seat heat', 'Steering wheel heat', 'M Mode',
-        'Link to M1 / M2', 'Start in SPORT', 'M1 on', 'M2 on', 'M1 / M2 off', 'M1 active · SPORT',
-        'SPORT can change driver assistance. Select TRACK in BMW M Mode.'], ['Shift lights']);
-    checkOverview('es', ['Accesos directos', 'Climatización', 'Calor del asiento del conductor', 'Calor del asiento del pasajero',
-        'Calefacción del volante', 'Modo M', 'Vincular a M1 / M2', 'Iniciar en SPORT', 'M1 activado', 'M2 activado',
-        'M1 / M2 desactivados', 'M1 activo · SPORT', 'SPORT puede cambiar la asistencia al conductor. Selecciona TRACK en el Modo M de BMW.'],
-        ['Luces de cambio', 'M Mode', 'Shift lights']);
+    checkOverview('en', ['Shortcuts', 'M Mode', 'Shift lights', 'Lights start at', 'All flash at', 'Head-up display',
+        'Signal source', 'Cluster renderer', '4500 rpm', '6500 rpm', 'Link to M1 / M2', 'Start in SPORT',
+        'M1 on', 'M2 on', 'M1 / M2 off', 'M1 active · SPORT',
+        'SPORT can change driver assistance. Select TRACK in BMW M Mode.'],
+        ['Climate', 'Driver seat heat', 'Passenger seat heat', 'Steering wheel heat']);
+    checkOverview('es', ['Accesos directos', 'Modo M', 'Luces de cambio', 'Encender luces a', 'Parpadear todas a',
+        'Pantalla frontal', 'Fuente de la señal', 'Renderizador del cuadro', 'Vincular a M1 / M2',
+        'Iniciar en SPORT', 'M1 activado', 'M2 activado', 'M1 / M2 desactivados', 'M1 activo · SPORT',
+        'SPORT puede cambiar la asistencia al conductor. Selecciona TRACK en el Modo M de BMW.'],
+        ['Climatización', 'Calor del asiento del conductor', 'Calor del asiento del pasajero', 'Calefacción del volante',
+            'Shift lights', 'Lights start at', 'All flash at', 'Head-up display', 'Cluster renderer', 'Signal source']);
+
+    const shiftChanged = state(4);
+    for (const [id, key, value] of [
+        ['on:toggle', 'on', true], ['start:+', 'start', 4600], ['flash:-', 'flash', 6400], ['hud:toggle', 'hud', false],
+    ]) {
+        const target = 'shift:' + id;
+        if (key === 'on' || key === 'flash') selectByKnob(target);
+        else tap(target);
+        assert.deepStrictEqual(requests.pop(), { op: 'shift', key, value });
+        assert(!render().has('overlay:' + target), 'prevent duplicate input until the service confirms the update');
+        shiftChanged.shift.settings[key] = value;
+        deliver({ state: shiftChanged });
+        assert.strictEqual(overlays.view().shift.settings[key], value);
+    }
+    shiftChanged.shift.settings.start = 2000;
+    shiftChanged.shift.settings.flash = 10000;
+    shiftChanged.shift.renderer = 'missing';
+    deliver({ state: shiftChanged });
+    assert(!render().has('overlay:shift:start:-'));
+    assert(!render().has('overlay:shift:flash:+'));
+    checkOverview('en', ['Not installed', 'Requires Cluster renderer 0.3.6 or newer.'], []);
+    shiftChanged.shift.own = true;
+    shiftChanged.shift.layer = 'factory';
+    deliver({ state: shiftChanged });
+    checkOverview('en', ['Factory shift lights'], ['Head-up display']);
+    assert(!render().has('overlay:shift:hud:toggle'));
+    const editTargets = grid.targets.filter(({ knobOnly }) => knobOnly);
+    assert.deepStrictEqual(editTargets.map(({ field }) => field), ['overlay:shift:start', 'overlay:shift:flash']);
+    deliver({ state: state(4) });
 
     tap('m-mode:m1:track');
     assert.deepStrictEqual(requests.pop(), { op: 'm-mode', key: 'm1', value: 'track' });
@@ -176,16 +210,28 @@ try {
     }
     const oldTool = state(4);
     delete oldTool.mMode;
+    delete oldTool.shift;
     deliver({ state: oldTool });
     assert.strictEqual(overlays.view().mMode.capability, 'unavailable');
+    assert(![...render()].some((id) => id.includes('overlay:shift:')));
+    checkOverview('en', ['Update PP DATA Overlays'], []);
     assert(!render().has('overlay:m-mode:enabled:toggle'));
     overlays.action('overlay:m-mode:enabled:toggle');
     assert.strictEqual(requests.length, 0);
-    deliver({ state: state(4) });
-
+    const factoryOverview = state(4);
+    factoryOverview.shift.own = true;
+    deliver({ state: factoryOverview });
+    render('en', 'settings-factory-en');
+    const customOverview = state(4);
+    Object.assign(customOverview.mMode, { capability: 'unavailable', active: null, mode: null, status: 'unavailable' });
+    customOverview.shift.settings.on = true;
+    customOverview.shift.renderer = 'connected';
+    deliver({ state: customOverview });
+    render('en', 'settings-en');
+    render('es', 'settings-es');
     tap('slot:0');
     assert.deepStrictEqual(requests.pop(), { op: 'targets' });
-    assert(![...render()].some((id) => id.startsWith('overlay:m-mode:')));
+    assert(![...render()].some((id) => id.startsWith('overlay:m-mode:') || id.includes('overlay:shift:')));
     const bmw = ['Media', 'Navigation', 'Phone', 'All apps', 'Home', 'Climate'].map((title, i) =>
         ({ title, state: 20 + i, applet: 4 }));
     const apps = ['PP DATA', 'Reverse Camera', 'Diagnostics', 'Torque Display', 'Spotify', 'Weather', 'Trip Monitor'].map((title, i) =>
@@ -193,7 +239,6 @@ try {
     deliver({ targets: { bmw, apps } });
     render('en', 'picker-en');
     render('es', 'picker-es');
-    assert.deepStrictEqual(overlays.view().climateRows.map(({ status }) => status), ['2 / 3', 'Off', '1 / 1']);
     tap('page:next');
     assert.strictEqual(overlays.view().items.length, 1);
     tap('page:previous');

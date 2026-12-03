@@ -2,6 +2,7 @@
 
 const net = require('net');
 const { validCount, PREVIEW_SIZE, PREVIEW_LIMIT } = require('./shortcut-layout');
+const { parseSettings: parseShift, changeSetting, RPM_LIMITS } = require('./shift-settings');
 const { makeImage, dropImage } = require('../renderer/kit/record');
 
 const SERVICE = '/run/pp-data-overlays/ctl.sock';
@@ -10,11 +11,8 @@ const FIRST_RETRY = 1000;
 const MAX_RETRY = 8000;
 const MAX_REPLY = 512 * 1024;
 const TARGET_PAGE = PREVIEW_LIMIT - 4;
-const CLIMATE = [
-    ['Driver seat heat', 'driver.heat'],
-    ['Passenger seat heat', 'passenger.heat'],
-    ['Steering wheel heat', 'driver.wheel'],
-];
+const SHIFT_RENDERERS = ['off', 'missing', 'connecting', 'connected', 'disconnected'];
+const SHIFT_LAYERS = ['hidden', 'waiting', 'shown', 'suspended', 'stalled', 'error', 'factory'];
 const M_MODES = ['road', 'sport', 'track'];
 const M_CAPABILITIES = ['checking', 'unavailable', 'shared', 'split'];
 const M_STATUS = ['ready', 'checking', 'unavailable', 'unchanged', 'requested', 'use-factory-track', 'request-failed'];
@@ -28,12 +26,22 @@ function connectStatus(error) {
         ? 'PP DATA Overlays access denied' : 'PP DATA Overlays service unavailable';
 }
 
-function climateStatus(climate, key) {
-    if (!object(climate) || climate[key] === undefined) return 'Checking availability';
-    const control = climate[key];
-    if (!object(control) || !Number.isInteger(control.level) || !Number.isInteger(control.max) ||
-        control.max < 1 || control.level < 0 || control.level > control.max) return 'Unavailable';
-    return control.level === 0 ? 'Off' : control.level + ' / ' + control.max;
+function shiftState(value) {
+    const state = object(value) ? value : {};
+    const settings = parseShift(state.settings);
+    return {
+        settings,
+        hasSettings: !!object(state.settings) && Object.keys(settings).every((key) => settings[key] === state.settings[key]),
+        own: state.own === true,
+        renderer: SHIFT_RENDERERS.includes(state.renderer) ? state.renderer : 'unavailable',
+        layer: SHIFT_LAYERS.includes(state.layer) ? state.layer : 'hidden',
+    };
+}
+
+function stepShift(settings, key, steps) {
+    const { min, max, step } = RPM_LIMITS[key];
+    const value = Math.max(min, Math.min(max, settings[key] + steps * step));
+    return changeSetting(settings, key, value);
 }
 
 function mModeState(state) {
@@ -124,6 +132,7 @@ class Overlays {
 
     disconnect() {
         this.clearPending();
+        this.shiftEdit = null;
         const socket = this.socket;
         this.socket = null;
         this.current = null;
@@ -242,7 +251,12 @@ class Overlays {
             return;
         }
         if (object(state) && validCount(state.count) && Array.isArray(state.slots) && state.slots.length === 4 && state.slots.every(object)) {
-            this.current = state;
+            const shift = shiftState(state.shift);
+            if (this.shiftEdit && (!shift.hasSettings || this.current.shift.own !== shift.own ||
+                Object.keys(shift.settings).some((key) => shift.settings[key] !== this.current.shift.settings[key]))) {
+                this.shiftEdit = null;
+            }
+            this.current = Object.assign({}, state, { shift });
             this.status = '';
             this.retryAt = 0;
             this.retryDelay = FIRST_RETRY;
@@ -313,6 +327,41 @@ class Overlays {
         if (mode.settings[key] !== value) this.send({ op: 'm-mode', key, value });
     }
 
+    changeShift(key, choice) {
+        const { hasSettings, settings, own } = this.current.shift;
+        if (!hasSettings) return;
+        if ((key === 'on' || (key === 'hud' && !own)) && choice === 'toggle') {
+            this.send({ op: 'shift', key, value: !settings[key] });
+        } else if ((key === 'start' || key === 'flash') && (choice === '+' || choice === '-')) {
+            const next = stepShift(settings, key, choice === '+' ? 1 : -1);
+            if (next && next[key] !== settings[key]) this.send({ op: 'shift', key, value: next[key] });
+        }
+    }
+
+    startShiftEdit(field) {
+        if (!this.open || this.panel !== 'settings' || !this.current || !this.current.shift.hasSettings ||
+            this.pending || this.shiftEdit || (field !== 'overlay:shift:start' && field !== 'overlay:shift:flash')) return null;
+        this.shiftEdit = { key: field.slice('overlay:shift:'.length), draft: this.current.shift.settings };
+        return this.shiftEdit;
+    }
+
+    rotateShiftEdit(edit, steps) {
+        if (edit !== this.shiftEdit || !Number.isInteger(steps) || !steps) return false;
+        const key = edit.key;
+        const next = stepShift(edit.draft, key, steps);
+        if (!next || next[key] === edit.draft[key]) return false;
+        // Preview both thresholds as a single edit relative to the last confirmed settings.
+        edit.draft = changeSetting(this.current.shift.settings, key, next[key]);
+        return true;
+    }
+
+    finishShiftEdit(edit, commit) {
+        if (edit !== this.shiftEdit) return;
+        this.shiftEdit = null;
+        const { key, draft } = edit;
+        if (commit && draft[key] !== this.current.shift.settings[key]) this.send({ op: 'shift', key, value: draft[key] });
+    }
+
     applyAction(id) {
         if (id === 'overlay:back') { this.leave(); return; }
         if (id === 'overlay:retry') {
@@ -329,7 +378,9 @@ class Overlays {
         if (!this.current || this.pending) return;
         const [, command, a, b] = id.split(':');
         const number = Number(a);
-        if (command === 'm-mode' && this.panel === 'settings') {
+        if (command === 'shift' && this.panel === 'settings') {
+            this.changeShift(a, b);
+        } else if (command === 'm-mode' && this.panel === 'settings') {
             this.changeMMode(a, b);
         } else if (command === 'count' && this.panel === 'settings' && validCount(number)) {
             if (number !== this.current.count) this.send({ op: 'count', count: number });
@@ -397,9 +448,15 @@ class Overlays {
             missing: slot.missing === true, empty: slot.empty === true,
             symbol: slot.empty ? 'add' : caption(slot.symbol) || 'apps', previewId: previewId(slot.previewId),
         }));
-        view.climateRows = CLIMATE.map(([label, key]) => ({
-            key, label, status: climateStatus(state.climate, key),
-        }));
+        const settings = this.shiftEdit ? this.shiftEdit.draft : state.shift.settings;
+        const controls = {};
+        for (const key of ['start', 'flash']) {
+            controls[key] = {
+                canMinus: state.shift.hasSettings && stepShift(settings, key, -1)[key] !== settings[key],
+                canPlus: state.shift.hasSettings && stepShift(settings, key, 1)[key] !== settings[key],
+            };
+        }
+        view.shift = Object.assign({}, state.shift, { settings, controls, editing: this.shiftEdit ? this.shiftEdit.key : null });
         view.mMode = mModeState(state.mMode);
         view.items = this.items().map((item) => ({ label: item.label, symbol: item.symbol, previewId: item.previewId }));
         view.previewRevision = this.previewRevision;

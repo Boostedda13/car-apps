@@ -39,10 +39,7 @@ const THRESHOLD_COLORS = { warn: PALETTE.warning, alarm: PALETTE.alarm };
 
 const OVERLAY_COLORS = {
     sections: {
-        Shortcuts: PALETTE.teal, Climate: PALETTE.blue, mMode: PALETTE.orange,
-    },
-    settings: {
-        'driver.heat': PALETTE.red, 'passenger.heat': PALETTE.red, 'driver.wheel': PALETTE.red,
+        Shortcuts: PALETTE.teal, shiftLights: PALETTE.blue, mMode: PALETTE.orange,
     },
     strip: {
         heat: PALETTE.red, heatTrack: '#363636', climateBarBackground: '#010408',

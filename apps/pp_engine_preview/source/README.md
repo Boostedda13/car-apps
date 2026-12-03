@@ -1,6 +1,6 @@
 # PP DATA development
 
-This source builds PP DATA `0.2.28` with PP DATA Overlays `0.1.12`. In MGU Store, add `Boostedda13/PP-ID8-APPS` manually and follow `main`. The Store installs the companion as a dependency. [Personal Store](https://github.com/Boostedda13/PP-ID8-APPS)
+This source builds PP DATA `0.2.29` with PP DATA Overlays `0.1.13`. In MGU Store, add `Boostedda13/PP-ID8-APPS` manually and follow `main`. The Store installs the companion as a dependency. [Personal Store](https://github.com/Boostedda13/PP-ID8-APPS)
 
 Development source, tests, and notes live on `main` in `Boostedda13/car-apps`, under `apps/pp_engine_preview/source`. Change the source there and use the separate Store repository for installable packages.
 
@@ -18,6 +18,7 @@ Development source, tests, and notes live on `main` in `Boostedda13/car-apps`, u
 - Settings keeps the unit and language selections, gauge limits, optional warning and alarm thresholds, MHD strip, and Overlays. Use the shared palette, font roles, and sizes in [theme.js](package/renderer/theme.js). PP DATA uses a black background, vivid metric labels and bars, white values, clear borders, and compact left-aligned settings. Labels use the bold italic atlas and values use the bold atlas. Keep the required glyphs when updating the atlases.
 - The Engine overlay can show the MHD controls when enabled. The knob focuses and selects the enabled Map, Exhaust, and Max Cooling buttons using the same vehicle-state checks as touch. Spanish mode shows `Jomar's G80` on Engine. With no saved shortcut settings, the companion starts with one PP DATA icon centered left of Climate Menu. Settings → Overlays supports zero to four active shortcuts. At four of four, each seat shows four separate red bars with a dark divider across each gap where the underlying climate-bar accent can show through. [Overlay behavior and display placement](tools/pp-data-overlays/README.md)
 - Settings → Overlays includes an M Mode card for the steering-wheel M1 and M2 buttons. The companion applies saved ROAD and SPORT mappings on confirmed setup changes, including while PP DATA is closed. Linking and startup SPORT are opt-in. Select TRACK through BMW M Mode. [M Mode behavior](tools/pp-data-overlays/README.md#m-mode)
+- Shift lights can appear in the cluster and optionally on the HUD of a supported iDrive 8 vehicle. Enable them in Settings → Overlays and choose the start and flash RPM. The feature uses Robert Nisipeanu’s optional Cluster renderer. Cars reporting factory M lights use their own display. [Shift-light settings](tools/pp-data-overlays/README.md#shift-lights)
 
 ## Source map
 
@@ -28,6 +29,7 @@ Development source, tests, and notes live on `main` in `Boostedda13/car-apps`, u
 | Diagnostic transport, fault UI, and MHD command routing | [TASU transport](package/data/kit/readonly-diag.js), [faults.js](package/data/faults.js), [mhd.js](package/data/mhd.js) |
 | Drawing, controller focus, and appearance | [dashboard.js](package/renderer/dashboard.js), [pages.js](package/renderer/pages.js), [tab-controls.js](package/renderer/tab-controls.js), [dial.js](package/renderer/dial.js), [theme.js](package/renderer/theme.js) |
 | Persistent shortcuts and heat indicators | [companion service](tools/pp-data-overlays/service.js), [strip.js](tools/pp-data-overlays/strip.js) |
+| Shift lights and cluster/HUD output | [Settings](package/data/shift-settings.js), [controller](tools/pp-data-overlays/shift-lights.js), [renderer](tools/pp-data-overlays/shift-renderer.js), [vehicle worker](tools/pp-data-overlays/shift-worker.js) |
 | M Mode state and vehicle worker | [m-mode.js](tools/pp-data-overlays/m-mode.js), [m-mode-worker.js](tools/pp-data-overlays/m-mode-worker.js) |
 
 Live values combine vehicle subscriptions and diagnostic reads. The diagnostic catalog uses OBD `0x01` and UDS `0x22` for opt-in reads, with response decoding in the catalog and EGS modules. Fault scans and MHD actions share the TASU diagnostic transport and retain their own authorization and cancellation checks. Keep requests scoped to the foreground page and keep operation generation checks around asynchronous work.

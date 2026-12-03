@@ -4,6 +4,7 @@ const fs = require('fs');
 const net = require('net');
 const { promisify } = require('util');
 const { validCount, PREVIEW_SIZE, PREVIEW_LIMIT } = require('../../package/data/shortcut-layout');
+const { parseSettings: parseShift, changeSetting: changeShift } = require('../../package/data/shift-settings');
 const record = require('../../package/renderer/kit/record');
 const { Canvas } = require('../../package/renderer/kit/canvas');
 const { APP_ROOT, APP_ID, SCREENS, ICONS, index, iconFor, target, resetSlots, shortcutArtwork,
@@ -11,6 +12,7 @@ const { APP_ROOT, APP_ID, SCREENS, ICONS, index, iconFor, target, resetSlots, sh
 const navigation = require('./navigation');
 const { createMMode, parseSettings: parseMMode, settingPatch: mModePatch } = require('./m-mode');
 const createMModeTransport = require('./m-mode-transport');
+const { createShiftLights } = require('./shift-lights');
 const { APP, startStrip } = require('./strip');
 const { scan: scanHeatIcons, makeIcons, dropIcons } = require('./oe-icons');
 const { loadIcon, createAppIcons } = require('./app-icons');
@@ -64,12 +66,12 @@ function encodePreview(picture) {
     return { w, h, rgba: Buffer.from(canvas.d).toString('base64') };
 }
 
-function createController(initial, write, scan, hmi, changed, clock = Date.now, resolveApp, requestMode = () => false) {
-    let state = Object.assign({}, initial, { mMode: parseMMode(initial.mMode) });
+function createController(initial, write, scan, hmi, changed, clock = Date.now, resolveApp, requestMode = () => false,
+    shiftFactory = createShiftLights) {
+    let state = Object.assign({}, initial, { mMode: parseMMode(initial.mMode), shift: parseShift(initial.shift) });
     let ready = false;
     let stopped = false;
-    let updating = false;
-    let updatingMode = false;
+    let pendingSettings = null;
     let gesturing = false;
     let settling;
     let apps = [];
@@ -79,7 +81,11 @@ function createController(initial, write, scan, hmi, changed, clock = Date.now, 
     let renderStatus = 'connecting';
     let navigationStatus = 'unknown';
     let climate = {};
-    const mMode = createMMode(publish, (mode) => !stopped && !updatingMode && requestMode(mode));
+    const shift = shiftFactory(publish);
+    const mMode = createMMode((snapshot) => {
+        if (snapshot.capability === 'shared' || snapshot.capability === 'split') shift.setFactory(true);
+        publish();
+    }, (mode) => !stopped && !(pendingSettings && pendingSettings.mMode) && requestMode(mode));
     mMode.configure(state.mMode);
 
     function iconSource(id) {
@@ -98,7 +104,8 @@ function createController(initial, write, scan, hmi, changed, clock = Date.now, 
 
     function view() {
         return { count: state.count, iconPreviews: true, slots: state.slots.map((slot) => describe(slot, apps)),
-            render: renderStatus, navigation: navigationStatus, notice, climate, mMode: mMode.view() };
+            render: renderStatus, navigation: navigationStatus, notice, climate, mMode: mMode.view(),
+            shift: Object.assign({}, shift.view(), { settings: Object.assign({}, state.shift) }) };
     }
 
     async function catalog(refresh = false) {
@@ -166,11 +173,10 @@ function createController(initial, write, scan, hmi, changed, clock = Date.now, 
     }
 
     async function writeChange(previous, next) {
-        if (stopped || updating || state !== previous) return { error: 'Overlays is busy' };
-        updating = true;
-        updatingMode = next.mMode !== undefined;
+        if (stopped || pendingSettings || state !== previous) return { error: 'Overlays is busy' };
+        pendingSettings = next;
         // A replacement shortcut supersedes any delayed launch from the old settings.
-        if (!updatingMode) finishSettle(false);
+        if (next.slots) finishSettle(false);
         const merged = Object.assign({}, previous, next);
         try {
             await write(merged);
@@ -179,10 +185,13 @@ function createController(initial, write, scan, hmi, changed, clock = Date.now, 
         } catch (error) {
             console.warn('PP DATA settings:', error.message);
             return { error: 'Could not save Overlays settings' };
-        } finally { updating = updatingMode = false; }
+        } finally { pendingSettings = null; }
         if (stopped) return { error: 'PP DATA Overlays service unavailable' };
         if (next.mMode !== undefined) mMode.configure(merged.mMode);
-        else publish();
+        else {
+            if (next.shift && ready) shift.configure(next.shift);
+            publish();
+        }
         return { state: view() };
     }
 
@@ -199,6 +208,12 @@ function createController(initial, write, scan, hmi, changed, clock = Date.now, 
             return { icons: { items: ICONS.filter(({ name }) => name.toLowerCase().includes(query)), pages: 1, page: 0 } };
         }
         const before = state;
+        if (op === 'shift') {
+            const settings = changeShift(before.shift, message.key, message.value);
+            if (!settings) return { error: 'Invalid shift light setting' };
+            if (settings === before.shift) return { state: view() };
+            return writeChange(before, { shift: settings });
+        }
         if (op === 'm-mode') {
             const patch = mModePatch(message.key, message.value);
             if (!patch) return { error: 'Invalid M Mode setting' };
@@ -234,10 +249,11 @@ function createController(initial, write, scan, hmi, changed, clock = Date.now, 
     }
 
     async function gesture(i, held) {
-        if (stopped || gesturing || (updating && !updatingMode) || !index(i) || i >= state.count) return;
+        if (stopped || gesturing || (pendingSettings && pendingSettings.slots) || !index(i) || i >= state.count) return;
         gesturing = true;
         const before = state;
-        const current = () => !stopped && (!updating || updatingMode) && state.count === before.count && state.slots === before.slots;
+        const current = () => !stopped && !(pendingSettings && pendingSettings.slots) &&
+            state.count === before.count && state.slots === before.slots;
         let confirmed = true;
         try {
             if (held) {
@@ -296,7 +312,7 @@ function createController(initial, write, scan, hmi, changed, clock = Date.now, 
                 !apps.some((app) => app.id === id);
         },
         iconSource,
-        start() { ready = true; publish(); },
+        start() { shift.configure(state.shift); ready = true; publish(); },
         status(value) { renderStatus = value; publish(); },
         climate(value) { climate = value; publish(); },
         mModeEvent(event) { mMode.event(event); },
@@ -304,6 +320,7 @@ function createController(initial, write, scan, hmi, changed, clock = Date.now, 
         close() {
             stopped = true;
             finishSettle(false);
+            shift.close();
             mMode.close();
         },
     };

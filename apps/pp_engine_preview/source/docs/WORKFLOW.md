@@ -43,6 +43,7 @@ Node 24 runs the tests, including the mock-timer API. Use the same page actions 
 | Main screen and iDrive knob | `node --test tests/hmi-visibility.cjs tests/tab-controls.cjs` |
 | Overlays screens, IPC, and startup | `node --test tests/overlays-settings.cjs tests/overlays-connection.cjs tests/overlays-service-start.cjs tests/overlays.cjs` |
 | Touch routing, seat compositing, and artwork | `node --test tests/seat-climate.cjs tests/seat-climate-worker.cjs tests/overlay-strip-recovery.cjs tests/shortcut-icons.cjs` |
+| Shift lights and cluster/HUD rendering | `node --test tests/shift*.cjs` |
 | M Mode and worker lifecycle | `node --test tests/m-mode*.cjs tests/overlay-worker-lifecycle.cjs` |
 | Store layout, app archive, and companion | `python3 -B tests/test_store_package.py` |
 
@@ -54,7 +55,7 @@ PP_OVERLAY_PREVIEW_DIR="$pp_preview_dir" node tests/overlays-settings.cjs
 ls "$pp_preview_dir"
 ```
 
-Open `settings-en.png`, `settings-es.png`, `picker-en.png`, and `picker-es.png`. All are full-resolution 2880 × 960. Repeated overview cases write the last captured state for that language. For a specific feature state, reuse the same `ContentGrid` and `play(grid.recording.words(), new Canvas(2880, 960))` in a local fixture. The seat and shortcut tests separately composite the actual strip renderer onto fixture backgrounds. Keep screenshots, fixture values, mock services, and firmware samples out of the Store repo and installable archives.
+Open `settings-en.png` and `settings-es.png` for the custom shift-light controls. `settings-factory-en.png` shows the same page on a vehicle reporting factory M lights. `picker-en.png` and `picker-es.png` show the shortcut picker. All five previews are 2880 × 960. For a specific feature state, reuse the same `ContentGrid` and `play(grid.recording.words(), new Canvas(2880, 960))` in a local fixture. The seat and shortcut tests separately composite the actual strip renderer onto fixture backgrounds. Keep screenshots, fixture values, mock services, and firmware samples out of the Store repo and installable archives.
 
 The deployed runtime is Node 8. Use a separate Node 8 binary when available, keeping Node 24 as the development default. Syntax-check the tracked app and companion JavaScript from the source directory.
 
@@ -129,6 +130,7 @@ In the car, add `Boostedda13/PP-ID8-APPS` manually as a GitHub source on **Branc
 - Open Engine and confirm live values, live boost versus peak, gear, and tab-specific updates. Try the knob, numeric edit, Back, five-second focus expiry, MHD controls when enabled, and language switching.
 - Tap outside the dashboard and near either heat icon. Test actual Home and Climate Menu navigation, temperature visibility and touch, camera return, and leaving and reopening PP DATA. Cycle each four-level seat from Off through four. At four of four, look for four separate bars across their full height. Tap once more and check that the bars and dividers clear at Off. If a line persists, record its position and the installed versions.
 - Try changing the shortcut count and selecting a new app through its icon picker. Confirm the app opens from the lower strip and the saved shortcut works after leaving PP DATA. Verify companion startup and Settings reconnect after a restart.
+- In Settings → Overlays, use touch and the knob on the shift-light master switch, HUD switch, and both RPM thresholds. Verify saved choices after reopening the app and restarting iDrive. On an equipped vehicle with Cluster renderer 0.3.6 or newer, check the guide and HUD in the normal instrument layout, with route guidance active, and after disabling shift lights. On a G80 with factory M lights, confirm the BMW display retains ownership.
 - Check fault descriptions and ECU names with a real fault snapshot. Confirm clear remains unavailable until the required fresh engine-off and stationary state. Check M Mode with the stock mode availability and confirmations and test only supported commands with the user's permission.
 
 Capture exact versions, firmware, timestamps, repro steps, and logs. A successful local preview is evidence for layout and drawing. Only the head unit can confirm installation, actual renderer composition and vehicle-side behavior.

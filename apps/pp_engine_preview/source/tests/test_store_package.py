@@ -57,6 +57,8 @@ class StorePackageTest(unittest.TestCase):
                 self.assertIn("mgu-app.json", members)
                 self.assertIn("src/main.js", members)
                 self.assertIn("package/renderer/tab-controls.js", members)
+                self.assertIn("package/data/shift-settings.js", members)
+                self.assertIn("package/renderer/shift-light-settings.js", members)
                 self.assertIn("package/renderer/kit/fonts/label.json", members)
                 rhmi = json.load(archive.extractfile("package/rhmiData/application.json"))["application"]
                 self.assertEqual(rhmi["entryPoints"][0]["icon"], app["icon"])
@@ -75,6 +77,10 @@ class StorePackageTest(unittest.TestCase):
                 self.assertIn("files/tools/pp-data-overlays/m-mode.js", members)
                 self.assertIn("files/tools/pp-data-overlays/m-mode-transport.js", members)
                 self.assertIn("files/tools/pp-data-overlays/m-mode-worker.js", members)
+                self.assertIn("files/package/data/shift-settings.js", members)
+                self.assertIn("files/tools/pp-data-overlays/shift-lights.js", members)
+                self.assertIn("files/tools/pp-data-overlays/shift-renderer.js", members)
+                self.assertIn("files/tools/pp-data-overlays/shift-worker.js", members)
                 self.assertEqual(archive.extractfile("files/" + packed_icon).read(), icon)
                 self.assertFalse(any("/kit/fonts/" in name for name in members))
 
