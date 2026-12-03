@@ -45,7 +45,7 @@ const OVERLAY_COLORS = {
         'driver.heat': PALETTE.red, 'passenger.heat': PALETTE.red, 'driver.wheel': PALETTE.red,
     },
     strip: {
-        heat: PALETTE.red, heatTrack: '#363636',
+        heat: PALETTE.red, heatTrack: '#363636', climateBarBackground: '#010408',
     },
 };
 

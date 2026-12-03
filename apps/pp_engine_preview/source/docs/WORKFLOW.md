@@ -127,7 +127,7 @@ In the car, add `Boostedda13/PP-ID8-APPS` manually as a GitHub source on **Branc
 
 - Confirm installed versions and source. Test the upgrade path with existing app and overlay settings. Verify a fresh install only when asked or on a clean test device.
 - Open Engine and confirm live values, live boost versus peak, gear, and tab-specific updates. Try the knob, numeric edit, Back, five-second focus expiry, MHD controls when enabled, and language switching.
-- Tap outside the dashboard and near either heat icon. Test actual Home and Climate Menu navigation, temperature visibility and touch, camera return, and leaving and reopening PP DATA. Exercise each heater from Off to maximum and back, check four separate bars, and watch for factory artwork beneath the transparent gaps.
+- Tap outside the dashboard and near either heat icon. Test actual Home and Climate Menu navigation, temperature visibility and touch, camera return, and leaving and reopening PP DATA. Cycle each four-level seat from Off through four. At four of four, look for four separate bars across their full height. Tap once more and check that the bars and dividers clear at Off. If a line persists, record its position and the installed versions.
 - Try changing the shortcut count and selecting a new app through its icon picker. Confirm the app opens from the lower strip and the saved shortcut works after leaving PP DATA. Verify companion startup and Settings reconnect after a restart.
 - Check fault descriptions and ECU names with a real fault snapshot. Confirm clear remains unavailable until the required fresh engine-off and stationary state. Check M Mode with the stock mode availability and confirmations and test only supported commands with the user's permission.
 

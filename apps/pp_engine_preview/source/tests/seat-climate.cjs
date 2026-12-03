@@ -12,6 +12,12 @@ const { OVERLAY_COLORS } = require('../package/renderer/theme');
 
 const SEATS = [['driver.heat', 864], ['passenger.heat', 2486]];
 const SEAT_WIDTH = 120;
+const SEGMENTS = {
+    1: [[0, 120]],
+    2: [[0, 56], [64, 120]],
+    3: [[0, 35], [43, 77], [85, 120]],
+    4: [[0, 24], [32, 56], [64, 88], [96, 120]],
+};
 const HEAT = [...Buffer.from(OVERLAY_COLORS.strip.heat.slice(1), 'hex')];
 const NATIVE = [16, 247, 147];
 
@@ -60,25 +66,36 @@ function bars(canvas, y) {
     return lengths;
 }
 
-function assertSeatFrame(client, level) {
+function assertSeatFrame(client, level, max = 4) {
+    const segments = SEGMENTS[max];
+    const fullFour = level === 4 && max === 4;
     const background = new Canvas(SEAT_WIDTH + 2, HEIGHT).clear('#3a5672');
     // Contrast beneath the glyph, between the segments, and below the bar.
     background.fillRect(0, 30, 52, 50, [...NATIVE, 255]);
     background.fillRect(0, 101, background.w, 16, '#4c9db3');
+    // Model the factory accent at the measured seat-local rows 99 through 104.
+    if (fullFour) background.fillRect(1, 99, SEAT_WIDTH, 6, [...HEAT, 255]);
     const layered = new Canvas(background.w, HEIGHT).blit(background, 0, 0);
     const { canvas } = client;
     layered.blit(canvas, 1, client.placement.y - TOP);
+    const litWidths = segments.slice(0, level).map(([left, right]) => right - left);
+    for (let y = 99; y < 107; y++) {
+        assert.deepEqual(bars(layered, y), litWidths, `level ${level}/${max}, composited bars at row ${y}`);
+    }
     for (let y = 0; y < HEIGHT; y++) {
         for (let x = 0; x < SEAT_WIDTH; x++) {
             const glyph = x >= 67 && x < 99 && y >= 36 && y < 76;
-            const segment = level > 0 && y >= 99 && y < 107 && x % 32 < 24;
-            const expectedAlpha = segment ? 255 : glyph ? level ? 255 : 153 : 0;
+            const segment = level > 0 && y >= 99 && y < 107 && segments.some(([left, right]) => x >= left && x < right);
+            const separator = fullFour && y >= 99 && y < 105 && !segment;
+            const expectedAlpha = segment || separator ? 255 : glyph ? level ? 255 : 153 : 0;
             const alpha = canvas.d[4 * (y * SEAT_WIDTH + x) + 3];
             if (alpha !== expectedAlpha) {
                 assert.equal(alpha, expectedAlpha, `level ${level}, seat pixel (${x}, ${y})`);
             }
             if (!expectedAlpha) {
                 assert.ok(sameColor(layered, x + 1, y, rgb(background, x + 1, y)));
+            } else if (separator) {
+                assert.deepEqual(rgb(layered, x + 1, y), [1, 4, 8], 'separator matches the climate bar');
             }
         }
     }
@@ -91,7 +108,6 @@ function assertSeatFrame(client, level) {
         if (sameColor(layered, x, 55, glyph)) opaqueGlyph.push(x);
     }
     assert.deepEqual(opaqueGlyph, Array.from({ length: 32 }, (_, index) => index + 68), 'the glyph stays aligned at every level');
-    assert.deepEqual(bars(layered, 102), Array(level).fill(24), 'heat segments retain readable width');
     assert.deepEqual(rgb(layered, 0, 55), NATIVE);
     assert.deepEqual(rgb(layered, SEAT_WIDTH + 1, 103), rgb(background, SEAT_WIDTH + 1, 103));
 }
@@ -156,6 +172,13 @@ test('seat frames draw one glyph and separated heat bars on a transparent surfac
                 assert.deepEqual(client.claims, claims);
                 assert.equal(clients.length, SEATS.length, 'heat confirmation updates the original renderer');
             }
+
+            for (const max of [1, 2, 3]) {
+                confirm({ ...status, [key]: { level: max, max } });
+                assertSeatFrame(client, max, max);
+            }
+            confirm(status);
+            assertSeatFrame(client, 0);
         }
 
         const retired = clients[0];

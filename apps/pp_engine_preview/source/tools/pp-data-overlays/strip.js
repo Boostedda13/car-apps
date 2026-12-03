@@ -17,6 +17,7 @@ const HANDSHAKE_MS = 6000;
 const FRAME_ACK_MS = 4000;
 const HEAT_SPOTS = { 'driver.wheel': 20, 'driver.heat': 864, 'passenger.heat': 2486 };
 const SEAT_LINE_Y = 99;
+const CLIMATE_ACCENT_HEIGHT = 6;
 const SEAT_GAP = 8;
 
 function hitAreas(count, climate = {}) {
@@ -44,13 +45,18 @@ function drawControl(record, box, slot, heat, pictures, picture, pressed) {
     if (typeof box.key === 'string') {
         if (!pictures || !heat) return;
         if (box.key !== 'driver.wheel') {
-            // Keep the HMI visible through the glyph and the gaps between segments.
             record.image(pictures[heat.level > 0 ? 1 : 0], x + 84 - OEM_SIZE / 2, y + 55 - OEM_SIZE / 2, OEM_SIZE, OEM_SIZE);
             if (!heat.level) return;
             const barWidth = (w - (heat.max - 1) * SEAT_GAP) / heat.max;
+            const fourBarsLit = heat.max === 4 && heat.level === 4;
             for (let level = 0; level < heat.max; level++) {
                 const start = level * (barWidth + SEAT_GAP);
                 const left = Math.round(start);
+                if (fourBarsLit && level > 0) {
+                    // The climate accent crosses the three gaps at rows 99–104.
+                    record.fillRect(x + left - SEAT_GAP, y + SEAT_LINE_Y, SEAT_GAP, CLIMATE_ACCENT_HEIGHT,
+                        OVERLAY_COLORS.strip.climateBarBackground);
+                }
                 record.fillRect(x + left, y + SEAT_LINE_Y, Math.round(start + barWidth) - left, 8,
                     level < heat.level ? OVERLAY_COLORS.strip.heat : OVERLAY_COLORS.strip.heatTrack);
             }
