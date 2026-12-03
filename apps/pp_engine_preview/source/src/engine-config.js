@@ -93,7 +93,8 @@ module.exports = {
       "pages": [
         "engine",
         "fuel",
-        "transmission"
+        "transmission",
+        "settings"
       ],
       "attributes": {
         "statusNewCurrentUnitsStatusExt": {

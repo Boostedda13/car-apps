@@ -10,12 +10,13 @@ const { translator } = require('../package/data/language');
 const { APP, SCREEN, ContentGrid } = require('../package/renderer/pages');
 const { Canvas, rgba } = require('../package/renderer/kit/canvas');
 const { play } = require('../package/renderer/kit/record');
-const { COLOR } = require('../package/renderer/theme');
+const { COLOR, PAGE_COLORS } = require('../package/renderer/theme');
 
 const PREFERENCES = [
     ['settings:shift-point-encouragement', 'Shift Encouragement'],
     ['settings:mhd', 'MHD strip'],
     ['settings:spanish', 'Español'],
+    ['units:toggle', 'Display units'],
 ];
 
 function snapshot(language, on, controlFocus) {
@@ -29,7 +30,7 @@ function snapshot(language, on, controlFocus) {
         }
     }
     const grid = new ContentGrid(1);
-    const outlines = [], thumbs = [], labels = [];
+    const outlines = [], thumbs = [], labels = [], lines = [];
     const recording = grid.recording;
     const text = recording.text.bind(recording);
     recording.text = (str, x, y, size, color, opts = {}) => {
@@ -39,11 +40,16 @@ function snapshot(language, on, controlFocus) {
     };
     const stroke = recording.strokeRoundRect.bind(recording);
     recording.strokeRoundRect = (x, y, w, h, radius, weight, color) => {
-        outlines.push({ x, y, w, h, color });
+        outlines.push({ x, y, w, h, weight, color });
         return stroke(x, y, w, h, radius, weight, color);
     };
     const circle = recording.circle.bind(recording);
     recording.circle = (x, y, r, color) => { thumbs.push({ x, y, r }); return circle(x, y, r, color); };
+    const polyline = recording.polyline.bind(recording);
+    recording.polyline = (points, weight, color) => {
+        lines.push({ points, weight, color });
+        return polyline(points, weight, color);
+    };
     grid.update({ page: 'settings', pages: PAGES, content: { settings: display.view() }, language, controlFocus });
     const canvas = play(recording.words(), new Canvas(SCREEN.w, SCREEN.h));
     const dir = process.env.PP_SHIFT_PREVIEW_DIR;
@@ -51,7 +57,7 @@ function snapshot(language, on, controlFocus) {
         fs.mkdirSync(dir, { recursive: true });
         fs.writeFileSync(path.join(dir, 'settings-switches-' + language + '-' + (on ? 'on' : 'off') + '.png'), canvas.png());
     }
-    return { targets: grid.targets, limits, labels, outlines, thumbs, canvas };
+    return { targets: grid.targets, limits, labels, outlines, thumbs, lines, canvas };
 }
 
 function within(outer, box) {
@@ -70,11 +76,11 @@ function caption(scene, box, str) {
         item.y > box.y && item.y < box.y + box.h);
 }
 
-function checkSwitch(scene, id, checked, t) {
+function checkSwitch(scene, id, checked, t, words = ['Off', 'On']) {
     const box = target(scene, id);
-    const track = scene.outlines.find((shape) => within(box, shape) && shape.w > 1.4 * shape.h && shape.w <= 4 * shape.h);
+    const track = scene.outlines.find((shape) => within(box, shape) && shape.w > 1.4 * shape.h && shape.w <= 5 * shape.h);
     assert(track, id + ' has a visible switch track');
-    const state = caption(scene, track, t(checked ? 'On' : 'Off'));
+    const state = caption(scene, track, t(words[checked ? 1 : 0]));
     assert(state, id + ' has its full localized state inside the switch');
     const thumb = scene.thumbs.find((p) => p.x > track.x && p.x < track.x + track.w && p.y > track.y && p.y < track.y + track.h);
     assert(thumb, id + ' has a thumb');
@@ -107,18 +113,31 @@ test('regular Settings shows bordered switches and full localized state labels i
                     shape.h === row.h), id + ' has a permanent border around its entire row');
                 const heading = caption(scene, row, t(label));
                 assert(heading, 'full preference label fits inside ' + id);
-                const pill = checkSwitch(scene, id, id === 'settings:spanish' ? language === 'es' : checked, t);
+                const pill = checkSwitch(scene, id, id === 'settings:spanish' ? language === 'es' : checked, t,
+                    id === 'units:toggle' ? ['Metric', 'SAE'] : undefined);
                 assert(pill.x + pill.w <= heading.left, id + ' switch leads its label');
+                if (id === 'units:toggle') {
+                    assert.deepEqual(colorAt(scene, pill.x + pill.w / 2, pill.y + 5), rgba(PAGE_COLORS.settings).slice(0, 3),
+                        'both unit systems have an active cyan rail');
+                }
             }
             for (const id of scene.limits) checkSwitch(scene, id, checked, t);
-            const metric = target(scene, 'units:metric');
-            const sae = target(scene, 'units:sae');
-            const unitFill = (box) => Math.max(...colorAt(scene, box.x + 10, box.y + 8));
-            assert.equal(unitFill(sae) > unitFill(metric) + 50, checked, 'SAE has the brighter fill when selected');
-            assert.equal(unitFill(metric) > unitFill(sae) + 50, !checked, 'Metric has the brighter fill when selected');
+            assert.deepEqual(scene.targets.filter(({ id }) => id.startsWith('units:')).map(({ id }) => id), ['units:toggle']);
+            for (const [field, value, unit] of checked ? [['boost', '36', ' psi'], ['oil', '302', ' °F'], ['torque', '516', ' lb-ft']] :
+                [['boost', '2.50', ' bar'], ['oil', '150', ' °C'], ['torque', '700', ' Nm']]) {
+                const cell = target(scene, 'edit:' + field);
+                assert(caption(scene, cell, value) && caption(scene, cell, unit), field + ' displays ' + value + unit);
+            }
             const nav = target(scene, 'settings:overlays');
-            assert(caption(scene, nav, t('Overlays')) && nav.y >= rows[2].y + rows[2].h, 'separate Overlays navigation');
+            assert(caption(scene, nav, t('Overlays')) && nav.y > rows[3].y + rows[3].h, 'separate Overlays navigation');
             assert(!scene.thumbs.some((p) => p.x >= nav.x && p.x < nav.x + nav.w && p.y >= nav.y && p.y < nav.y + nav.h));
+            const navEdge = scene.outlines.find((s) => s.x === nav.x && s.y === nav.y && s.w === nav.w && s.h === nav.h);
+            assert(navEdge && navEdge.weight >= 4 && navEdge.color === COLOR.text, 'navigation has a prominent bright outline');
+            const arrow = scene.lines.find(({ points }) => points.length === 3 && points.every(([x, y]) =>
+                x > nav.x + nav.w * 0.8 && x < nav.x + nav.w && y > nav.y && y < nav.y + nav.h));
+            assert(arrow && arrow.points[1][0] > Math.max(arrow.points[0][0], arrow.points[2][0]), 'Overlays has a right-facing chevron');
+            const [tip, middle] = arrow.points[1];
+            assert.deepEqual(colorAt(scene, tip - 1, middle), rgba(arrow.color).slice(0, 3), 'the navigation chevron is visible');
         }
         for (const id of ['settings:shift-point-encouragement', 'settings:mhd', ...off.limits]) {
             const idle = checkSwitch(off, id, false, t);
@@ -130,18 +149,18 @@ test('regular Settings shows bordered switches and full localized state labels i
             assert(Math.min(...border) >= Math.max(...idleColor) + 50, id + ' Off outline remains clearly visible');
             assert(Math.max(...activeColor) - Math.max(...idleColor) >= 50, id + ' has a distinctly brighter filled On track');
         }
-        const focus = snapshot(language, false, PREFERENCES[0][0]);
-        const row = target(focus, PREFERENCES[0][0]);
-        assert(focus.outlines.some((shape) => shape.color === COLOR.tabFocus && within(row, shape) && shape.w > row.w * 0.9),
-            'knob focus surrounds the full preference row');
-        for (const id of ['rpm:warn:on', 'units:sae']) {
-            const focused = snapshot(language, true, id);
-            const box = target(focused, id);
-            const middle = box.x + box.w / 2;
-            assert.deepEqual(colorAt(focused, middle, box.y + 1), rgba(COLOR.tabFocus).slice(0, 3), id + ' gold focus edge');
-            assert.deepEqual(colorAt(focused, middle, box.y + 4), rgba(COLOR.background).slice(0, 3), id + ' dark gap inside focus');
-            assert.deepEqual(colorAt(focused, middle, box.y + 9), colorAt(on, middle, box.y + 9),
-                id + ' keeps the selected fill inside the contrasting ring');
+        for (const id of [PREFERENCES[0][0], 'units:toggle', 'settings:overlays']) {
+            const focus = snapshot(language, false, id);
+            const row = target(focus, id);
+            assert(focus.outlines.some((shape) => shape.color === COLOR.tabFocus && within(row, shape) && shape.w > row.w * 0.9),
+                'knob focus surrounds the full row for ' + id);
         }
+        const warning = snapshot(language, true, 'rpm:warn:on');
+        const box = target(warning, 'rpm:warn:on');
+        const middle = box.x + box.w / 2;
+        assert.deepEqual(colorAt(warning, middle, box.y + 1), rgba(COLOR.tabFocus).slice(0, 3), 'gold warning focus edge');
+        assert.deepEqual(colorAt(warning, middle, box.y + 4), rgba(COLOR.background).slice(0, 3), 'dark gap inside focus');
+        assert.deepEqual(colorAt(warning, middle, box.y + 9), colorAt(on, middle, box.y + 9),
+            'the warning retains its selected fill inside the contrasting ring');
     }
 });

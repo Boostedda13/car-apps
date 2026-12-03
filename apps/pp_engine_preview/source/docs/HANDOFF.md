@@ -1,6 +1,8 @@
 # PP DATA handoff
 
-**PP DATA 0.2.33** uses **Overlays 0.1.15**. The first switch in regular Settings is now called **Shift Encouragement**. Its saved preference key is still `shiftPointEncouragement`, so a previously saved On or Off selection carries over. After upgrading on the head unit, check the shorter label and confirm the switch shows the selection saved before the update.
+**PP DATA 0.2.34** uses **Overlays 0.1.15**. In regular Settings, **Display units** is the fourth full-width preference row, directly above the separate Overlays button. It shows Metric (Métrico in Spanish) or SAE. The Overlays navigation button has a white border and cyan arrow. Tap anywhere on the row, or focus it with the knob and press once, to switch systems. On the head unit, check both directions, the displayed units on the gauges, and the saved selection after reopening PP DATA.
+
+**PP DATA 0.2.33** renamed the first switch in regular Settings to **Shift Encouragement**. Its saved preference key is still `shiftPointEncouragement`, so a previously saved On or Off selection carries over. After upgrading on the head unit, check the shorter label and confirm the switch shows the selection saved before the update.
 
 **PP DATA 0.2.32** placed the three switches beside the gauge table, with Shift Encouragement first, followed by MHD strip and Español. Each preference has its own full-width row. Switches have a visible border, On/Off text, and a thumb that moves to the right when enabled. The same switch appears in the warning and alarm cells. The current unit choice stays highlighted when knob focus moves. Check switch readability, focus, and touch spacing on the head unit in both languages.
 

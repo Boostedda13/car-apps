@@ -2,7 +2,7 @@
 
 const { Recorder } = require('./kit/record');
 const { drawOverlays } = require('./overlays');
-const { drawSwitch, drawUnitChoice, drawPreferenceRows } = require('./settings-controls');
+const { drawSwitch, drawPreferenceRows } = require('./settings-controls');
 const { METRIC_COLORS, PAGE_COLORS, THRESHOLD_COLORS, COLOR, FONT, SIZE, FAULT_TONES } = require('./theme');
 const { translator } = require('../data/language');
 
@@ -89,12 +89,12 @@ function settingButton(canvas, targets, box, id, label, color, selected, enabled
 }
 
 function drawSettings(canvas, settings, color, targets, language, editing) {
-    const { sae, cards } = settings;
+    const { cards } = settings;
     const spanish = language === 'es';
     const t = translator(language);
     const width = 1448;
     const rowHeight = 65;
-    const height = 124 + cards.length * rowHeight;
+    const height = 68 + cards.length * rowHeight;
     const x = GRID.x;
     const y = GRID.y + GRID.h - height;
     const left = x + 28;
@@ -105,21 +105,16 @@ function drawSettings(canvas, settings, color, targets, language, editing) {
         alarm: { x: x + 1010, right, label: 'Alarm', color: THRESHOLD_COLORS.alarm },
     };
     canvas.strokeRoundRect(x, y, width, height, 17, 2, BORDER);
-    canvas.text(t('Display units'), left, y + 43, SIZE.label, color);
-    [['Metric', 'metric', !sae], ['SAE', 'sae', sae]].forEach(([label, key, selected], index) => {
-        const box = { x: x + 250 + index * 180, y: y + 11, w: 166, h: 46 };
-        drawUnitChoice(canvas, targets, box, 'units:' + key, t(label), selected, color);
-    });
     drawPreferenceRows(canvas, targets, x + width + 28, y, settings, language, t, editing);
-    canvas.text(t('Gauge'), left, y + 91, SIZE.small, WHITE);
+    canvas.text(t('Gauge'), left, y + 35, SIZE.small, WHITE);
     for (const column of Object.values(columns)) {
-        canvas.text(t(column.label), column.x, y + 91, SIZE.compact, column.color);
+        canvas.text(t(column.label), column.x, y + 35, SIZE.compact, column.color);
     }
 
     const drawField = (top, setting, column, id, shade, toggle) => {
         if (toggle) {
             const box = { x: column.x, y: top, w: 90, h: 46 };
-            drawSwitch(canvas, box.x + 3, top + box.h / 2, box.w - 6, setting.enabled, shade, t);
+            drawSwitch(canvas, box.x + 3, top + box.h / 2, box.w - 6, setting.enabled, shade, t(setting.enabled ? 'On' : 'Off'));
             targets.push(Object.assign({ id: id + ':on', focusAtEdge: true }, box));
             if (!setting.enabled) return;
         }
@@ -134,7 +129,7 @@ function drawSettings(canvas, settings, color, targets, language, editing) {
     };
     const firstGaugeTarget = targets.length;
     cards.forEach(({ key, label, max, limits }, index) => {
-        const rowY = y + 104 + index * rowHeight;
+        const rowY = y + 48 + index * rowHeight;
         const accent = METRIC_COLORS[key] || color;
         canvas.strokeRoundRect(x + 14, rowY, width - 28, rowHeight - 4, 8, 3, SETTINGS_ROW_BORDER);
         const size = spanish ? SIZE.small : SIZE.row;
@@ -156,7 +151,7 @@ function drawControllerFocus(canvas, targets, focus, editing) {
         if (box.id === editing) canvas.strokeRoundRect(x, y, w, h, 8, 4, COLOR.selected);
         if (box.id !== focus) continue;
         if (box.focusAtEdge) {
-            // Keep gold focus visible around a filled unit choice or a yellow warning switch.
+            // The dark gap keeps gold focus visible around the yellow warning switch.
             canvas.strokeRoundRect(x, y, w, h, 9, 7, COLOR.background);
             canvas.strokeRoundRect(x, y, w, h, 9, 3, COLOR.tabFocus);
         } else canvas.strokeRoundRect(x + 4, y + 4, w - 8, h - 8, 7, 3, COLOR.tabFocus);

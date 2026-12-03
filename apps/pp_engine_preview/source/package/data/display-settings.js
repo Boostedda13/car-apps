@@ -123,10 +123,11 @@ class DisplaySettings {
             return true;
         }
         const [key, control, direction] = id.split(':');
-        if (key === 'units' && (control === 'metric' || control === 'sae')) {
-            if (this.units === control) return false;
-            this.units = control;
-            this.sae = control === 'sae';
+        if (key === 'units') {
+            const next = id === 'units:toggle' ? (this.sae ? 'metric' : 'sae') : control;
+            if ((next !== 'metric' && next !== 'sae') || this.units === next) return false;
+            this.units = next;
+            this.sae = next === 'sae';
             return true;
         }
         if (LIMITS.has(key) && LEVELS.includes(control)) return this.editThreshold(key, control, direction, held);

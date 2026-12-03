@@ -42,7 +42,7 @@ function rasterize(grid) {
     return play(grid.recording.words(), new Canvas(SCREEN.w, SCREEN.h));
 }
 
-test('regular Settings reaches the single encouragement switch by touch and iDrive press', (t) => {
+test('regular Settings switches units and opens Overlays by touch and iDrive press', (t) => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     const features = fixture(t);
     features.select('settings');
@@ -53,7 +53,8 @@ test('regular Settings reaches the single encouragement switch by touch and iDri
         refresh();
         return changed;
     });
-    const refresh = () => dashboard.update(features.update(readings(PARKED, 'settings'), PARKED, START));
+    const refresh = () => dashboard.update(features.update(readings(PARKED, 'settings', features.display.override), PARKED, START));
+    t.mock.method(features.overlays, 'connect', () => Object.assign(new EventEmitter(), { setEncoding() {}, destroy() {} }));
     // Exercise the production touch handler and renderer, replacing its socket transport.
     t.mock.method(RenderClient.prototype, 'connect', function () {
         this.version = 3;
@@ -96,22 +97,37 @@ test('regular Settings reaches the single encouragement switch by touch and iDri
     let focused;
     const controls = bindControls(rhmi, [], { canNavigate: () => true, focus: (id) => { focused = id; },
         select: (target) => dashboard.onAction(target.id) });
-    controls.update(dashboard.rendered.targets, 'settings', true);
-    const button = slots.find((slot) => {
-        slot.emit('focus', { value: true });
-        return focused === TOGGLE;
-    });
-    assert(button, 'the Settings switch has a native iDrive focus slot');
-    button.emit('action');
-    rhmi.emit('userEvent', { eventType: 'ACTION', sourceId: button.getId() });
+    function knobSlots() {
+        controls.update(dashboard.rendered.targets, features.overlays.open ? 'settings:overlays' : 'settings', true);
+        const mapped = new Map();
+        for (const slot of slots) {
+            focused = null;
+            slot.emit('focus', { value: true });
+            if (focused) {
+                assert(!mapped.has(focused), focused + ' has only one knob slot');
+                mapped.set(focused, slot);
+            }
+        }
+        return mapped;
+    }
+    function press(id) {
+        const button = knobSlots().get(id);
+        assert(button, id + ' has a native iDrive focus slot');
+        const before = actions.length;
+        button.emit('focus', { value: true });
+        button.emit('action');
+        rhmi.emit('userEvent', { eventType: 'ACTION', sourceId: button.getId() });
+        assert.deepEqual(actions.slice(before), [id], 'one physical press sends exactly one action');
+    }
+    press(TOGGLE);
     assert.deepEqual(actions, [TOGGLE, TOGGLE]);
     assert.equal(features.display.shiftPointEncouragement, false);
     preview('shift-point-settings-es', rasterize(dashboard.rendered));
 
-    const touch = (id, phase) => {
+    const touch = (id, phase, fraction = 0.5) => {
         const target = dashboard.rendered.targets.find((item) => item.id === id);
         assert(target, 'missing touch target ' + id);
-        dashboard.client.emit('touch', phase, target.x + target.w / 2, target.y + target.h / 2);
+        dashboard.client.emit('touch', phase, target.x + target.w * fraction, target.y + target.h / 2);
     };
     touch('rpm:alarm:on', 'down');
     touch('rpm:alarm:on', 'up');
@@ -120,19 +136,31 @@ test('regular Settings reaches the single encouragement switch by touch and iDri
     t.mock.timers.tick(500);
     touch('rpm:alarm:+', 'up');
     assert.equal(features.display.thresholds.rpm.alarm, initial + 100, 'holding the adjacent + applies one coarse step');
-    controls.update(dashboard.rendered.targets, 'settings', true);
-    const mapped = new Set();
-    for (const slot of slots) {
-        focused = null;
-        slot.emit('focus', { value: true });
-        if (focused) mapped.add(focused);
+    const mapped = knobSlots();
+    assert.deepEqual(Array.from(mapped.keys()).slice(0, 5),
+        [TOGGLE, 'settings:mhd', 'settings:spanish', 'units:toggle', 'settings:overlays'],
+        'knob finishes the preference block before moving to gauges');
+    assert(!mapped.has('units:metric') && !mapped.has('units:sae'));
+    assert(mapped.has('rpm:alarm:on') && mapped.has('edit:rpm:alarm'));
+
+    const tap = (id, fraction) => { touch(id, 'down', fraction); touch(id, 'up', fraction); };
+    const oilMax = () => dashboard.frame.content.settings.cards.find((card) => card.key === 'oil').max.value;
+    for (const fraction of [0.05, 0.97]) {
+        tap('units:toggle', fraction);
+        assert.equal(features.display.units, 'sae');
+        assert.equal(oilMax(), '302 °F', 'tapping either end of the row converts the gauges');
+        press('units:toggle');
+        assert.equal(features.display.units, 'metric');
+        assert.equal(oilMax(), '150 °C', 'one knob press restores Metric');
     }
-    assert.deepEqual(Array.from(mapped).slice(0, 6),
-        [TOGGLE, 'settings:mhd', 'settings:spanish', 'settings:overlays', 'units:metric', 'units:sae'],
-        'knob finishes the preference block before moving to units and gauges');
-    for (const id of [TOGGLE, 'settings:mhd', 'settings:spanish', 'rpm:alarm:on', 'edit:rpm:alarm']) {
-        assert(mapped.has(id), 'mapped to an iDrive slot: ' + id);
-    }
+    tap('settings:overlays', 0.95);
+    assert(dashboard.frame.content.overlays && !knobSlots().has('units:toggle'));
+    press('overlay:back');
+    assert.equal(oilMax(), '150 °C');
+    press('settings:overlays');
+    assert(dashboard.frame.content.overlays);
+    tap('overlay:back');
+    assert(knobSlots().has('units:toggle'));
 });
 
 // Compare complete rendered rows, including the reserved top and climate strips.
