@@ -43,6 +43,8 @@ test('the companion serves Settings while its renderer client is missing and rep
     let rendererAttempts = 0;
     let stripClosed = false;
     let serverClosed = false;
+    let showArtwork;
+    const artworkReady = new Promise((resolve) => { showArtwork = resolve; });
     const tick = () => new Promise(setImmediate);
     const timer = (callback, delay) => {
         const id = Symbol();
@@ -85,8 +87,9 @@ test('the companion serves Settings while its renderer client is missing and rep
             if (id === './strip') return {
                 APP: 'pp-data-overlays',
                 startStrip: () => ({
-                    setAppIcons() {},
+                    setAppIcons(pictures) { if (pictures[0]) showArtwork(pictures[0]); },
                     setHeatIcons() {},
+                    dropImage() {},
                     replace(count) { drawn.push(count); },
                     close() { stripClosed = true; },
                 }),
@@ -146,6 +149,8 @@ test('the companion serves Settings while its renderer client is missing and rep
         assert.equal(rendererAttempts, 2);
         assert.deepEqual(drawn, [2]);
         assert.equal(replies.at(-1).state.render, 'connecting');
+        const picture = await artworkReady;
+        assert.equal(picture.w, 84);
 
         registeredUid = 12232;
         Array.from(timers.values())[0].callback();

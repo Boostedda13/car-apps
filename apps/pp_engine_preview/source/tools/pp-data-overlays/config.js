@@ -3,7 +3,7 @@
 const fs = require('fs');
 const { promisify } = require('util');
 const { validCount } = require('../../package/data/shortcut-layout');
-const { iconSource } = require('./app-icons');
+const { PP_DATA_ICON, iconSource } = require('./app-icons');
 
 const open = promisify(fs.open);
 const close = promisify(fs.close);
@@ -71,6 +71,10 @@ function config(value) {
     })) };
 }
 
+function shortcutArtwork(id, app) {
+    return id === APP_ID ? PP_DATA_ICON : app && app.iconSource;
+}
+
 function describe(slot, apps) {
     const t = slot.target;
     const app = t && t.app ? apps.find((item) => item.id === t.app) : null;
@@ -78,7 +82,7 @@ function describe(slot, apps) {
     const title = !t ? '' : (app && app.title) || (screen && screen.title) || appLabel(t.app) || 'Saved screen';
     const icon = iconFor(slot.icon || (screen && screen.icon) || (t && t.app ? 'apps' : 'screen'));
     return { title, iconName: slot.icon ? icon.name : '', missing: !!(t && t.app && !app),
-        empty: !t, mark: icon.mark, symbol: icon.id, previewId: !slot.icon && app && app.iconSource ? app.id : '' };
+        empty: !t, mark: icon.mark, symbol: icon.id, previewId: !slot.icon && t && shortcutArtwork(t.app, app) ? t.app : '' };
 }
 
 async function readJson(file, limit, owners, groupWriters = []) {
@@ -110,6 +114,19 @@ async function registryUid(id, registry = REGISTRY) {
     return uid;
 }
 
+async function readInstalledApp(id, uid, dir) {
+    const rhmi = (await readJson(dir + '/rhmiData/application.json', 65536)).application;
+    if (!rhmi || rhmi.name !== id || !address(rhmi.appletId) || !Array.isArray(rhmi.entryPoints) || !rhmi.entryPoints.length) return null;
+    const ui = await readJson(dir + '/rhmiData/uiDescriptions/ID8/uiDescription.json', 1024 * 1024)
+        .catch(() => readJson(dir + '/rhmiData/uiDescription/uiDescription.json', 1024 * 1024));
+    const states = Object.keys(ui.containers || {}).map(Number).filter((key) =>
+        address(key) && ui.containers[key] && ui.containers[key].type === 'state');
+    if (!states.length) return null;
+    const app = await readJson(dir + '/source/package.json', 65536).catch(() => ({}));
+    return { id, title: label(app.productName) || appLabel(id), state: Math.min(...states),
+        applet: rhmi.appletId, offset: 0, iconSource: iconSource(rhmi, uid) };
+}
+
 async function installedApps() {
     const names = (await promisify(fs.readdir)(REGISTRY)).filter((name) => name.endsWith('.json') && ID.test(name.slice(0, -5)));
     const ownEntry = names.indexOf(APP_ID + '.json');
@@ -119,16 +136,8 @@ async function installedApps() {
         const id = name.slice(0, -5);
         try {
             const uid = await registryUid(id);
-            const dir = APP_ROOT + '/oap_' + uid;
-            const rhmi = (await readJson(dir + '/rhmiData/application.json', 65536)).application;
-            if (!rhmi || rhmi.name !== id || !address(rhmi.appletId) || !Array.isArray(rhmi.entryPoints) || !rhmi.entryPoints.length) continue;
-            const ui = await readJson(dir + '/rhmiData/uiDescriptions/ID8/uiDescription.json', 1024 * 1024);
-            const states = Object.keys(ui.containers || {}).map(Number).filter((key) =>
-                address(key) && ui.containers[key] && ui.containers[key].type === 'state');
-            if (!states.length) continue;
-            const app = await readJson(dir + '/source/package.json', 65536).catch(() => ({}));
-            apps.push({ id, title: label(app.productName) || appLabel(id), state: Math.min(...states),
-                applet: rhmi.appletId, offset: 0, iconSource: iconSource(rhmi, uid) });
+            const app = await readInstalledApp(id, uid, APP_ROOT + '/oap_' + uid);
+            if (app) apps.push(app);
         } catch (error) {
             // A stale registry entry or app with no ID8 UI has no selectable destination.
         }
@@ -156,4 +165,5 @@ async function save(file, state) {
     }
 }
 
-module.exports = { APP_ROOT, APP_ID, REGISTRY, ICONS, SCREENS, index, iconFor, target, defaults, resetSlots, describe, readJson, registryUid, installedApps, load, save };
+module.exports = { APP_ROOT, APP_ID, REGISTRY, ICONS, SCREENS, index, iconFor, target, defaults, resetSlots, shortcutArtwork,
+    describe, readJson, registryUid, readInstalledApp, installedApps, load, save };

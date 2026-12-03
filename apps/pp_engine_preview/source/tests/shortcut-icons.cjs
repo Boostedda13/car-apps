@@ -6,14 +6,16 @@ const os = require('node:os');
 const path = require('node:path');
 const { EventEmitter } = require('node:events');
 const test = require('node:test');
-const { iconSource, loadIcon, createAppIcons } = require('../tools/pp-data-overlays/app-icons');
+const { PP_DATA_ICON, iconSource, loadIcon, createAppIcons } = require('../tools/pp-data-overlays/app-icons');
 const { createController, createPreviewQueue, encodePreview } = require('../tools/pp-data-overlays/service');
 const Overlays = require('../package/data/overlays');
 const { ContentGrid } = require('../package/renderer/pages');
-const { defaults } = require('../tools/pp-data-overlays/config');
+const { defaults, readInstalledApp } = require('../tools/pp-data-overlays/config');
 const { hitAreas, paint } = require('../tools/pp-data-overlays/strip');
 const { Recorder, dropImage, imageById } = require('../package/renderer/kit/record');
 const { application } = require('../package/rhmiData/application.json');
+const { containers } = require('../package/rhmiData/uiDescriptions/ID8/uiDescription.json');
+const ppLogo = path.join(__dirname, '../package/rhmiData/variantGroups/Common/images/PP.png');
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 const installed = {
@@ -21,39 +23,54 @@ const installed = {
     iconSource: iconSource(application, 12227),
 };
 
-test('reads the actual installed PP DATA icon and renders its texture with no text', async () => {
+test('discovers installed apps and reads their actual art from flattened RHMI directories', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pp-shortcut-icon-'));
     let picture;
     try {
-        const asset = installed.iconSource.paths[0];
-        const pathOnUnit = path.join(root, 'oap_12227', ...asset);
+        const home = path.join(root, 'oap_12227');
+        const pathOnUnit = path.join(home, 'rhmiData/resources/PP.png');
         await fs.mkdir(path.dirname(pathOnUnit), { recursive: true });
-        const ppLogo = path.join(__dirname, '../package', ...asset);
+        await fs.mkdir(path.join(home, 'rhmiData/uiDescription'));
         await fs.copyFile(ppLogo, pathOnUnit);
-        picture = await loadIcon(installed.iconSource, root);
+        await fs.writeFile(path.join(home, 'rhmiData/application.json'), JSON.stringify({
+            application: { ...application, appletId: installed.applet },
+        }));
+        await fs.writeFile(path.join(home, 'rhmiData/uiDescription/uiDescription.json'), JSON.stringify({ containers }));
+        const entry = await readInstalledApp(installed.id, 12227, home);
+        assert.equal(entry.applet, installed.applet);
+        assert.equal(containers[entry.state].name, 'ENGINE');
+        picture = await loadIcon(entry.iconSource, root);
+        assert.equal(picture.w, 84);
+        assert.equal(picture.h, 84);
+        await fs.unlink(pathOnUnit);
+        await fs.symlink(ppLogo, pathOnUnit);
+        assert.equal(await loadIcon(entry.iconSource, root), null);
+    } finally {
+        if (picture) dropImage(picture);
+        await fs.rm(root, { recursive: true, force: true });
+    }
+});
+
+test('renders the bundled PP logo before installed assets or the catalog are available', async () => {
+    const controller = createController(defaults(), async () => {}, async () => [], {}, () => {});
+    controller.start();
+    const view = controller.view();
+    assert.equal(view.slots[0].missing, true);
+    assert.equal(view.slots[0].previewId, installed.id);
+    const picture = await loadIcon(controller.iconSource(installed.id), '/missing-app-root');
+    try {
         assert.equal(picture.w, 84);
         assert.equal(picture.h, 84);
         assert.ok(picture.data.some((red, i, pixels) => i % 4 === 0 && red > 50 &&
             pixels[i + 2] > pixels[i + 1] + 45 && pixels[i + 3] > 200), 'the PP logo keeps its violet color');
 
-        const controller = createController(defaults(), async () => {}, async () => [installed], {}, () => {});
-        await controller.command({ op: 'count', count: 1 });
-        await controller.command({ op: 'slot', i: 0, target: { app: installed.id, state: installed.state, offset: 0 } });
         const rec = new Recorder(2880, 120);
-        const view = controller.view();
         paint(rec, view.slots, hitAreas(1), null, {}, {}, [picture]);
         assert.deepEqual([...rec.images], [picture.imageId]);
         assert.equal(rec.atlases.size, 0);
-
-        await fs.unlink(pathOnUnit);
-        await fs.symlink(ppLogo, pathOnUnit);
-        assert.equal(await loadIcon(installed.iconSource, root), null);
-        paint(rec, view.slots, hitAreas(1), null);
-        assert.equal(rec.images, null);
-        assert.equal(rec.atlases.size, 0, 'generic fallback is a drawn glyph');
     } finally {
         if (picture) dropImage(picture);
-        await fs.rm(root, { recursive: true, force: true });
+        controller.close();
     }
 });
 
@@ -65,11 +82,11 @@ test('uses the new destination’s default icon after a shortcut is reassigned',
     await controller.command({ op: 'icon', i: 0, icon: 'phone' });
     await controller.command({ op: 'slot', i: 0, target: { app: installed.id, state: installed.state, offset: 0 } });
     assert.equal(controller.view().slots[0].iconName, '');
-    assert.deepEqual(published.at(-1), [installed.iconSource]);
+    assert.deepEqual(published.at(-1), [PP_DATA_ICON]);
     await controller.command({ op: 'icon', i: 0, icon: 'phone' });
     assert.deepEqual(published.at(-1), [null]);
     await controller.command({ op: 'icon', i: 0, icon: null });
-    assert.deepEqual(published.at(-1), [installed.iconSource]);
+    assert.deepEqual(published.at(-1), [PP_DATA_ICON]);
 });
 
 test('superseded icon loads never update the strip and free both texture allocations', async () => {
@@ -96,8 +113,7 @@ test('superseded icon loads never update the strip and free both texture allocat
     assert.equal(imageById.size, 0);
 });
 
-test('the settings thumbnail and its lower-bar icon come from the same installed asset', async () => {
-    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pp-picker-icons-'));
+test('the PP DATA settings thumbnail and lower-bar icon use the same companion artwork', async () => {
     const socket = new EventEmitter();
     socket.setEncoding = () => {};
     socket.destroy = () => { socket.destroyed = true; };
@@ -107,17 +123,13 @@ test('the settings thumbnail and its lower-bar icon come from the same installed
     const overlays = new Overlays(() => socket);
     let picture;
     try {
-        const asset = installed.iconSource.paths[0];
-        const file = path.join(root, 'oap_12227', ...asset);
-        await fs.mkdir(path.dirname(file), { recursive: true });
-        await fs.copyFile(path.join(__dirname, '../package', ...asset), file);
-        picture = await loadIcon(installed.iconSource, root);
-        const preview = encodePreview(picture);
         const configured = defaults();
         configured.count = 1;
         configured.slots[0] = { target: { app: installed.id, state: installed.state, offset: 0 }, icon: null };
         const controller = createController(configured, async () => {}, async () => [installed], {}, () => {});
         await controller.catalog();
+        picture = await loadIcon(controller.iconSource(installed.id), '/missing-app-root');
+        const preview = encodePreview(picture);
         overlays.enter();
         receive({ state: controller.view() });
         assert.deepEqual(sent.pop(), { op: 'previews', seq: 1, ids: [installed.id] });
@@ -144,7 +156,6 @@ test('the settings thumbnail and its lower-bar icon come from the same installed
     } finally {
         overlays.leave();
         if (picture) dropImage(picture);
-        await fs.rm(root, { recursive: true, force: true });
     }
 });
 

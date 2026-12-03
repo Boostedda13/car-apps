@@ -1,7 +1,7 @@
 {
   "id": "pp-data-overlays",
   "kind": "tool",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "title": "PP DATA Overlays",
   "description": "iDrive 8 shortcut strip and heater buttons for PP DATA.",
   "mguHmi": ["ID8"],
@@ -22,6 +22,7 @@
     { "path": "tools/pp-data-overlays/service.js", "from": "service.js", "mode": "0644" },
     { "path": "tools/pp-data-overlays/strip.js", "from": "strip.js", "mode": "0644" },
     { "path": "package/data/shortcut-layout.js", "from": "../../package/data/shortcut-layout.js", "mode": "0644" },
+    { "path": "package/rhmiData/variantGroups/Common/images/PP.png", "from": "../../package/rhmiData/variantGroups/Common/images/PP.png", "mode": "0644" },
     { "path": "package/renderer/theme.js", "from": "../../package/renderer/theme.js", "mode": "0644" },
     { "path": "package/renderer/shortcut-icons.js", "from": "../../package/renderer/shortcut-icons.js", "mode": "0644" },
     { "path": "package/renderer/kit/canvas.js", "from": "../../package/renderer/kit/canvas.js", "mode": "0644" },

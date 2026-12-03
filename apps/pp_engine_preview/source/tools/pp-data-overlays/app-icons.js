@@ -12,6 +12,8 @@ const MAX_FILE = 384 * 1024;
 const MAX_DIMENSION = 512;
 const TEXTURE_SIZE = 84;
 const DEFAULT_FIRMWARE_ICONS = '/mnt/dataro/data/hmi8/bmw/id8/assetDB/icons/class_default';
+const PP_DATA_ICON = Object.freeze({ bundled: 'PP.png' });
+const PP_DATA_ICON_PATH = ['rhmiData', 'variantGroups', 'Common', 'images', PP_DATA_ICON.bundled];
 const OPEN_DIRECTORY = fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW;
 const OPEN_FILE = fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | fs.constants.O_NOFOLLOW;
 const open = promisify(fs.open);
@@ -25,6 +27,7 @@ function iconSource(app, uid) {
     const reference = icon ? icon.icon : '';
     const names = [];
     if (segment(reference) && /\.png$/i.test(reference)) {
+        names.push(['rhmiData', 'resources', reference]);
         const variants = Array.isArray(app.variantGroups) ? app.variantGroups.slice(0, 12) : [];
         for (const group of variants) {
             if (!group || typeof group.resourcesPath !== 'string') continue;
@@ -182,6 +185,10 @@ async function decodePNG(png) {
 }
 
 async function loadIcon(source, appRoot, firmwareRoot = DEFAULT_FIRMWARE_ICONS) {
+    if (source === PP_DATA_ICON) {
+        const data = await readResource(__dirname + '/../../package', PP_DATA_ICON_PATH).catch(() => null);
+        return decodePNG(data);
+    }
     if (!Number.isInteger(source.uid) || source.uid < 12202 || source.uid >= 65534) return null;
     if (/^icon_[a-z0-9_]{1,80}$/i.test(source.firmware)) {
         const data = await readResource(firmwareRoot, [source.firmware, 'wbitmaps.res']).catch(() => null);
@@ -254,4 +261,4 @@ function createAppIcons(load, changed, release = dropImage) {
     };
 }
 
-module.exports = { iconSource, loadIcon, createAppIcons };
+module.exports = { PP_DATA_ICON, iconSource, loadIcon, createAppIcons };

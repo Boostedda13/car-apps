@@ -6,7 +6,8 @@ const { promisify } = require('util');
 const { validCount, PREVIEW_SIZE, PREVIEW_LIMIT } = require('../../package/data/shortcut-layout');
 const record = require('../../package/renderer/kit/record');
 const { Canvas } = require('../../package/renderer/kit/canvas');
-const { APP_ROOT, APP_ID, SCREENS, ICONS, index, iconFor, target, resetSlots, describe, registryUid, installedApps, load, save } = require('./config');
+const { APP_ROOT, APP_ID, SCREENS, ICONS, index, iconFor, target, resetSlots, shortcutArtwork,
+    describe, registryUid, installedApps, load, save } = require('./config');
 const navigation = require('./navigation');
 const { APP, startStrip } = require('./strip');
 const { scan: scanHeatIcons, makeIcons, dropIcons } = require('./oe-icons');
@@ -75,12 +76,15 @@ function createController(initial, write, scan, hmi, changed, clock = Date.now) 
     let navigationStatus = 'unknown';
     let climate = {};
 
+    function iconSource(id) {
+        return shortcutArtwork(id, apps.find((item) => item.id === id));
+    }
+
     function publish() {
         if (!ready || stopped) return;
         const sources = state.slots.slice(0, state.count).map((slot) => {
             if (slot.icon || !slot.target || !slot.target.app) return null;
-            const app = apps.find((item) => item.id === slot.target.app);
-            return app ? app.iconSource : null;
+            return iconSource(slot.target.app) || null;
         });
         changed(view(), sources);
     }
@@ -232,10 +236,7 @@ function createController(initial, write, scan, hmi, changed, clock = Date.now) 
             return state.slots.slice(0, state.count).some((slot) => slot.target && slot.target.app === id) &&
                 !apps.some((app) => app.id === id);
         },
-        iconSource(id) {
-            const app = apps.find((item) => item.id === id);
-            return app && app.iconSource;
-        },
+        iconSource,
         start() { ready = true; publish(); },
         status(value) { renderStatus = value; publish(); },
         climate(value) { climate = value; publish(); },

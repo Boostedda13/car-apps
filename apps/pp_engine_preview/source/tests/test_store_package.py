@@ -72,6 +72,7 @@ class StorePackageTest(unittest.TestCase):
                 self.assertIn("files/tools/pp-data-overlays/strip.js", members)
                 self.assertIn("files/tools/pp-data-overlays/climate-worker.js", members)
                 self.assertIn("files/tools/pp-data-overlays/navigation-worker.js", members)
+                self.assertEqual(archive.extractfile("files/" + packed_icon).read(), icon)
                 self.assertFalse(any("/kit/fonts/" in name for name in members))
 
             tool_dir = store / tool["path"]
