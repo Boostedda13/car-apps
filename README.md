@@ -1,6 +1,8 @@
 # car-apps
 
-PP DATA development is maintained on this fork's `main`. See [PP DATA source, tests, and release notes](apps/pp_engine_preview/README.md). Install releases from [Boostedda13/PP-ID8-APPS](https://github.com/Boostedda13/PP-ID8-APPS).
+PP DATA development lives on this fork's `main`. See [PP DATA source and handoff](apps/pp_engine_preview/README.md) and the [Cloud and release runbook](apps/pp_engine_preview/source/docs/WORKFLOW.md). Install PP DATA from [Boostedda13/PP-ID8-APPS](https://github.com/Boostedda13/PP-ID8-APPS) on the Branch channel, following `main`.
+
+## IterioDev upstream catalog reference
 
 > [!WARNING]
 > **Not tested on iDrive 7.** These apps and tools have been tested only on iDrive 8, in the emulator and on a real
@@ -78,7 +80,7 @@ is asked again up to 20 times, 200 ms apart, as MG Flasher's app does.
 1. Install the Store from [robertnisipeanu/mgu-store](https://github.com/robertnisipeanu/mgu-store) first,
    following its README: its updater, deploy tool, GPU renderer (`mgu-render`) and internet uplink (`mgu-uplink`)
    are the base these apps run on.
-2. In the Store, add this repository as a GitHub source: `IterioDev/car-apps`, channel **Tags**.
+2. For the IterioDev apps in this reference, add the upstream GitHub source `IterioDev/car-apps` on the **Tags** channel.
 3. Install an app (or a tool under *Tools*), then restart the head unit once: on iDrive 8 an app installs at the
    next start.
 

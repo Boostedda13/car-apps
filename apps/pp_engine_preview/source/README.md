@@ -4,6 +4,11 @@ This source builds PP DATA `0.2.27` with PP DATA Overlays `0.1.11`. In MGU Store
 
 Development source, tests, and notes live on `main` in `Boostedda13/car-apps`, under `apps/pp_engine_preview/source`. Change the source there and use the separate Store repository for installable packages.
 
+- [Repo instructions](AGENTS.md)
+- [Cloud setup, local preview, tests, and publishing](docs/WORKFLOW.md)
+- [Project handoff and lessons learned](docs/HANDOFF.md)
+- [Prompt for a new Cloud session](docs/NEXT-SESSION.md)
+
 ## App behavior
 
 - Turn the iDrive knob to move the gold focus outline through the tabs and the enabled controls on the current page. Press the knob to activate the focused item. The gold outline disappears after five seconds without knob activity. The touch and knob routes share the same actions.
@@ -27,22 +32,13 @@ Development source, tests, and notes live on `main` in `Boostedda13/car-apps`, u
 
 Live values combine vehicle subscriptions and diagnostic reads. The diagnostic catalog uses OBD `0x01` and UDS `0x22` for opt-in reads, with response decoding in the catalog and EGS modules. Fault scans and MHD actions share the TASU diagnostic transport and retain their own authorization and cancellation checks. Keep requests scoped to the foreground page and keep operation generation checks around asynchronous work.
 
-## Test and build
+## Quick start
 
-From this directory, run the test suites with Node.js 24 and Python 3. The head unit runs the deployed JavaScript on Node.js 8, so keep app and companion code compatible with that runtime.
+From this source directory, run the tests with Node.js 24 and Python 3.
 
 ```sh
 node --test tests/*.cjs
-python3 tests/test_store_package.py
-python3 tools/pp-data-overlays/build.py --out /tmp/pp-data-artifacts --repo-out /tmp/pp-data-store
+python3 -B tests/test_store_package.py
 ```
 
-The tests cover native tab and button focus, the idle timeout, knob editing and Back, number-first gear display, settings in English and Spanish, shortcut artwork, seat transparency from Off through maximum, Settings socket recovery, dashboard recovery, and Store package contents. Before publishing, validate both packages with mgu-deploy. On the target head unit, check both seats from Off through maximum and back, including factory artwork visible through the seat overlay. Check touches beside the buttons, factory temperature and Climate Menu controls, Settings reconnect, and renderer recovery. The `0.2.26` transparency update and the M Mode changes introduced in `0.2.25` still need on-car validation.
-
-## Publishing
-
-For completed PP DATA changes, run the tests, commit the changes, integrate them into `main`, and push `main` to `Boostedda13/car-apps`. Then publish the affected PP DATA packages to `main` in `Boostedda13/PP-ID8-APPS` and verify the Store branch. These are the two release destinations. Keep upstream repositories read-only.
-
-1. Keep the app version in `mgu-app.json`, `package/package.json`, `package/npm-shrinkwrap.json`, and `package/rhmiData/application.json` in sync. Keep the required companion version in `package/package.json` aligned with `tools/pp-data-overlays/component.json` when an app update needs the new companion.
-2. Build the source archive and companion. Package the app source and runtime resources. The head unit supplies its own BMW OAP SDK. Keep test fixtures and build tools in the development tree.
-3. Update the matching files on `main` in `Boostedda13/PP-ID8-APPS` in one commit. Keep the existing Store catalog, app ID, and release history. Verify that Store `main` points to the intended app archive and dependency version.
+[The runbook](docs/WORKFLOW.md) has the reproducible render preview, Node 8 runtime compatibility checks, archive validation, Store publishing steps, and on-car checklist.

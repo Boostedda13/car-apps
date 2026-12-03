@@ -1,0 +1,134 @@
+# Develop and publish PP DATA
+
+## Dedicated Codex Cloud environment
+
+In **Settings → Codex Cloud → Environments**, create a reusable environment named **PP DATA iDrive 8**, or open an environment setup chat. Include the two GitHub repositories below at `main`. Suggested workspace-relative mount paths are `car-apps` and `PP-ID8-APPS`. Use your GitHub connection with write access to these two repositories. Add secrets through the environment settings if your setup uses them.
+
+| Checkout | Role |
+| --- | --- |
+| [Boostedda13/car-apps](https://github.com/Boostedda13/car-apps/tree/main/apps/pp_engine_preview/source) | Source of truth under `apps/pp_engine_preview/source`. |
+| [Boostedda13/PP-ID8-APPS](https://github.com/Boostedda13/PP-ID8-APPS) | Installable packages and Store manifests. |
+| [robertnisipeanu/mgu-store](https://github.com/robertnisipeanu/mgu-store) | Read-only publishing rules and package validators. Fetch when needed. |
+| [IterioDev/car-apps](https://github.com/IterioDev/car-apps) | Read-only upstream reference. Use released tags to compare what users actually get. |
+
+The tools are Git, Node.js 24, Python 3 with its standard library, and `tar`. GitHub CLI is optional. A separate Node 8 binary is useful for compatibility checks. No `npm install`, BMW SDK download, browser, car connection, or SSH access is required for day-to-day work. The source package has a generated runtime entry point. The head unit's deploy tool creates it using the BMW SDK donor when installing.
+
+Save and publish the Cloud configuration when the setup is ready. Start a new task from that configuration and verify both remotes, branches, and the tools. If the environment is empty, clone only the repos it is missing.
+
+```sh
+git clone --branch main https://github.com/Boostedda13/car-apps.git car-apps
+git clone --branch main https://github.com/Boostedda13/PP-ID8-APPS.git PP-ID8-APPS
+git -C car-apps remote get-url --push origin
+git -C PP-ID8-APPS remote get-url --push origin
+git -C car-apps status --short --branch
+git -C PP-ID8-APPS status --short --branch
+node --version
+python3 --version
+```
+
+The commands below start in `car-apps/apps/pp_engine_preview/source` unless specified otherwise. Keep generated output in a fresh temporary directory or another location outside both checkouts. Use the existing checkouts and preserve any uncommitted user edits.
+
+## Tests and local screen preview
+
+```sh
+node --test tests/*.cjs
+python3 -B tests/test_store_package.py
+git diff --check
+```
+
+Node 24 runs the tests, including the mock-timer API. Use the same page actions and providers in regressions that the app normally uses. For a quick pass on a specific area:
+
+| Area | Command |
+| --- | --- |
+| Main screen and iDrive knob | `node --test tests/hmi-visibility.cjs tests/tab-controls.cjs` |
+| Overlays screens, IPC, and startup | `node --test tests/overlays-settings.cjs tests/overlays-connection.cjs tests/overlays-service-start.cjs tests/overlays.cjs` |
+| Touch routing, seat compositing, and artwork | `node --test tests/seat-climate.cjs tests/seat-climate-worker.cjs tests/overlay-strip-recovery.cjs tests/shortcut-icons.cjs` |
+| M Mode and worker lifecycle | `node --test tests/m-mode*.cjs tests/overlay-worker-lifecycle.cjs` |
+| Store layout, app archive, and companion | `python3 -B tests/test_store_package.py` |
+
+The local iDrive preview is a fixture harness. It draws through the production `ContentGrid`, command recorder, and software Canvas. It supplies mock socket and RHMI events and validates touch target bounds, overlap, and knob reachability. It does not boot iDrive firmware, use the live GPU compositor, or connect to a vehicle.
+
+```sh
+pp_preview_dir=$(mktemp -d)
+PP_OVERLAY_PREVIEW_DIR="$pp_preview_dir" node tests/overlays-settings.cjs
+ls "$pp_preview_dir"
+```
+
+Open `settings-en.png`, `settings-es.png`, `picker-en.png`, and `picker-es.png`. All are full-resolution 2880 × 960. Repeated overview cases write the last captured state for that language. For a specific feature state, reuse the same `ContentGrid` and `play(grid.recording.words(), new Canvas(2880, 960))` in a local fixture. The seat and shortcut tests separately composite the actual strip renderer onto fixture backgrounds. Keep screenshots, fixture values, mock services, and firmware samples out of the Store repo and installable archives.
+
+The deployed runtime is Node 8. Use a separate Node 8 binary when available, keeping Node 24 as the development default. Syntax-check the tracked app and companion JavaScript from the source directory.
+
+```sh
+: "${PP_NODE8:?Set PP_NODE8 to the path to your Node 8 executable}"
+git ls-files -z -- src package tools/pp-data-overlays |
+  xargs -0 -r -n 1 sh -c 'case "$2" in *.js) "$1" --check "$2";; esac' sh "$PP_NODE8"
+```
+
+A syntax pass does not check runtime API support. Avoid features absent in Node 8 in deployed code, including optional chaining, nullish coalescing, `Object.fromEntries`, `Array.at`, and `fs.rmSync`. The tests and developer utilities can use Node 24.
+
+## Build and validate a candidate
+
+Bump one patch version for each changed runtime component, unless the user specifies a different version. Keep the app version aligned in `mgu-app.json`, `package/package.json`, `package/npm-shrinkwrap.json`, and `package/rhmiData/application.json`. Keep the companion version in `tools/pp-data-overlays/component.json`. When the app needs a companion update, bump the app too and set the matching `mguRequires.pp-data-overlays` in `package/package.json`. Artwork shared by both packages is one example. Update live version references when releasing. Documentation-only edits need no component version bump or new installable archive.
+
+```sh
+pp_release_dir=$(mktemp -d)
+python3 -B tools/pp-data-overlays/build.py \
+  --out "$pp_release_dir/artifacts" --repo-out "$pp_release_dir/store-stage"
+```
+
+The builder emits deterministic archives and a catalog. The app archive is a BMW SDK donor-linked source package. Its only top-level entries are `mgu-app.json`, `package/`, and `src/`. Production dependencies and resources belong where the head unit expects them. Tests, local SDK material, `node_modules`, preview assets, tools, and simulated data belong outside the application package. Validate the dependency, component file list, root and packaged versions, file hashes, and declared iDrive generation.
+
+Use Robert's validator for the companion's minimum supported deploy release and a current relevant revision. The example uses `0.7.11`, the current companion minimum, and upstream `main`. Record the actual commit or tag used. The local helper calls the archive validator in a temporary directory and never invokes its install command.
+
+```sh
+git clone --depth 1 --branch 'mgu-deploy@0.7.11' \
+  https://github.com/robertnisipeanu/mgu-store.git "$pp_release_dir/deploy-min"
+git clone --depth 1 --branch main \
+  https://github.com/robertnisipeanu/mgu-store.git "$pp_release_dir/deploy-current"
+for pp_validator in deploy-min deploy-current; do
+  git -C "$pp_release_dir/$pp_validator" rev-parse HEAD
+  node tools/dev/validate-deploy.cjs \
+    "$pp_release_dir/$pp_validator/deploy/unit/mgu-deploy.js" "$pp_release_dir/artifacts"
+done
+```
+
+You can repeat the build to another temporary directory and compare both archive hashes. The local archive validator and Python test do not link the car's donor or perform a MainApp installation. If a shell is already authorized on the target unit, the installed `mgu-deploy.sh check --artifact <app.tgz> --artifact <tool.tgz>` is the upstream read-only preflight for that environment. [MGU Store publishing guide](https://github.com/robertnisipeanu/mgu-store/blob/main/docs/PUBLISHING.md)
+
+## Publish to the personal Store
+
+1. Compare local `main` with both remote branches and confirm both push URLs are under `Boostedda13`. Incorporate remote changes without overwriting them. Review the scope, tests, and candidate. Commit the source and notes and push development `main`. The user installs from the Store's `main`, so complete the Store publish in the same task for approved runtime changes.
+2. Copy the candidate's `store-stage/` contents over the Store checkout without deleting its history, old versioned app archives, or root README. Review any payload paths deleted from the companion manifest and remove only those obsolete files from its staged source directory. The builder prepares these paths:
+
+   - `apps/pp_engine_preview/app.json`, `icon.png`, and `pp_engine_preview@<app-version>.tgz`
+   - `native/pp-data-overlays/component.json`, its declared payload, and companion README
+   - `mgu-repo.json` and `tools/prebuilt.js` for the Store branch format. They normally stay byte-identical.
+
+3. On the Store's `main`, compare the staged archive with the built one. Check that `app.json` lists the app version and the required companion version, that `component.json` agrees and that its `from` paths exist. Check that only PP DATA and its companion are discoverable, then commit and push the Store changes together. Do not upload the USB/HTTPS catalog bundle to this branch. The car builds the system package from the versioned source archive and the Store builds the companion from its native manifest.
+4. After each push compare `git rev-parse HEAD` with `git ls-remote origin refs/heads/main`. Include the Store commit link, both versions for runtime changes, what passed, and outstanding real-car checks when handing off. Follow the current docs and normal Git credential helper. Keep tokens out of logs, commands, URL strings, and docs. A GitHub connector permission denial is an access problem to report and resolve on the user's repos.
+
+To stage the generated Store files, set `PP_STORE_CHECKOUT` to the absolute path of your verified Store checkout and use the build's `pp_release_dir`:
+
+```sh
+: "${PP_STORE_CHECKOUT:?Set the personal Store checkout path}"
+: "${pp_release_dir:?Build the release candidate first}"
+git -C "$PP_STORE_CHECKOUT" remote get-url --push origin
+git -C "$PP_STORE_CHECKOUT" status --short --branch
+# Confirm Boostedda13/PP-ID8-APPS, main, and a clean checkout above.
+cp -a "$pp_release_dir/store-stage/." "$PP_STORE_CHECKOUT/"
+git -C "$PP_STORE_CHECKOUT" status --short
+git -C "$PP_STORE_CHECKOUT" diff --check
+```
+
+Review and stage only the release files for the intended components. Use a normal fast-forward push to `origin main` in each verified checkout. Do not rewrite either branch's history.
+
+In the car, add `Boostedda13/PP-ID8-APPS` manually as a GitHub source on **Branch: main**. The PP DATA app pulls in its companion through declared Store dependencies. The source remains separate from the Store's built-in sources even if GitHub shows the same signed-in account next to several sources. The Store handles dependency removal. Follow any pending iDrive restart shown by the Store.
+
+## On-car checks when a change affects them
+
+- Confirm installed versions and source. Test the upgrade path with existing app and overlay settings. Verify a fresh install only when asked or on a clean test device.
+- Open Engine and confirm live values, live boost versus peak, gear, and tab-specific updates. Try the knob, numeric edit, Back, five-second focus expiry, MHD controls when enabled, and language switching.
+- Tap outside the dashboard and near either heat icon. Test actual Home and Climate Menu navigation, temperature visibility and touch, camera return, and leaving and reopening PP DATA. Exercise each heater from Off to maximum and back, check four separate bars, and watch for factory artwork beneath the transparent gaps.
+- Try changing the shortcut count and selecting a new app through its icon picker. Confirm the app opens from the lower strip and the saved shortcut works after leaving PP DATA. Verify companion startup and Settings reconnect after a restart.
+- Check fault descriptions and ECU names with a real fault snapshot. Confirm clear remains unavailable until the required fresh engine-off and stationary state. Check M Mode with the stock mode availability and confirmations and test only supported commands with the user's permission.
+
+Capture exact versions, firmware, timestamps, repro steps, and logs. A successful local preview is evidence for layout and drawing. Only the head unit can confirm installation, actual renderer composition and vehicle-side behavior.

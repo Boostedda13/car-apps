@@ -1,0 +1,8 @@
+# PP DATA repo instructions
+
+- Use [the development runbook](docs/WORKFLOW.md) for Cloud setup, the local preview, tests, artifact validation, and publishing. Read [the project handoff](docs/HANDOFF.md) before changing UI, iDrive, or vehicle behavior.
+- Develop only in `Boostedda13/car-apps` → `main` → `apps/pp_engine_preview/source`. Publish only approved PP DATA components to `Boostedda13/PP-ID8-APPS` → `main`. IterioDev and Robert Nisipeanu repositories are read-only references. Leave the fork's unrelated apps, Store sources, and upstream packaging alone.
+- Ask teammates for parallel review of independent pieces when available. Review their findings and final diff yourself. The user wants completed changes committed to their `main` branches without extra worktrees, then the approved runtime packages published and verified. Keep unrelated user changes out of the release. Documentation-only changes go to the relevant repositories without changing versions or rebuilding published archives.
+- Use Node 24 for the tests and Python 3 for builds. Deployed JavaScript must run on the head unit's Node 8. Keep fixtures, previews, tools used only for development, and generated local output out of the app and companion archives.
+- Keep the app ID `pp_engine_preview`, companion ID `pp-data-overlays`, and shared `PP.png` filename. Keep the production app and companion modular, scope foreground work to the tab in use, confirm vehicle state before commands, and preserve touch and knob behavior.
+- State what was checked offline and what still needs validation on the car. The renderer preview and mock transports do not run BMW firmware or exercise a real vehicle.
