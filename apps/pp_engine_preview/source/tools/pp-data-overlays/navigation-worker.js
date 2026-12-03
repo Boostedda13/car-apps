@@ -68,6 +68,44 @@ function checkName(name) {
         ['constructor', 'prototype'].includes(name.toLowerCase())) throw new Error('Invalid HMI parameter');
 }
 
+function scalar(definition, types, value) {
+    const descriptor = typeof definition === 'string' ? types[definition] : definition;
+    if (descriptor && descriptor.t === 'UInt32' && value === -1) return 0xffffffff;
+    if (!descriptor || descriptor.t !== 'Enum') return value;
+    const name = Object.keys(descriptor.e || {}).find((item) => descriptor.e[item] === value);
+    if (!name) throw new Error('iDrive method has no enum value for ' + value);
+    return name;
+}
+
+function wireArguments(schema, target, builder) {
+    const open = builder === openArguments;
+    if (open ? (!target || !id(target.state) || !id(target.applet)) : !appId(target)) throw new Error('Invalid destination');
+    const values = open ? [3, target.state, target.applet, 0, 0, -1] : [target, 0];
+    // Only map unnamed fields when the generated layout matches the native method's wire order and widths.
+    const expected = open ? [1, 4, 4, 4, 4, 4] : ['utf8', 4];
+    let next = 0;
+    function walk(struct) {
+        if (!struct || struct.t !== 'Struct' || !Array.isArray(struct.e)) throw new Error('Unsupported native HMI schema');
+        const result = {};
+        for (const field of struct.e) {
+            checkName(field.n);
+            if (field.t === 'Struct') result[field.n] = walk(field);
+            else {
+                const width = field.t === 'Enum' ? (field.w || 4) :
+                    /^(?:U?Int)8$/.test(field.t) ? 1 : /^(?:U?Int)32$/.test(field.t) ? 4 : field.t === 'Utf8D' ? 'utf8' : null;
+                if (width !== expected[next] || (field.bw !== undefined && field.bw !== width * 8)) {
+                    throw new Error('Unexpected native HMI field width');
+                }
+                result[field.n] = scalar(field, {}, values[next++]);
+            }
+        }
+        return result;
+    }
+    const result = walk(schema);
+    if (next !== values.length) throw new Error('Incomplete native HMI layout');
+    return result;
+}
+
 function openArguments(signature, types, target) {
     if (!target || !id(target.state) || !id(target.applet)) throw new Error('Invalid destination');
     const fields = {
@@ -90,7 +128,7 @@ function openArguments(signature, types, target) {
                 if (key === 'focusindex' || key === 'index' || key === 'focusid') field = [0, 'focusIndex'];
             }
             if (field) {
-                result[name] = field[0];
+                result[name] = scalar(definition, types, field[0]);
                 used.add(field[1]);
             } else if (['context', 'graphicalcontext', 'visualcontext', 'visiblecontext', 'focuscontext'].includes(key)) {
                 result[name] = build(definition, key, depth + 1);
@@ -102,7 +140,7 @@ function openArguments(signature, types, target) {
                     result[name] = build(definition, key, depth + 1);
                 }
                 else {
-                    result[name] = 0;
+                    result[name] = scalar(definition, types, 0);
                     used.add('focusIndex');
                 }
             } else throw new Error('Unsupported HMI parameter ' + name);
@@ -130,7 +168,7 @@ function startArguments(signature, types, name) {
             const ref = definition && (definition.dataRef || definition.type || definition);
             const type = typeof ref === 'string' ? types[ref] : ref;
             if (type && (type.members || type.extends || type.t === 'Struct')) throw new Error('Unsupported AppStart option');
-            argumentsByName[param] = 0;
+            argumentsByName[param] = scalar(definition, types, 0);
         } else throw new Error('Unsupported AppStart parameter ' + param);
     }
     if (!hasId) throw new Error('Missing AppStart app ID');
@@ -141,14 +179,19 @@ function buildArguments(descriptors, types, target, builder) {
     for (const method of descriptors.filter(Boolean)) {
         const fields = pair(method);
         const signatures = [
-            fields.inargs, fields.in, fields.inputs, fields.input, fields.inputparams, fields.inputparameters,
+            fields.schema, fields.inargs, fields.in, fields.inputs, fields.input, fields.inputparams, fields.inputparameters,
             fields.inparameters, fields.inparams, fields.request, fields.indataref, fields.inputdataref,
             fields.requestdataref, fields.requestschema, fields.inputschema, fields.inschema, fields.argschema,
             fields.arguments, fields.parameters,
         ];
         for (const signature of signatures.filter(Boolean)) {
             try { return builder(signature, types, target); }
-            catch (error) { /* Try the next input descriptor, if present. */ }
+            catch (error) {
+                if (signature === fields.schema) {
+                    try { return wireArguments(signature, target, builder); }
+                    catch (layoutError) { /* Try the next input descriptor, if present. */ }
+                }
+            }
         }
     }
     throw new Error('Firmware method input types unavailable or incompatible');
@@ -237,10 +280,17 @@ async function configFor(database, service) {
     return config;
 }
 
-function checkResult(result, kind) {
+function checkResult(result, kind, retSchema) {
     const values = pair(result);
-    const code = ['boolean', 'number', 'string'].includes(typeof result) ? result :
+    let code = ['boolean', 'number', 'string'].includes(typeof result) ? result :
         values.errorcode === undefined ? values.result : values.errorcode;
+    const fields = retSchema && retSchema.t === 'Struct' && retSchema.e;
+    const field = Array.isArray(fields) && fields.length === 1 ? fields[0] : null;
+    if (field && typeof field.n === 'string' && code === undefined) {
+        code = values[keyOf(field.n)];
+        if (code === undefined) throw new Error('iDrive omitted the ' + kind + ' response status');
+    }
+    if (field && field.t === 'Enum' && field.e && typeof code === 'string' && own(field.e, code)) code = field.e[code];
     const name = typeof code === 'string' ? keyOf(code) : '';
     if (kind === 'start' && (code === 2 || ['2', 'alreadyrunning', 'appalreadyrunning', 'errorcodeappalreadyrunning'].includes(name))) return;
     if (code === undefined || code === 0 || code === true || ['0', 'ok', 'noerror', 'success', 'errorcodeok', 'errorcodenone'].includes(name)) return;
@@ -254,7 +304,12 @@ function createHmi(database, native, loadConfig = configFor) {
         const service = resolveService(database, kind);
         const cfg = await loadConfig(database, service);
         const proxy = await tick(() => native.buildProxy(cfg, service.instance));
-        try { await tick(() => proxy.init()); }
+        try {
+            await tick(() => proxy.init());
+            if (typeof proxy.waitUntilAvailable === 'function' && typeof proxy.subscribeToAvailability === 'function') {
+                await tick(() => proxy.subscribeToAvailability(() => {}));
+            }
+        }
         catch (error) {
             if (typeof proxy.shutdown === 'function') await tick(() => proxy.shutdown()).catch(() => {});
             throw error;
@@ -262,13 +317,17 @@ function createHmi(database, native, loadConfig = configFor) {
         endpoints[kind] = { service, cfg, proxy };
         return endpoints[kind];
     }
+    function waitForProvider(proxy) {
+        if (typeof proxy.waitUntilAvailable === 'function') return tick(() => proxy.waitUntilAvailable(1500));
+    }
     async function method(kind, target, builder) {
         const { service, cfg, proxy } = await endpoint(kind);
         const signature = cfg.methods && cfg.methods[service.method];
         const types = Object.assign({}, database.datatypes, cfg.datatypes);
-        const args = buildArguments([service.signature, signature], types, target, builder);
+        const args = buildArguments([signature, service.signature], types, target, builder);
+        await waitForProvider(proxy);
         const result = await tick(() => proxy.callMethod(service.method, args, 3000));
-        checkResult(result, kind);
+        checkResult(result, kind, signature && signature.retSchema);
     }
     return {
         async open(target) {
@@ -281,6 +340,7 @@ function createHmi(database, native, loadConfig = configFor) {
         },
         async current() {
             const { service, proxy } = await endpoint('context');
+            await waitForProvider(proxy);
             return currentAddress(await tick(() => proxy.getValue(service.field, 3000)));
         },
     };

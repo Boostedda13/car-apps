@@ -19,10 +19,11 @@ class Renderer extends EventEmitter {
     }
 
     connect() {}
-    handshake() {
+    handshake(fingers = false) {
         this.connected = this.ready = true;
-        this.emit('ready', { w: 2880, h: 960 }, { touch: true });
+        this.emit('ready', { w: 2880, h: 960 }, { touch: true, fingers });
     }
+    fingers(on) { this.fingerEvents = on; }
     close() { this.closed = true; }
     place(placement) { this.placement = placement; }
     claim(rects) { this.claims = rects; }
@@ -145,5 +146,40 @@ test('a missing frame acknowledgement recovers after the wake grace and removes 
         run.advance(2);
         assert.equal(replacement.frames, 2);
         assert.equal(run.states.at(-1), 'ready');
+    } finally { run.strip.close(); }
+});
+
+test('a shortcut opens only on its own release and survives a catalog redraw while held', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const run = fixture();
+    const [client] = run.clients;
+    try {
+        client.handshake(true);
+        run.advance(19);
+        client.ack();
+        assert.equal(client.fingerEvents, true);
+        run.strip.replace(1, [{ missing: true }], {}, [], ['app A']);
+        client.emit('finger', 'down', 1, 10, 20);
+        client.emit('touch', 'up', 10, 20); // The same release can also arrive on the legacy wire channel.
+        client.emit('finger', 'up', 2, 10, 20);
+        assert.deepEqual(run.taps, []);
+        run.strip.replace(1, [{ missing: false }], {}, [], ['app A']);
+        client.emit('finger', 'up', 1, 10, 20);
+        assert.deepEqual(run.taps, [[0, false]]);
+
+        client.emit('finger', 'down', 3, 10, 20);
+        t.mock.timers.tick(1000);
+        client.emit('finger', 'cancel', 3, 10, 20);
+        assert.deepEqual(run.taps, [[0, false]], 'a cancelled hold never saves');
+
+        client.emit('finger', 'down', 4, 10, 20);
+        t.mock.timers.tick(1000);
+        client.emit('finger', 'up', 4, 10, 20);
+        assert.deepEqual(run.taps, [[0, false], [0, true]]);
+
+        client.emit('finger', 'down', 5, 10, 20);
+        run.strip.replace(1, [{ missing: false }], {}, [], ['app B']);
+        client.emit('finger', 'up', 5, 10, 20);
+        assert.deepEqual(run.taps, [[0, false], [0, true]], 'a press never opens a replacement app');
     } finally { run.strip.close(); }
 });

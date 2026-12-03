@@ -3,7 +3,12 @@
 const { fork } = require('child_process');
 const path = require('path');
 
-function navigation(spawn = () => fork(path.join(__dirname, 'navigation-worker.js')), timeout = 5500, idleTimeout = 60000) {
+function spawnNavigation() {
+    const env = Object.assign({}, process.env, { VSOMEIP_APPLICATION_NAME: 'pp-data-nav-' + process.pid });
+    return fork(path.join(__dirname, 'navigation-worker.js'), [], { env });
+}
+
+function navigation(spawn = spawnNavigation, timeout = 5500, idleTimeout = 60000) {
     let worker;
     let pending;
     let stopped = false;

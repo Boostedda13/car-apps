@@ -93,6 +93,7 @@ function startStrip(createClient, onGesture, onStatus, clock = Date.now) {
     let bootUntil = clock() + 15000;
     let previousTick = clock();
     let slots = [];
+    let destinations = [];
     let climate = {};
     let icons = {};
     let appIcons = [];
@@ -173,9 +174,12 @@ function startStrip(createClient, onGesture, onStatus, clock = Date.now) {
             setVisible(control);
             report();
         };
+        let fingerEvents = false;
         client.on('ready', (screen, info) => {
             if (!current()) return;
             const supported = screen.w === WIDTH && screen.h === TOP + HEIGHT && !!(info && info.touch);
+            fingerEvents = supported && typeof box.key === 'number' && !!info.fingers && typeof client.fingers === 'function';
+            if (fingerEvents) client.fingers(true);
             control.status = supported ? 'ready' : 'unsupported';
             control.handshakeAt = null;
             if (supported) place(control);
@@ -191,14 +195,15 @@ function startStrip(createClient, onGesture, onStatus, clock = Date.now) {
             if (control.dirty) frame(control);
         });
 
-        client.on('touch', (phase, x, y) => {
+        function touch(phase, x, y, finger) {
             if (!current() || !control.visible) return;
+            if (gesture && gesture.finger !== null && finger !== null && gesture.finger !== finger) return;
             const hit = touchBounds(control.box);
             const inside = x >= hit.x && x < hit.x + hit.w && y >= hit.y && y < hit.y + hit.h;
             if (phase === 'down') {
                 cancel();
                 if (!inside) return;
-                const press = { control, held: false };
+                const press = { control, held: false, finger };
                 gesture = press;
                 control.dirty = true;
                 frame(control);
@@ -207,16 +212,17 @@ function startStrip(createClient, onGesture, onStatus, clock = Date.now) {
                         if (gesture !== press) return;
                         pressTimer = null;
                         press.held = true;
-                        onGesture(box.key, true);
                     }, PRESS_MS);
                 }
             } else if (gesture && gesture.control === control) {
                 if (phase === 'move' && inside) return;
                 const press = gesture;
                 cancel();
-                if (phase === 'up' && inside && !press.held) onGesture(box.key, false);
+                if (phase === 'up' && inside) onGesture(box.key, press.held);
             }
-        });
+        }
+        client.on('touch', (phase, x, y) => { if (!fingerEvents) touch(phase, x, y, null); });
+        client.on('finger', (phase, finger, x, y) => { if (fingerEvents) touch(phase, x, y, finger); });
         client.connect();
         return control;
     }
@@ -296,11 +302,12 @@ function startStrip(createClient, onGesture, onStatus, clock = Date.now) {
                 if (typeof client.dropImage === 'function') client.dropImage(image);
             }
         },
-        replace(count, descriptions, confirmedClimate = {}, shortcutPictures = []) {
+        replace(count, descriptions, confirmedClimate = {}, shortcutPictures = [], nextDestinations = []) {
             const next = hitAreas(count, confirmedClimate);
             const keys = new Set(next.map(({ key }) => key));
-            const oldSlots = slots;
+            const oldDestinations = destinations;
             slots = descriptions;
+            destinations = nextDestinations;
             climate = confirmedClimate;
             appIcons = shortcutPictures;
             for (const [key, control] of controls) {
@@ -311,7 +318,7 @@ function startStrip(createClient, onGesture, onStatus, clock = Date.now) {
                 const control = controls.get(key) || add(box);
                 const moved = control.box.x !== box.x;
                 if (gesture && gesture.control === control && (moved ||
-                    (typeof key === 'number' && JSON.stringify(oldSlots[key]) !== JSON.stringify(slots[key])))) {
+                    (typeof key === 'number' && oldDestinations[key] !== destinations[key]))) {
                     cancel();
                 }
                 control.box = box;

@@ -133,6 +133,11 @@ async function readInstalledApp(id, uid, dir) {
     return entry;
 }
 
+async function registeredApp(id) {
+    const uid = await registryUid(id);
+    return readInstalledApp(id, uid, APP_ROOT + '/oap_' + uid);
+}
+
 async function installedApps() {
     const names = (await promisify(fs.readdir)(REGISTRY)).filter((name) => name.endsWith('.json') && ID.test(name.slice(0, -5)));
     const ownEntry = names.indexOf(APP_ID + '.json');
@@ -141,8 +146,7 @@ async function installedApps() {
     for (const name of names.slice(0, MAX_APPS)) {
         const id = name.slice(0, -5);
         try {
-            const uid = await registryUid(id);
-            const app = await readInstalledApp(id, uid, APP_ROOT + '/oap_' + uid);
+            const app = await registeredApp(id);
             if (app) apps.push(app);
         } catch (error) {
             // A stale registry entry or app with no ID8 UI has no selectable destination.
@@ -172,4 +176,4 @@ async function save(file, state) {
 }
 
 module.exports = { APP_ROOT, APP_ID, REGISTRY, ICONS, SCREENS, index, iconFor, target, defaults, resetSlots, shortcutArtwork,
-    describe, readJson, registryUid, readInstalledApp, installedApps, load, save };
+    describe, readJson, registryUid, readInstalledApp, registeredApp, installedApps, load, save };

@@ -171,19 +171,27 @@ test('all four optional shortcuts use their assigned destinations and an acknowl
     controller.close();
 });
 
-test('an unavailable HMI context does not restart an app after an acknowledged open', async () => {
+test('an acknowledged cold open still tries AppStart when the HMI context is unavailable', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
     const app = { id: APP_ID, applet: 20003, state: 1 };
     const opened = [];
     let starts = 0;
     const controller = createController(defaults(), async () => {}, async () => [app], {
         async open(route) { opened.push(route.applet); },
-        async current() { throw Error('context fixture unavailable'); },
+        async current() {
+            if (!starts) throw Error('context fixture unavailable');
+            return { state: 1, applet: 20003 };
+        },
         async start() { starts++; },
     }, () => {});
-    await controller.gesture(0, false);
+    const launch = controller.gesture(0, false);
+    await new Promise(setImmediate);
     assert.deepEqual(opened, [20003, 23003]);
-    assert.equal(starts, 0);
-    assert.equal(controller.view().navigation, 'unknown');
+    assert.equal(starts, 1);
+    t.mock.timers.tick(2000);
+    await launch;
+    assert.deepEqual(opened, [20003, 23003, 20003]);
+    assert.equal(controller.view().navigation, 'ready');
     controller.close();
 });
 
@@ -270,6 +278,53 @@ test('the native worker accepts AppStart already-running responses and reads the
     await assert.rejects(hmi.open({ state: 1, applet: 23003 }), /screen request \(2\)/);
     startReply = 1;
     await assert.rejects(hmi.start(APP_ID), /app start \(1\)/);
+});
+
+test('the native worker uses firmware-generated request and return schemas and waits for availability', async () => {
+    const serviceName = 'test.HMIControl2';
+    const database = { interfaces: { [serviceName]: { serviceId: 0xb0a5, methods: { open: { methodId: 4 } } } } };
+    const schema = { t: 'Struct', e: [
+        { n: 'initiator', t: 'Enum', w: 1, e: { HMI_HU: 3 } },
+        { n: 'graphicalContext', t: 'Struct', e: [
+            { n: 'visualContext', t: 'Struct', e: [{ n: 'stateId', t: 'UInt32' }, { n: 'appletId', t: 'UInt32' }] },
+            { n: 'focusIndex', t: 'Struct', e: [{ n: 'focusIndex', t: 'UInt32' }, { n: 'appletId', t: 'UInt32' }] },
+            { n: 'listIndex', t: 'Int32' },
+        ] },
+    ] };
+    const retSchema = { t: 'Struct', e: [{ n: 'confirmation', t: 'Enum', e: { REQUEST_ACCEPTED: 0, DENIED: 1 } }] };
+    const cfg = { methods: { open: { schema, retSchema } } };
+    const sequence = [];
+    let confirmation = 'REQUEST_ACCEPTED';
+    let expectedArgs = { initiator: 'HMI_HU', graphicalContext: {
+        visualContext: { stateId: 1, appletId: 23003 }, focusIndex: { focusIndex: 0, appletId: 0 }, listIndex: -1,
+    } };
+    const native = { buildProxy() { return {
+        init() { sequence.push('init'); },
+        subscribeToAvailability() { sequence.push('subscribe'); },
+        waitUntilAvailable() { sequence.push('available'); },
+        callMethod(name, args) {
+            assert.equal(name, 'open');
+            assert.deepEqual(args, expectedArgs);
+            sequence.push('open');
+            return { confirmation };
+        },
+    }; } };
+    const hmi = createHmi(database, native, async () => cfg);
+    assert.equal(await hmi.open({ state: 1, applet: 23003 }), true);
+    assert.deepEqual(sequence, ['init', 'subscribe', 'available', 'open']);
+    confirmation = 'DENIED';
+    await assert.rejects(hmi.open({ state: 1, applet: 23003 }), /screen request \(1\)/);
+    assert.deepEqual(sequence, ['init', 'subscribe', 'available', 'open', 'available', 'open']);
+
+    cfg.methods.open.schema = { t: 'Struct', e: [
+        { n: 'role', t: 'Enum', w: 1, e: { HMI_HU: 3 } },
+        ...['a', 'b', 'c', 'd', 'e'].map((name) => ({ n: name, t: 'UInt32' })),
+    ] };
+    expectedArgs = { role: 'HMI_HU', a: 1, b: 23003, c: 0, d: 0, e: 0xffffffff };
+    confirmation = 'REQUEST_ACCEPTED';
+    assert.equal(await hmi.open({ state: 1, applet: 23003 }), true);
+    cfg.methods.open.schema.e.push({ n: 'extra', t: 'UInt32' });
+    await assert.rejects(hmi.open({ state: 1, applet: 23003 }), /input types unavailable or incompatible/);
 });
 
 test('retains all assignments as shortcut count changes, and publishes only saved updates', async () => {

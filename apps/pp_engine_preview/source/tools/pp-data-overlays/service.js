@@ -7,7 +7,7 @@ const { validCount, PREVIEW_SIZE, PREVIEW_LIMIT } = require('../../package/data/
 const record = require('../../package/renderer/kit/record');
 const { Canvas } = require('../../package/renderer/kit/canvas');
 const { APP_ROOT, APP_ID, SCREENS, ICONS, index, iconFor, target, resetSlots, shortcutArtwork,
-    describe, registryUid, installedApps, load, save } = require('./config');
+    describe, registryUid, registeredApp, installedApps, load, save } = require('./config');
 const navigation = require('./navigation');
 const { APP, startStrip } = require('./strip');
 const { scan: scanHeatIcons, makeIcons, dropIcons } = require('./oe-icons');
@@ -62,7 +62,7 @@ function encodePreview(picture) {
     return { w, h, rgba: Buffer.from(canvas.d).toString('base64') };
 }
 
-function createController(initial, write, scan, hmi, changed, clock = Date.now) {
+function createController(initial, write, scan, hmi, changed, clock = Date.now, resolveApp) {
     let state = initial;
     let ready = false;
     let stopped = false;
@@ -87,7 +87,8 @@ function createController(initial, write, scan, hmi, changed, clock = Date.now) 
             if (slot.icon || !slot.target || !slot.target.app) return null;
             return iconSource(slot.target.app) || null;
         });
-        changed(view(), sources);
+        const destinations = state.slots.slice(0, state.count).map((slot) => JSON.stringify(slot.target));
+        changed(view(), sources, destinations);
     }
 
     function view() {
@@ -240,19 +241,23 @@ function createController(initial, write, scan, hmi, changed, clock = Date.now) 
                 if (!stored) return;
                 if (!stored.app) await hmi.open(stored);
                 else {
-                    let app = (await catalog()).find((item) => item.id === stored.app);
+                    let app = resolveApp ? await resolveApp(stored.app).catch(() => null) :
+                        (await catalog()).find((item) => item.id === stored.app);
                     if (!app && current()) app = (await catalog(true)).find((item) => item.id === stored.app);
                     if (!current()) return;
                     if (!app) throw new Error('Assigned app is unavailable: ' + stored.app);
+                    console.info('PP DATA shortcut ' + (i + 1) + ': opening ' + app.id);
+                    let openError;
                     try { confirmed = await openAppRoutes(app, stored, current); }
-                    catch (error) {
-                        if (!current() || !hmi.start) throw error;
+                    catch (error) { confirmed = false; openError = error; }
+                    if (!current()) return;
+                    if (!confirmed && hmi.start) {
                         // AppStart acknowledges the request before the app registers its screen.
                         try { await hmi.start(app.id); }
-                        catch (startError) { throw new Error(error.message + '. AppStart: ' + startError.message); }
+                        catch (error) { if (current()) console.warn('PP DATA shortcut: AppStart: ' + error.message); }
                         if (!current() || !await waitForNavigation(APP_START_SETTLE_MS) || !current()) return;
                         confirmed = await openAppRoutes(app, stored, current);
-                    }
+                    } else if (openError) throw openError;
                 }
             }
             if (stopped || (!held && !current())) return;
@@ -309,13 +314,13 @@ async function run() {
         if (strip) strip.dropImage(picture);
         record.dropImage(picture);
     });
-    const controller = createController(initial, (next) => save(SETTINGS, next), installedApps, hmi, (view, sources) => {
+    const controller = createController(initial, (next) => save(SETTINGS, next), installedApps, hmi, (view, sources, destinations) => {
         if (stopping) return;
-        const key = JSON.stringify([view.count, view.slots, view.climate, sources]);
+        const key = JSON.stringify([view.count, view.slots, view.climate, sources, destinations]);
         if (strip && key !== geometry) {
             geometry = key;
             try {
-                strip.replace(view.count, view.slots, view.climate, appIcons.replace(sources));
+                strip.replace(view.count, view.slots, view.climate, appIcons.replace(sources), destinations);
             } catch (error) {
                 console.warn('PP DATA Overlays frame:', error.message);
                 controller.status('unavailable');
@@ -325,7 +330,7 @@ async function run() {
             }
         }
         clients.forEach((client) => send(client, { update: true, state: view }));
-    });
+    }, Date.now, registeredApp);
     let confirmedHeat = {};
     function publishHeat() {
         if (!heatIcons || stopping) return;
