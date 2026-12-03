@@ -35,4 +35,10 @@ Use [the runbook](WORKFLOW.md) to set up a clean workspace, preview the UI, buil
 | PP shortcut shows four generic dots or reacts without opening the app | Check the shared bundled PP artwork and the saved slot's icon override, then follow the launch request through the live registry and generated firmware navigation schema. Keep app ID, entry state, and factory address handling separate from how the button looks. |
 | Multiple Store sources show the same GitHub account | The sign-in identity is separate from the repository and channel. Verify the configured repositories and manifest contents. PP DATA is published only on the manually added personal source. |
 
+### Heated-seat layer check
+
+Each seat uses one firmware glyph shape. The companion tints it white at 60% opacity for Off and red for levels 1–4. The bars are rectangles. Pressing and releasing at the same confirmed level draw identical artwork. In Overlays 0.1.11 the only difference in the recorded commands between 3/4 and 4/4 is the fourth bar's color. Replaying the published companion through mgu-render 0.6.29 on Mesa showed four 24 px red bars at maximum, with 8 px transparent gaps on every row. Returning to Off cleared the bars.
+
+The reference iDrive 8 climate bar has a 120 × 6 px BMW accent at seat-local rows 99–104. Compositing that accent below the published frame reproduces the straight line. Its source on the target head unit still needs confirmation. With the car parked, compare the same seat at the same maximum setting with only the PP companion stopped and then running. Closing the PP DATA dashboard leaves the companion running. [Reference climate-bar measurements](https://github.com/Boostedda13/car-apps/blob/0bb9b3a23422e4a346ba5e35f82194e7895d1a8b/tools/iteriodev-overlays/overlays.js#L48-L55)
+
 Current release history is in Git. Keep the on-car status and runbook current when a fix ships. Preserve archived package files and their original notes. The live release notes in both personal repos should agree.
