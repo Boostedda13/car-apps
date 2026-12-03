@@ -8,6 +8,7 @@ const path = require('node:path');
 const test = require('node:test');
 const { createController } = require('../tools/pp-data-overlays/service');
 const { APP_ID, defaults, load, resetSlots } = require('../tools/pp-data-overlays/config');
+const { createHmi } = require('../tools/pp-data-overlays/navigation-worker');
 const { hitAreas, paint, startStrip } = require('../tools/pp-data-overlays/strip');
 const { Recorder, play } = require('../package/renderer/kit/record');
 const { Canvas } = require('../package/renderer/kit/canvas');
@@ -42,6 +43,7 @@ test('fresh settings use the centered PP DATA shortcut and allow changing or dis
     const scan = async () => apps;
     const controller = createController(state, async (next) => { saved = next; }, scan, {
         async open(route) { opened.push(route); },
+        async current() { return opened.at(-1); },
     }, () => {});
     assert.equal(controller.view().slots[0].title, 'PP DATA');
     await controller.catalog();
@@ -134,7 +136,59 @@ test('a forwarded climate touch restores the cached dashboard only while PP DATA
     assert.equal(suspended, 1);
 });
 
-test('a cold shortcut launches the app, then opens its screen after registration', async () => {
+test('all four optional shortcuts use their assigned destinations and an acknowledged no-op tries the other applet', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const state = defaults();
+    state.count = 4;
+    const apps = [APP_ID, 'music_app', 'maps_app', 'info_app'].map((id, i) => ({ id, applet: 20003 + i, state: 1 + i }));
+    state.slots = apps.map(({ id, state }, i) => ({ target: { app: id, state, offset: i === 2 ? 3000 : 0 }, icon: null }));
+    const opened = [];
+    let shown = { state: 20000, applet: 4 };
+    let scans = 0;
+    const controller = createController(state, async () => assert.fail('navigation must not overwrite settings'),
+        async () => ++scans === 1 ? [] : apps, {
+            async open(route) {
+                opened.push(route);
+                if (route.applet !== 20003) shown = route;
+            },
+            async current() { return shown; },
+            async start() { assert.fail('the apps are already up'); },
+        }, () => {});
+
+    const first = controller.gesture(0, false);
+    await new Promise(setImmediate);
+    assert.deepEqual(opened, [{ state: 1, applet: 20003 }]);
+    assert.equal(controller.view().navigation, 'unknown');
+    t.mock.timers.tick(300);
+    await first;
+    for (const i of [1, 2, 3]) await controller.gesture(i, false);
+    assert.equal(scans, 2);
+    assert.deepEqual(opened, [
+        { state: 1, applet: 20003 }, { state: 1, applet: 23003 }, { state: 2, applet: 20004 },
+        { state: 3, applet: 23005 }, { state: 4, applet: 20006 },
+    ]);
+    assert.equal(controller.view().navigation, 'ready');
+    controller.close();
+});
+
+test('an unavailable HMI context does not restart an app after an acknowledged open', async () => {
+    const app = { id: APP_ID, applet: 20003, state: 1 };
+    const opened = [];
+    let starts = 0;
+    const controller = createController(defaults(), async () => {}, async () => [app], {
+        async open(route) { opened.push(route.applet); },
+        async current() { throw Error('context fixture unavailable'); },
+        async start() { starts++; },
+    }, () => {});
+    await controller.gesture(0, false);
+    assert.deepEqual(opened, [20003, 23003]);
+    assert.equal(starts, 0);
+    assert.equal(controller.view().navigation, 'unknown');
+    controller.close();
+});
+
+test('a cold shortcut launches the app, then opens its screen after registration', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
     const state = defaults();
     state.count = 1;
     state.slots[0] = { target: { app: 'sample', state: 3000, offset: 0 }, icon: null };
@@ -143,17 +197,23 @@ test('a cold shortcut launches the app, then opens its screen after registration
     const hmi = {
         async open(route) {
             history.push({ route, at: Date.now() });
-            if (!started) throw Error('screen not registered');
+            if (!started || route.applet === 20001) throw Error('screen not registered');
         },
+        async current() { return history.at(-1).route; },
         async start(name) {
             history.push({ name, at: Date.now() });
             started = true;
         },
     };
     const controller = createController(state, async () => {}, async () => [{ id: 'sample', applet: 20001 }], hmi, () => {});
-    await controller.gesture(0, false);
-    assert.deepEqual(history.map((entry) => entry.name || entry.route.applet), [20001, 'sample', 20001]);
-    assert.ok(history[2].at - history[1].at >= 1400);
+    const gesture = controller.gesture(0, false);
+    await new Promise(setImmediate);
+    assert.deepEqual(history.map((entry) => entry.name || entry.route.applet), [20001, 23001, 'sample']);
+    t.mock.timers.tick(2000);
+    await gesture;
+    assert.deepEqual(history.map((entry) => entry.name || entry.route.applet), [20001, 23001, 'sample', 20001, 23001]);
+    assert.equal(controller.view().navigation, 'ready');
+    controller.close();
 });
 
 test('a cold shortcut cannot open a stale screen after settings change or shutdown', async (t) => {
@@ -166,21 +226,50 @@ test('a cold shortcut cannot open a stale screen after settings change or shutdo
         const controller = createController(state, async () => {}, async () => [{ id: 'sample', applet: 20001 }], {
             async open(route) {
                 opened.push(route);
-                if (opened.length === 1) throw Error('screen not registered');
+                throw Error('screen not registered');
             },
             async start() {},
         }, () => {});
         const gesture = controller.gesture(0, false);
         await new Promise(setImmediate);
-        assert.equal(opened.length, 1);
+        assert.equal(opened.length, 2);
         if (shutdown) controller.close();
         else assert.equal((await controller.command({ op: 'count', count: 0 })).state.count, 0);
         await gesture;
-        t.mock.timers.tick(1500);
-        assert.equal(opened.length, 1);
+        t.mock.timers.tick(2000);
+        assert.equal(opened.length, 2);
         if (shutdown) assert.ok((await controller.command({ op: 'count', count: 0 })).error);
         controller.close();
     }
+});
+
+test('the native worker accepts AppStart already-running responses and reads the reported visual context', async () => {
+    const database = { interfaces: {
+        'test.AppStart': { serviceId: 0xf9ca, methods: { start: { id: 1, inArgs: { appId: 'String', flags: 'UInt32' } } } },
+        'test.HMIControl2': { serviceId: 0xb0a5, methods: { open: { id: 4, inArgs: {
+            initiator: 'UInt8', state: 'UInt32', applet: 'UInt32', focusIndex: 'UInt32', focusApplet: 'UInt32', listIndex: 'Int32',
+        } } } },
+        'test.HMIContext2': { serviceId: 0xb0a4, fields: { context: { getter: { id: 3 } } } },
+    } };
+    let startReply = 2;
+    const calls = [];
+    const native = { buildProxy() { return {
+        init() {},
+        callMethod(name, args) {
+            calls.push({ name, args });
+            return name === 'start' ? startReply : 2;
+        },
+        getValue() { return { value: { GraphicalContext: { VisualContext: { StateId: 1, AppletId: 23003 } } } }; },
+    }; } };
+    const hmi = createHmi(database, native, async (_, service) => database.interfaces[service.name]);
+    assert.equal(await hmi.start(APP_ID), true);
+    startReply = { errorCode: 'APP_ALREADY_RUNNING' };
+    assert.equal(await hmi.start(APP_ID), true);
+    assert.deepEqual(calls[0].args, { appId: APP_ID, flags: 0 });
+    assert.deepEqual(await hmi.current(), { state: 1, applet: 23003 });
+    await assert.rejects(hmi.open({ state: 1, applet: 23003 }), /screen request \(2\)/);
+    startReply = 1;
+    await assert.rejects(hmi.start(APP_ID), /app start \(1\)/);
 });
 
 test('retains all assignments as shortcut count changes, and publishes only saved updates', async () => {

@@ -12,6 +12,7 @@ const readBytes = promisify(fs.read);
 const rename = promisify(fs.rename);
 const unlink = promisify(fs.unlink);
 const APP_ID = 'pp_engine_preview';
+const ENGINE_STATE = 1;
 const APP_ROOT = '/var/opt/public/oap';
 const MANAGER_UID = 12201;
 const REGISTRY = APP_ROOT + '/oap_' + MANAGER_UID + '/data/apps';
@@ -58,7 +59,7 @@ function resetSlots() {
 function defaults() {
     const slots = resetSlots();
     // PP DATA's ENGINE entry state is stable. Its applet ID comes from the installed registry.
-    slots[0] = { target: { app: APP_ID, state: 1, offset: 0 }, icon: null };
+    slots[0] = { target: { app: APP_ID, state: ENGINE_STATE, offset: 0 }, icon: null };
     return { count: 1, slots };
 }
 
@@ -115,16 +116,21 @@ async function registryUid(id, registry = REGISTRY) {
 }
 
 async function readInstalledApp(id, uid, dir) {
-    const rhmi = (await readJson(dir + '/rhmiData/application.json', 65536)).application;
+    const rhmi = (await readJson(dir + '/rhmiData/application.json', 65536)
+        .catch(() => readJson(dir + '/source/rhmiData/application.json', 65536))).application;
     if (!rhmi || rhmi.name !== id || !address(rhmi.appletId) || !Array.isArray(rhmi.entryPoints) || !rhmi.entryPoints.length) return null;
+    const app = await readJson(dir + '/source/package.json', 65536).catch(() => ({}));
+    const entry = { id, title: label(app.productName) || appLabel(id), state: ENGINE_STATE,
+        applet: rhmi.appletId, offset: 0, iconSource: iconSource(rhmi, uid) };
+    if (id === APP_ID) return entry;
     const ui = await readJson(dir + '/rhmiData/uiDescriptions/ID8/uiDescription.json', 1024 * 1024)
-        .catch(() => readJson(dir + '/rhmiData/uiDescription/uiDescription.json', 1024 * 1024));
+        .catch(() => readJson(dir + '/rhmiData/uiDescription/uiDescription.json', 1024 * 1024))
+        .catch(() => readJson(dir + '/source/rhmiData/uiDescriptions/ID8/uiDescription.json', 1024 * 1024));
     const states = Object.keys(ui.containers || {}).map(Number).filter((key) =>
         address(key) && ui.containers[key] && ui.containers[key].type === 'state');
     if (!states.length) return null;
-    const app = await readJson(dir + '/source/package.json', 65536).catch(() => ({}));
-    return { id, title: label(app.productName) || appLabel(id), state: Math.min(...states),
-        applet: rhmi.appletId, offset: 0, iconSource: iconSource(rhmi, uid) };
+    entry.state = Math.min(...states);
+    return entry;
 }
 
 async function installedApps() {

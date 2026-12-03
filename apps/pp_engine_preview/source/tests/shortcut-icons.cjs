@@ -32,11 +32,11 @@ test('discovers installed apps and reads their actual art from flattened RHMI di
         await fs.mkdir(path.dirname(pathOnUnit), { recursive: true });
         await fs.mkdir(path.join(home, 'rhmiData/uiDescription'));
         await fs.copyFile(ppLogo, pathOnUnit);
-        await fs.writeFile(path.join(home, 'rhmiData/application.json'), JSON.stringify({
-            application: { ...application, appletId: installed.applet },
-        }));
+        const manifest = path.join(home, 'rhmiData/application.json');
+        const metadata = { ...application, appletId: installed.applet, name: 'another_app' };
+        await fs.writeFile(manifest, JSON.stringify({ application: metadata }));
         await fs.writeFile(path.join(home, 'rhmiData/uiDescription/uiDescription.json'), JSON.stringify({ containers }));
-        const entry = await readInstalledApp(installed.id, 12227, home);
+        const entry = await readInstalledApp(metadata.name, 12227, home);
         assert.equal(entry.applet, installed.applet);
         assert.equal(containers[entry.state].name, 'ENGINE');
         picture = await loadIcon(entry.iconSource, root);
@@ -45,6 +45,14 @@ test('discovers installed apps and reads their actual art from flattened RHMI di
         await fs.unlink(pathOnUnit);
         await fs.symlink(ppLogo, pathOnUnit);
         assert.equal(await loadIcon(entry.iconSource, root), null);
+        await fs.rm(path.join(home, 'rhmiData/uiDescription'), { recursive: true });
+        const packageRhmi = path.join(home, 'source/rhmiData');
+        await fs.mkdir(packageRhmi, { recursive: true });
+        await fs.rename(manifest, path.join(packageRhmi, 'application.json'));
+        await fs.writeFile(path.join(packageRhmi, 'application.json'), JSON.stringify({ application: { ...metadata, name: installed.id } }));
+        const pp = await readInstalledApp(installed.id, 12227, home);
+        assert.equal(pp.applet, installed.applet);
+        assert.equal(containers[pp.state].name, 'ENGINE');
     } finally {
         if (picture) dropImage(picture);
         await fs.rm(root, { recursive: true, force: true });

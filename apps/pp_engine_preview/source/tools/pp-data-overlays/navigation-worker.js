@@ -37,7 +37,8 @@ function tick(fn) {
 
 function currentAddress(value) {
     const record = pair(value);
-    const context = pair(record.graphicalcontext || record.value || value);
+    const wrapped = pair(record.value);
+    const context = pair(record.graphicalcontext || wrapped.graphicalcontext || record.value || value);
     const visual = pair(context.visualcontext || context.visiblecontext || context);
     if (!id(visual.stateid) || !id(visual.appletid)) throw new Error('Unsupported graphical context');
     return { state: visual.stateid, applet: visual.appletid };
@@ -236,14 +237,14 @@ async function configFor(database, service) {
     return config;
 }
 
-function checkResult(result) {
+function checkResult(result, kind) {
     const values = pair(result);
-    const code = typeof result === 'number' || typeof result === 'string' ? result :
+    const code = ['boolean', 'number', 'string'].includes(typeof result) ? result :
         values.errorcode === undefined ? values.result : values.errorcode;
-    if (code !== undefined && code !== 0 && !['ok', 'noerror', 'success', 'errorcodeok', 'errorcodenone'].includes(
-        typeof code === 'string' ? keyOf(code) : '')) {
-        throw new Error('iDrive rejected the screen request');
-    }
+    const name = typeof code === 'string' ? keyOf(code) : '';
+    if (kind === 'start' && (code === 2 || ['2', 'alreadyrunning', 'appalreadyrunning', 'errorcodeappalreadyrunning'].includes(name))) return;
+    if (code === undefined || code === 0 || code === true || ['0', 'ok', 'noerror', 'success', 'errorcodeok', 'errorcodenone'].includes(name)) return;
+    throw new Error('iDrive rejected the ' + (kind === 'start' ? 'app start' : 'screen request') + ' (' + String(code) + ')');
 }
 
 function createHmi(database, native, loadConfig = configFor) {
@@ -267,7 +268,7 @@ function createHmi(database, native, loadConfig = configFor) {
         const types = Object.assign({}, database.datatypes, cfg.datatypes);
         const args = buildArguments([service.signature, signature], types, target, builder);
         const result = await tick(() => proxy.callMethod(service.method, args, 3000));
-        checkResult(result);
+        checkResult(result, kind);
     }
     return {
         async open(target) {

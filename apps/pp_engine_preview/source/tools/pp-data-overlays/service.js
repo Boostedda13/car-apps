@@ -20,7 +20,8 @@ const chmod = promisify(fs.chmod);
 const chown = promisify(fs.chown);
 const unlink = promisify(fs.unlink);
 const CAT_MAX_AGE = 20000;
-const APP_START_SETTLE_MS = 1500;
+const APP_START_SETTLE_MS = 2000;
+const APP_SWITCH_SETTLE_MS = 300;
 
 function createPreviewQueue(load, send) {
     let request = null;
@@ -120,6 +121,44 @@ function createController(initial, write, scan, hmi, changed, clock = Date.now) 
         current.resolve(shouldOpen);
     }
 
+    function waitForNavigation(delay) {
+        return new Promise((resolve) => {
+            const timer = setTimeout(() => finishSettle(true), delay);
+            settling = { resolve, timer };
+        });
+    }
+
+    async function openAppRoutes(app, stored, current) {
+        let failure;
+        let verificationError;
+        const matches = (visible) => visible && visible.state === stored.state &&
+            (visible.applet === app.applet || visible.applet === app.applet + 3000);
+        // BMW's SDKs register the app's screen at its assigned applet ID or at that ID plus 3000.
+        for (const offset of [stored.offset, stored.offset === 0 ? 3000 : 0]) {
+            if (!current()) return;
+            const route = { state: stored.state, applet: app.applet + offset };
+            try {
+                await hmi.open(route);
+            } catch (error) {
+                failure = error;
+                continue;
+            }
+            if (!current()) return;
+            try {
+                if (matches(await hmi.current())) return true;
+                if (!current() || !await waitForNavigation(APP_SWITCH_SETTLE_MS) || !current()) return;
+                if (matches(await hmi.current())) return true;
+                failure = new Error('iDrive acknowledged the request without opening the screen');
+            } catch (error) { verificationError = error; }
+        }
+        if (!current()) return;
+        if (verificationError) {
+            console.warn('PP DATA shortcut: iDrive screen confirmation unavailable for ' + app.id + ': ' + verificationError.message);
+            return false;
+        }
+        throw failure;
+    }
+
     async function writeChange(previous, next) {
         if (stopped || updating || state !== previous) return { error: 'Overlays is busy' };
         updating = true;
@@ -183,6 +222,7 @@ function createController(initial, write, scan, hmi, changed, clock = Date.now) 
         gesturing = true;
         const before = state;
         const current = () => !stopped && !updating && state === before;
+        let confirmed = true;
         try {
             if (held) {
                 const screen = await hmi.current();
@@ -198,28 +238,26 @@ function createController(initial, write, scan, hmi, changed, clock = Date.now) 
             } else {
                 const stored = before.slots[i].target;
                 if (!stored) return;
-                const app = stored.app ? (await catalog()).find((item) => item.id === stored.app) : null;
-                if (stored.app && !app) throw new Error('Assigned app is unavailable');
-                if (!current()) return;
-                const route = app ? { state: stored.state, applet: app.applet + stored.offset } : stored;
-                try { await hmi.open(route); }
-                catch (error) {
-                    if (!app || !current() || !hmi.start) throw error;
-                    // The registered app may have stopped when its window closed.
-                    await hmi.start(app.id);
+                if (!stored.app) await hmi.open(stored);
+                else {
+                    let app = (await catalog()).find((item) => item.id === stored.app);
+                    if (!app && current()) app = (await catalog(true)).find((item) => item.id === stored.app);
                     if (!current()) return;
-                    // AppStart acknowledges the request before the app registers its screen.
-                    const shouldOpen = await new Promise((resolve) => {
-                        const timer = setTimeout(() => finishSettle(true), APP_START_SETTLE_MS);
-                        settling = { resolve, timer };
-                    });
-                    if (!shouldOpen || !current()) return;
-                    await hmi.open(route);
+                    if (!app) throw new Error('Assigned app is unavailable: ' + stored.app);
+                    try { confirmed = await openAppRoutes(app, stored, current); }
+                    catch (error) {
+                        if (!current() || !hmi.start) throw error;
+                        // AppStart acknowledges the request before the app registers its screen.
+                        try { await hmi.start(app.id); }
+                        catch (startError) { throw new Error(error.message + '. AppStart: ' + startError.message); }
+                        if (!current() || !await waitForNavigation(APP_START_SETTLE_MS) || !current()) return;
+                        confirmed = await openAppRoutes(app, stored, current);
+                    }
                 }
             }
             if (stopped || (!held && !current())) return;
             notice = held ? 'Shortcut saved' : '';
-            navigationStatus = 'ready';
+            navigationStatus = confirmed ? 'ready' : 'unknown';
             publish();
         } catch (error) {
             if (!current()) return;
