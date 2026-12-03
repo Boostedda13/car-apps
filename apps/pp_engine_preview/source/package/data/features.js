@@ -1,7 +1,7 @@
 'use strict';
 
 const path = require('path');
-const { read, write } = require('./storage');
+const SettingsStore = require('./settings-store');
 const { Diagnostics, uds, obd, EGS } = require('./diagnostics');
 const { PAGES, ENGINE_READS, ENGINE_BOOST_READS, FUEL_READS, GEARBOX_ID, EGS_GEAR, EGS_LIVE, EGS_HISTORY,
     DETAIL_PAGES, detailValue } = require('./catalog');
@@ -9,6 +9,7 @@ const Flow = require('./kit/flow');
 const { readGear, decode: decodeEgs, TCC } = require('./egs/egs');
 const Faults = require('./faults');
 const DisplaySettings = require('./display-settings');
+const { ShiftEncouragement, START_RPM } = require('./shift-encouragement');
 const Overlays = require('./overlays');
 const { Mhd } = require('./mhd');
 const { displayUnit, toDisplay, formatBoost } = require('./units');
@@ -24,6 +25,7 @@ const SELECTOR_STAGES = { 1: 'P', 2: 'R', 3: 'N', 4: 'D', P: 'P', R: 'R', N: 'N'
 const OPTIONAL_GEARBOX_ID = Object.assign({ optional: true }, GEARBOX_ID);
 const OPTIONAL_EGS_GEAR = Object.assign({ optional: true }, EGS_GEAR);
 const finite = Number.isFinite;
+const DISPLAY_TOGGLES = { spanish: 'language', mhd: 'mhdStrip', 'shift-point-encouragement': 'shiftPointEncouragement' };
 const n = (value, unit, digits) => finite(value) ? value.toFixed(digits || 0) + (unit ? ' ' + unit : '') : '—';
 const text = (value) => value === undefined || value === null ? '—' : String(value);
 const u16 = (data, index) => data && data.length > index + 1 ? data[index] * 256 + data[index + 1] : undefined;
@@ -64,13 +66,15 @@ function pressure(value, sae, digits) { return reading(value, 'bar', sae, digits
 
 class Features {
     constructor(connect, directory, faultBlockReason = () => ({ text: 'Open the Fault Codes tab', tone: 'warning' }),
-        canAdjustMhd = () => false) {
+        canAdjustMhd = () => false, settingsOptions = {}) {
         this.diagnostics = new Diagnostics(connect);
         this.faults = new Faults(this.diagnostics, directory, faultBlockReason);
         this.mhd = new Mhd(this.diagnostics, canAdjustMhd);
-        this.settingsFile = path.join(directory, 'pp-settings.json');
-        const saved = read(this.settingsFile);
+        this.settingsStore = new SettingsStore(path.join(directory, 'pp-settings.json'), settingsOptions,
+            (document) => this.adoptSettings(document));
+        const saved = this.settingsStore.initialSettings();
         this.display = new DisplaySettings(saved);
+        this.shiftEncouragement = new ShiftEncouragement();
         this.overlays = new Overlays();
         this.flow = new Flow(finite(saved.fuelScale) && saved.fuelScale > 0 ? saved.fuelScale : null);
         this.history = {};
@@ -80,7 +84,7 @@ class Features {
         this.peaks = {};
         this.lastSae = null;
         this.liveBoostSeen = false;
-        this.settingsDirty = false;
+        if (this.settingsStore.document && this.settingsStore.pending) this.flushSettings();
     }
 
     select(page) {
@@ -91,6 +95,7 @@ class Features {
         this.faults.cancel();
         this.mhd.cancel();
         this.page = page;
+        this.shiftEncouragement.reset();
         this.offset = 0;
         this.diagnostics.reset();
         this.resetFuelFlow();
@@ -101,8 +106,10 @@ class Features {
     }
 
     pause(keepDialEdit = false) {
+        this.shiftEncouragement.reset();
         if (!keepDialEdit) this.finishDialEdit(false);
-        this.flushSettings();
+        if (this.dialEdit && !this.dialEdit.shift && !this.settingsStore.resolved) this.settingsStore.savePending();
+        else this.flushSettings();
         if (!(keepDialEdit && this.dialEdit && this.dialEdit.shift)) this.overlays.suspend();
         this.faults.cancel();
         this.mhd.cancel();
@@ -118,13 +125,53 @@ class Features {
         this.lph = undefined;
     }
 
-    saveSettings() {
-        write(this.settingsFile, Object.assign({ fuelScale: this.flow.k }, this.display.saved()));
-        this.settingsDirty = false;
+    adoptSettings(document) {
+        // An edit prepared before the real settings arrived may have different units or bounds.
+        if (this.dialEdit && !this.dialEdit.shift) this.finishDialEdit(false);
+        const sae = this.display.sae;
+        this.display = new DisplaySettings(document);
+        if (this.display.override === undefined) this.display.sae = sae;
+        this.flow.k = finite(document.fuelScale) && document.fuelScale > 0 ? document.fuelScale : null;
+    }
+
+    rememberDisplay(id) {
+        const [key, control, direction] = id.split(':');
+        const store = this.settingsStore;
+        if (key === 'settings' || key === 'units') {
+            const field = key === 'units' ? 'units' : DISPLAY_TOGGLES[control];
+            store.edit([field], this.display[field]);
+        } else if (control === 'alarm' || control === 'warn') {
+            const limit = this.display.thresholds[key];
+            // Before a restore, turning a limit on should retain its saved numeric value.
+            store.edit(['thresholds', key, control], limit[control], direction === 'on' && !store.resolved);
+            store.edit(['thresholds', key, control + 'Off'], limit[control + 'Off']);
+        } else {
+            store.edit(['scales', key], this.display.scales[key]);
+        }
+    }
+
+    saveSettings(recovered) {
+        return this.settingsStore.sync(() => this.currentSettings(), recovered);
+    }
+
+    refreshSettings() {
+        return this.settingsStore.resolved || this.settingsStore.sync(() => this.currentSettings());
+    }
+
+    currentSettings() {
+        return Object.assign({ fuelScale: this.flow.k }, this.display.saved());
+    }
+
+    restoreSettings(document) {
+        if (this.settingsStore.resolved) return true;
+        if (!this.settingsStore.needsRecovery || (document !== null &&
+            (!document || typeof document !== 'object' || Array.isArray(document)))) return false;
+        return this.saveSettings(document);
     }
 
     flushSettings() {
-        if (this.settingsDirty) this.saveSettings();
+        if (this.settingsStore.pending) return this.saveSettings();
+        return this.refreshSettings();
     }
 
     cancelFaultOperation() {
@@ -158,8 +205,8 @@ class Features {
             return true;
         }
         if (this.page === 'settings' && this.display.action(id, held)) {
-            if (held) this.settingsDirty = true;
-            else this.saveSettings();
+            this.rememberDisplay(id);
+            if (!held) this.saveSettings();
             return true;
         }
     }
@@ -205,6 +252,7 @@ class Features {
         }
         if (!edit || !commit || !edit.changed) return;
         this.display = edit.display;
+        this.rememberDisplay(edit.field + ':+');
         this.saveSettings();
     }
 
@@ -343,7 +391,10 @@ class Features {
         const obdFlow = this.diagnostics.obdValue(0x5e, now);
         const mass = u16(this.uds(0x4521, now, 7000), 3) * 0.1 / 0.745;
         const reference = [volume, obdFlow, mass].find((value) => finite(value) && value >= 0 && value < 200);
-        if (this.flow.learn(reference, now)) this.saveSettings();
+        if (this.flow.learn(reference, now)) {
+            this.settingsStore.edit(['fuelScale'], this.flow.k);
+            this.saveSettings();
+        }
         const learned = hasInjection ? this.flow.lph(now) : undefined;
         this.lph = finite(learned) ? learned : reference;
         return this.lph;
@@ -384,9 +435,15 @@ class Features {
         return engine;
     }
 
-    update(values, raw, now) {
+    update(values, raw, now, shiftState) {
+        const alarm = this.page === 'engine' && this.display.shiftPointEncouragement
+            ? this.display.thresholdValue('rpm', 'alarm') : null;
+        const preview = alarm > START_RPM ? shiftState : null;
         const motion = this.page === 'engine' ? this.motion(raw, now) : undefined;
-        const gearRequest = motion ? this.engineGearRequest(liveGear(raw, motion.speed), now) : undefined;
+        // A parked selector may only notify on change. While waiting for Park, use
+        // the Engine page's existing read-only gear query on supported ZF variants.
+        const needSelector = preview && preview.stopped && preview.park === null && !this.shiftEncouragement.finished;
+        const gearRequest = motion ? this.engineGearRequest(needSelector ? undefined : liveGear(raw, motion.speed), now) : undefined;
         let boostRequest;
         if (motion) {
             if (values.boostBar > 0) this.liveBoostSeen = true;
@@ -402,6 +459,14 @@ class Features {
         if (this.page === 'engine') {
             frame.engine = this.enginePage(values, raw, now, motion);
             if (this.display.mhdStrip) frame.engine.mhd = this.mhd.view();
+            let egsPark;
+            if (preview && !this.shiftEncouragement.finished && EGS_VARIANTS[this.gearbox(now, Infinity)]) {
+                const reply = this.diagnostics.reply(EGS_GEAR, preview.at, 4000, preview.since);
+                const [gear, position] = readGear(reply);
+                if (position !== undefined) egsPark = EGS_POSITIONS[position] === 'P' && EGS_GEARS[gear] === 'P';
+            }
+            const sweep = this.shiftEncouragement.update(preview, egsPark, alarm);
+            if (sweep) frame.engine.shiftEncouragement = sweep;
         }
         if (this.page === 'fuel') frame.content = this.fuelPage(values, raw, now);
         if (this.page === 'transmission') frame.content = this.transmissionPage(sae, now);

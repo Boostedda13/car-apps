@@ -77,6 +77,7 @@ const ES = new Map(Object.entries({
     "Clear": "Limpiar",
     "Search": "Buscar",
     "Shift lights": "Luces de cambio",
+    "Shift Point Encouragement": "Animación de cambio de marcha",
     "Head-up display": "Pantalla frontal",
     "Lights start at": "Encender luces a",
     "All flash at": "Parpadear todas a",

@@ -1,3 +1,4 @@
+import gzip
 import hashlib
 import json
 from pathlib import Path
@@ -59,6 +60,18 @@ class StorePackageTest(unittest.TestCase):
                 self.assertIn("package/renderer/tab-controls.js", members)
                 self.assertIn("package/data/shift-settings.js", members)
                 self.assertIn("package/renderer/shift-light-settings.js", members)
+                self.assertIn("package/data/settings-recovery-client.js", members)
+                self.assertIn("package/data/settings-store.js", members)
+                self.assertIn("package/data/shift-encouragement.js", members)
+                self.assertIn("package/renderer/shift-artwork.js", members)
+                frames = {f"package/renderer/shift-artwork/{i}.rgba.gz" for i in range(1, 9)}
+                self.assertEqual({name for name in members if name.startswith("package/renderer/shift-artwork/")}, frames)
+                frame_hashes = set()
+                for name in frames:
+                    pixels = gzip.decompress(archive.extractfile(name).read())
+                    self.assertEqual(len(pixels), 384 * 384 * 4, name)
+                    frame_hashes.add(hashlib.sha256(pixels).digest())
+                self.assertEqual(len(frame_hashes), 8, "Each step has its own artwork")
                 self.assertIn("package/renderer/kit/fonts/label.json", members)
                 rhmi = json.load(archive.extractfile("package/rhmiData/application.json"))["application"]
                 self.assertEqual(rhmi["entryPoints"][0]["icon"], app["icon"])
@@ -74,6 +87,7 @@ class StorePackageTest(unittest.TestCase):
                 self.assertIn("files/tools/pp-data-overlays/strip.js", members)
                 self.assertIn("files/tools/pp-data-overlays/climate-worker.js", members)
                 self.assertIn("files/tools/pp-data-overlays/navigation-worker.js", members)
+                self.assertIn("files/tools/pp-data-overlays/settings-recovery.js", members)
                 self.assertIn("files/tools/pp-data-overlays/m-mode.js", members)
                 self.assertIn("files/tools/pp-data-overlays/m-mode-transport.js", members)
                 self.assertIn("files/tools/pp-data-overlays/m-mode-worker.js", members)
@@ -83,6 +97,7 @@ class StorePackageTest(unittest.TestCase):
                 self.assertIn("files/tools/pp-data-overlays/shift-worker.js", members)
                 self.assertEqual(archive.extractfile("files/" + packed_icon).read(), icon)
                 self.assertFalse(any("/kit/fonts/" in name for name in members))
+                self.assertFalse(any("/shift-artwork" in name for name in members))
 
             tool_dir = store / tool["path"]
             staged_tool = read_json(tool_dir / "component.json")

@@ -6,6 +6,7 @@ const { ContentGrid, drawTabs, drawEngineStrip, drawControllerFocus, SCREEN, APP
 const { METRIC_COLORS, THRESHOLD_COLORS, COLOR, FONT, SIZE } = require('./theme');
 const { displayUnit, toDisplay } = require('../data/units');
 const { translator } = require('../data/language');
+const { createShiftArtwork } = require('./shift-artwork');
 
 const INSET = 40;
 const KEEPALIVE_MS = 1000;
@@ -248,7 +249,7 @@ class MetricGrid {
         this.targets = [];
     }
 
-    update(values, pages, language, controlFocus) {
+    update(values, pages, language, controlFocus, client) {
         // The existing telemetry reports rounded values with a unit suffix, or '--'.
         const number = (key) => (values[key] || '--').split(' ', 1)[0];
         const numbers = CARDS.map(({ key }) => number(key));
@@ -264,14 +265,15 @@ class MetricGrid {
         if (styleKey !== this.styleKey) {
             const layout = strip ? STRIP_CARDS : CARDS;
             this.cards = layout.map((card) => inUnits(card, sae, scales, thresholds, t));
-            this.dispose();
+            if (this.background) dropLayer(this.background);
             this.background = makeLayer(SCREEN.w, APP.h, (canvas) => {
                 canvas.clear(COLOR.background);
                 for (const card of this.cards) drawCard(canvas, card);
             }, this.scale);
             this.styleKey = styleKey;
         }
-        const contentKey = JSON.stringify([styleKey, pages, controlFocus, numbers, heat, boost, peaks, values.gear, values.mhd]);
+        const shiftFrame = (!client || client.images !== false) && values.shiftEncouragement ? values.shiftEncouragement.frame : null;
+        const contentKey = JSON.stringify([styleKey, pages, controlFocus, numbers, heat, boost, peaks, values.gear, values.mhd, shiftFrame]);
         if (contentKey === this.contentKey) return false;
 
         const canvas = this.recording.reset().clear().blit(this.background, 0, APP.y);
@@ -279,13 +281,30 @@ class MetricGrid {
         this.targets = drawTabs(canvas, pages || [], 'engine', t);
         drawEngineStrip(canvas, values.mhd, this.targets, language);
         drawControllerFocus(canvas, this.targets, controlFocus);
+        if (Number.isInteger(shiftFrame)) {
+            if (!this.shiftArtwork) this.shiftArtwork = createShiftArtwork();
+            const picture = this.shiftArtwork.frame(shiftFrame, client);
+            if (picture) {
+                const [rpmCard, boostCard] = this.cards;
+                const size = boostCard.y + boostCard.h - rpmCard.y;
+                canvas.image(picture, rpmCard.x, APP.y + rpmCard.y, size, size);
+            }
+        } else this.releaseShiftArtwork(client);
         this.values = numbers;
         this.contentKey = contentKey;
         return true;
     }
 
-    dispose() {
+    releaseShiftArtwork(client) {
+        if (!this.shiftArtwork) return;
+        this.shiftArtwork.close(client);
+        this.shiftArtwork = null;
+        this.contentKey = '';
+    }
+
+    dispose(client) {
         if (this.background) dropLayer(this.background);
+        this.releaseShiftArtwork(client);
     }
 }
 
@@ -325,7 +344,7 @@ class EngineDashboard {
                 const placement = appPlacement(w, h);
                 const { scale } = placement;
                 if (!this.grid || this.grid.scale !== scale) {
-                    if (this.grid) this.grid.dispose();
+                    if (this.grid) this.grid.dispose(client);
                     this.grid = new MetricGrid(scale);
                     this.content = new ContentGrid(scale);
                 }
@@ -367,6 +386,12 @@ class EngineDashboard {
         if (outsideTouch) {
             if (client.ready && this.canRestore && this.canRestore()) client.show(true);
             return;
+        }
+        // A new renderer connection needs fresh eligibility before it may redisplay the cue.
+        if (this.frame.engine && this.frame.engine.shiftEncouragement) {
+            const engine = Object.assign({}, this.frame.engine, { shiftEncouragement: null });
+            this.frame = Object.assign({}, this.frame, { engine });
+            if (this.grid) this.grid.releaseShiftArtwork(client);
         }
         if (this.onClosed) this.onClosed();
     }
@@ -424,6 +449,7 @@ class EngineDashboard {
         this.client = null;
         this.frame = { page: 'engine', pages: [], engine: {} };
         this.failed = false;
+        if (this.grid) this.grid.releaseShiftArtwork(client);
         if (!client) return;
         client.show(false);
         client.close();
@@ -447,7 +473,8 @@ class EngineDashboard {
         const view = this.frame;
         const engine = view.page === 'engine';
         const background = this.grid.background;
-        const changed = engine ? this.grid.update(view.engine, view.pages, view.language, this.controlFocus) : this.content.update({
+        if (!engine) this.grid.releaseShiftArtwork(this.client);
+        const changed = engine ? this.grid.update(view.engine, view.pages, view.language, this.controlFocus, this.client) : this.content.update({
             page: view.page, pages: view.pages, content: view.content, language: view.language,
             controlFocus: this.controlFocus, editing: view.editing,
         });

@@ -87,7 +87,7 @@ function settingButton(canvas, targets, box, id, label, color, selected, enabled
     if (enabled) targets.push(Object.assign({ id }, box));
 }
 
-function drawSettings(canvas, { sae, cards, mhdStrip }, color, targets, language) {
+function drawSettings(canvas, { sae, cards, mhdStrip, shiftPointEncouragement }, color, targets, language) {
     const t = translator(language);
     const width = 1448;
     const rowHeight = 65;
@@ -116,6 +116,11 @@ function drawSettings(canvas, { sae, cards, mhdStrip }, color, targets, language
     settingButton(canvas, targets, languageButton, 'settings:spanish', t(spanish ? 'On' : 'Off'), spanish ? color : WHITE, spanish, true);
     const overlaysButton = { x: x + width + 28, y: y + 11, w: 270, h: 46 };
     settingButton(canvas, targets, overlaysButton, 'settings:overlays', t('Overlays'), COLOR.selected, true, true);
+    const cueLabelX = overlaysButton.x + overlaysButton.w + 36;
+    const cueLabelWidth = canvas.text(t('Shift Point Encouragement'), cueLabelX, y + 43, SIZE.label, color);
+    const cueButton = { x: cueLabelX + Math.ceil(cueLabelWidth) + 18, y: y + 11, w: 108, h: 46 };
+    settingButton(canvas, targets, cueButton, 'settings:shift-point-encouragement', t(shiftPointEncouragement ? 'On' : 'Off'),
+        shiftPointEncouragement ? color : WHITE, shiftPointEncouragement, true);
     canvas.text(t('Gauge'), left, y + 91, SIZE.small, WHITE);
     for (const column of Object.values(columns)) {
         canvas.text(t(column.label), column.x, y + 91, SIZE.compact, column.color);

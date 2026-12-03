@@ -16,6 +16,7 @@ const { createShiftLights } = require('./shift-lights');
 const { APP, startStrip } = require('./strip');
 const { scan: scanHeatIcons, makeIcons, dropIcons } = require('./oe-icons');
 const { loadIcon, createAppIcons } = require('./app-icons');
+const { recoverDisplaySettings } = require('./settings-recovery');
 
 const SOCKET = '/run/pp-data-overlays/ctl.sock';
 const SETTINGS = '/var/opt/pp-data-overlays/settings.json';
@@ -402,6 +403,7 @@ async function run() {
 
     const server = net.createServer((client) => {
         if (!owner || clients.size >= 2 || stopping) { client.destroy(); return; }
+        const authorizedUid = owner;
         clients.add(client);
         let fragment = '';
         let pending = false;
@@ -423,7 +425,13 @@ async function run() {
         send(client, { state: controller.view() });
         async function command(message) {
             pending = true;
-            try { send(client, await controller.command(message)); }
+            try {
+                if (message && message.op === 'recover-display-settings') {
+                    if (Object.keys(message).length !== 1) { send(client, { error: 'Unexpected settings recovery arguments' }); return; }
+                    const settingsRecovery = await recoverDisplaySettings(authorizedUid);
+                    if (!stopping && owner === authorizedUid) send(client, { settingsRecovery });
+                } else send(client, await controller.command(message));
+            }
             catch (error) { send(client, { error: 'Overlays request failed' }); }
             finally { pending = false; }
         }

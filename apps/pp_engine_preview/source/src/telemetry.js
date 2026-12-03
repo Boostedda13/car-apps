@@ -9,6 +9,7 @@ const STALE_MS = 5000;
 const ENGINE_BOOST_SAMPLE_MAX_AGE_MS = 1000;
 const RETRY_MS = 15000;
 const FAULT_SAMPLE_MAX_AGE_MS = 2000;
+const PARK_SELECTOR_MAX_AGE_MS = 5000;
 
 function numberIn(value, lower, upper) {
     return Number.isFinite(value) && value >= lower && value <= upper;
@@ -17,6 +18,18 @@ function numberIn(value, lower, upper) {
 function currentFaultValue(sample, now) {
     return sample && now >= sample.at && now - sample.at <= FAULT_SAMPLE_MAX_AGE_MS && numberIn(sample.value, 0, 65534)
         ? sample.value : undefined;
+}
+
+function selectorPark(value) {
+    if (!value || typeof value !== 'object') return false;
+    const stage = value.statusActualStageDrive;
+    const gear = value.statusActualGearDrive;
+    // The wire gear value 2 means Neutral or Park. Only the selector disambiguates it.
+    const ambiguousGear = gear === 'N_OR_P' || gear === 2 || gear === '2';
+    if (stage === 1 || stage === 'P') return gear == null || gear === 'P' || ambiguousGear;
+    if (stage != null) return false;
+    if (gear === 'P') return true;
+    return ambiguousGear ? null : false;
 }
 
 function pressureUnit(raw) {
@@ -81,6 +94,7 @@ class Telemetry {
             this.links.forEach((link) => { link.due = {}; link.retryAt = 0; });
         }
         if (session.page === page) return;
+        session.shiftPreview = null;
         if (page === 'faults') {
             delete session.raw.rpm;
             delete session.raw.speed;
@@ -106,6 +120,21 @@ class Telemetry {
         if (sample && now >= sample.at && now - sample.at < STALE_MS && numberIn(sample.value, 0, 65534)) {
             return sample.value / 4;
         }
+    }
+
+    shiftPreviewState(enabled, now) {
+        const session = this.session;
+        if (!session) return null;
+        if (!enabled || session.page !== 'engine') {
+            session.shiftPreview = null;
+            return null;
+        }
+        const visit = session.shiftPreview || (session.shiftPreview = { since: now });
+        const selector = visit.selector;
+        const park = selector && now >= selector.at && now - selector.at <= PARK_SELECTOR_MAX_AGE_MS
+            ? selector.park : null;
+        const stopped = currentFaultValue(visit.rpm, now) === 0 && currentFaultValue(visit.speed, now) === 0;
+        return { since: visit.since, at: now, park, stopped };
     }
 
     faultBlockReason(now = Date.now()) {
@@ -149,6 +178,7 @@ class Telemetry {
         link.pending = true;
         const source = link.source;
         const page = session.page;
+        const shiftPreview = session.shiftPreview;
         for (const name of attributes) {
             const fast = session.rate === ENGINE_REFRESH_MS && source.fast && source.fast.includes(name);
             link.due[name] = now + (fast ? ENGINE_REFRESH_MS : source.intervalMs);
@@ -163,6 +193,12 @@ class Telemetry {
                     if (!property || typeof property.subscribe !== 'function') return;
                     try {
                         await property.subscribe((value) => {
+                            // The stock selector is notifier-only. An old dashboard gear label
+                            // cannot confirm Park on a new visit to the Engine page.
+                            const active = this.session && this.session.shiftPreview;
+                            if (active && name === 'statusGearboxDrive') {
+                                active.selector = { park: selectorPark(value), at: Date.now() };
+                            }
                             if (!value) return;
                             const columns = source.attributes[name];
                             for (const key of Object.keys(columns)) link.events[key] = value[columns[key]];
@@ -185,11 +221,18 @@ class Telemetry {
                     const at = page === 'faults' ? now : Date.now();
                     for (const key of Object.keys(columns)) {
                         session.raw[key] = { value: result && result[columns[key]], at };
+                        if (shiftPreview && shiftPreview === session.shiftPreview && (key === 'rpm' || key === 'speed')) {
+                            const value = result && typeof result === 'object' ? result[columns[key]] : undefined;
+                            shiftPreview[key] = { value, at: now };
+                        }
                     }
                 } catch (error) {
                     // A single missing getter does not prevent other attributes from updating.
                     if (page === 'faults' && this.session === session && session.page === page) {
                         for (const key of Object.keys(source.attributes[name])) delete session.raw[key];
+                    }
+                    if (shiftPreview && shiftPreview === session.shiftPreview) {
+                        for (const key of Object.keys(source.attributes[name])) delete shiftPreview[key];
                     }
                 }
             }));

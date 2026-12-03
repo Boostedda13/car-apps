@@ -35,6 +35,8 @@ test('the companion serves Settings while its renderer client is missing and rep
     const filesystem = [];
     const warnings = [];
     const settings = [];
+    const recoveredFor = [];
+    const preferences = { thresholds: { rpm: { alarm: 7481, alarmOff: true } } };
     const drawn = [];
     let connect;
     let rendererAvailable = false;
@@ -83,6 +85,10 @@ test('the companion serves Settings while its renderer client is missing and rep
                 },
                 save: async (_, value) => { settings.push(value.count); },
             });
+            if (id === './settings-recovery') return { recoverDisplaySettings: async (uid) => {
+                recoveredFor.push(uid);
+                return { status: 'found', settings: preferences };
+            } };
             if (id === './navigation') return () => ({ close() {} });
             if (id === './climate') return () => ({ start() {}, close() {} });
             if (id === './m-mode-transport') return () => ({
@@ -140,6 +146,15 @@ test('the companion serves Settings while its renderer client is missing and rep
         assert.equal(replies[0].state.count, 1);
         assert.equal(replies[0].state.slots.length, 4);
         assert.equal(replies[0].state.slots[0].previewId, config.APP_ID);
+
+        client.emit('data', '{"op":"recover-display-settings","uid":13000}\n');
+        await tick();
+        assert.deepEqual(recoveredFor, [], 'the client cannot supply an alternate UID');
+        client.emit('data', '{"op":"recover-display-settings"}\n');
+        await tick();
+        assert.deepEqual(recoveredFor, [registeredUid]);
+        assert.deepEqual(replies.at(-1), { settingsRecovery: { status: 'found', settings: preferences } });
+        assert.deepEqual(settings, [], 'recovery does not issue a companion write');
 
         client.emit('data', '{"op":"count","count":2}\n');
         await tick();

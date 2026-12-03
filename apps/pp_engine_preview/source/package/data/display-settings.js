@@ -48,12 +48,16 @@ class DisplaySettings {
         this.units = saved.units === 'sae' || saved.units === 'metric' ? saved.units : undefined;
         this.language = saved.language === 'es' ? 'es' : 'en';
         this.mhdStrip = saved.mhdStrip === true;
+        this.shiftPointEncouragement = saved.shiftPointEncouragement === true;
         this.sae = this.units === 'sae';
     }
 
     get override() { return this.units === undefined ? undefined : this.units === 'sae'; }
 
-    saved() { return { scales: this.scales, thresholds: this.thresholds, units: this.units, mhdStrip: this.mhdStrip, language: this.language }; }
+    saved() {
+        return { scales: this.scales, thresholds: this.thresholds, units: this.units, mhdStrip: this.mhdStrip,
+            language: this.language, shiftPointEncouragement: this.shiftPointEncouragement };
+    }
 
     move(value, unit, difference, step) {
         const displayValue = toDisplay(value, unit, this.sae, difference);
@@ -68,6 +72,14 @@ class DisplaySettings {
         return [min, Math.max(max, min)];
     }
 
+    thresholdValue(key, level) {
+        const current = (this.thresholds[key] || {})[level];
+        if (finite(current)) return current;
+        const [min, max] = this.bounds(key, level);
+        const value = this.scales[key] * (level === 'warn' ? 0.75 : 0.9);
+        return clamp(Number(value.toFixed(SCALES[key][1] === 'bar' ? 2 : 0)), min, max);
+    }
+
     editThreshold(key, level, direction, held) {
         const limits = this.thresholds[key] || {};
         const existing = limits[level];
@@ -78,9 +90,7 @@ class DisplaySettings {
             if (finite(existing) && !limits[off]) {
                 limits[off] = true;
             } else {
-                const defaultValue = this.scales[key] * (level === 'warn' ? 0.75 : 0.9);
-                const hint = finite(existing) ? existing : Number(defaultValue.toFixed(unit === 'bar' ? 2 : 0));
-                limits[level] = clamp(hint, min, max);
+                limits[level] = clamp(this.thresholdValue(key, level), min, max);
                 delete limits[off];
                 this.thresholds[key] = limits;
             }
@@ -106,6 +116,10 @@ class DisplaySettings {
         }
         if (id === 'settings:mhd') {
             this.mhdStrip = !this.mhdStrip;
+            return true;
+        }
+        if (id === 'settings:shift-point-encouragement') {
+            this.shiftPointEncouragement = !this.shiftPointEncouragement;
             return true;
         }
         const [key, control, direction] = id.split(':');
@@ -144,7 +158,7 @@ class DisplaySettings {
             return this.card(key, label, unit, { value: display(value, unit, this.sae, key === 'heat'), canMinus: value > min, canPlus: value < max });
         });
         const ordered = cards.filter(({ limits }) => limits.length).concat(cards.filter(({ limits }) => !limits.length));
-        return { sae: this.sae, cards: ordered, mhdStrip: this.mhdStrip };
+        return { sae: this.sae, cards: ordered, mhdStrip: this.mhdStrip, shiftPointEncouragement: this.shiftPointEncouragement };
     }
 }
 

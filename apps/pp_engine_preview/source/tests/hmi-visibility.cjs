@@ -190,3 +190,47 @@ test('the foreground PP DATA render loop reconnects Overlays after a transient s
         app.dashboard.hide();
     }
 });
+
+test('the Engine sweep clears on focus or visibility loss and re-enters at the first frame', async (t) => {
+    const { app, screen } = await fixture(false);
+    let now = 10000;
+    let since = null;
+    let fresh = false;
+    let frame;
+    app.features.display.shiftPointEncouragement = true;
+    app.features.diagnostics.tick = () => {};
+    app.telemetry = {
+        show() {},
+        hide() { since = null; fresh = false; },
+        shiftPreviewState(enabled) {
+            if (!enabled) { this.hide(); return null; }
+            if (since === null) since = now;
+            return { at: now, since, stopped: fresh, park: fresh ? true : null };
+        },
+    };
+    app.dashboard.update = (view) => { frame = view.engine.shiftEncouragement; return true; };
+    const paint = async (ms) => { now += ms; await app.paint({ rpm: 0, speed: 0 }, now); };
+    t.after(() => app.dashboard.hide());
+    screen.emit('visible', { visible: true });
+
+    for (const [target, event, key] of [
+        [screen, 'focus', 'focus'], [screen, 'visible', 'visible'], [app, 'changeVisibility', 'visible'],
+    ]) {
+        await paint(100);
+        assert.equal(frame, undefined);
+        fresh = true;
+        await paint(100);
+        assert.equal(frame.frame, 0);
+        await paint(1500);
+        assert.equal(frame.frame, 3);
+        target.emit(event, { [key]: false });
+        await paint(100);
+        assert.equal(frame, undefined, 'even an in-flight paint during focus grace cannot restore a frame');
+        target.emit(event, { [key]: true });
+    }
+    await paint(100);
+    assert.equal(frame, undefined);
+    fresh = true;
+    await paint(100);
+    assert.equal(frame.frame, 0);
+});

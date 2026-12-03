@@ -29,6 +29,7 @@ class EnginePage extends OnlineApp {
         this.painting = false;
         this.dashboard = null;
         this.features = null;
+        this.settingsRecovery = null;
         this.latest = null;
         this.telemetry = new Telemetry(connect, (raw, now) => this.paint(raw, now));
         this.on('initialized', () => {
@@ -73,11 +74,27 @@ class EnginePage extends OnlineApp {
             const { bindControls } = require(path.join(SOURCE, 'renderer', 'tab-controls.js'));
             const { Dial } = require(path.join(SOURCE, 'renderer', 'dial.js'));
             const { Features } = require(path.join(SOURCE, 'data', 'features.js'));
+            const SettingsRecoveryClient = require(path.join(SOURCE, 'data', 'settings-recovery-client.js'));
             const { PAGES } = require(path.join(SOURCE, 'data', 'catalog.js'));
             this.translator = require(path.join(SOURCE, 'data', 'language.js')).translator;
             this.features = new Features(connect, path.join(SOURCE, '..', 'data'),
                 (now, parked) => this.faultBlockReason(now, parked),
-                (coolingOn) => this.canAdjustMhd(coolingOn));
+                (coolingOn) => this.canAdjustMhd(coolingOn), { recover: true });
+            if (!this.features.settingsStore.resolved) {
+                const repaint = () => {
+                    if (this.latest && this.isActive() && !this.focusTimer) this.paint(...this.latest);
+                };
+                this.settingsRecovery = new SettingsRecoveryClient(() => {
+                    if (this.features.settingsStore.resolved) return false;
+                    if (this.features.dialEdit && !this.features.dialEdit.shift) return null;
+                    if (this.features.refreshSettings()) { repaint(); return false; }
+                    return this.features.settingsStore.needsRecovery ? true : null;
+                }, (settings) => {
+                    const restored = this.features.restoreSettings(settings);
+                    if (restored) repaint();
+                    return restored;
+                });
+            }
             const act = (action, held) => {
                 if (!this.latest || !this.isActive() || this.focusTimer) return false;
                 if (this.dialPhase) {
@@ -250,6 +267,7 @@ class EnginePage extends OnlineApp {
 
     adjustWithDial(steps) {
         if (this.dialPhase !== 'active' || !this.latest) return false;
+        if (!this.features.dialEdit) { this.closeDialEdit(false, true); return false; }
         const { field } = this.features.dialEdit;
         this.dashboard.focusControl('edit:' + field);
         const changed = this.features.rotateDial(steps);
@@ -297,10 +315,15 @@ class EnginePage extends OnlineApp {
     }
 
     pauseActions() {
+        if (this.settingsRecovery) this.settingsRecovery.pause();
         if (this.dashboard) this.dashboard.pauseInput();
         if (this.features) {
             this.features.overlays.suspend();
             this.features.cancelMhdOperation();
+            if (this.features.page === 'engine' && this.features.display.shiftPointEncouragement) {
+                this.telemetry.shiftPreviewState(false, Date.now());
+                this.features.shiftEncouragement.reset();
+            }
         }
         if (!this.features || this.features.page !== 'faults') return;
         this.features.cancelFaultOperation();
@@ -312,10 +335,13 @@ class EnginePage extends OnlineApp {
         this.rendererResume = null;
         if (this.isActive()) {
             if (this.focusTimer) return;
+            if (this.dialPhase === 'active' && !this.features.dialEdit) this.closeDialEdit(false, true);
+            if (this.settingsRecovery) this.settingsRecovery.resume();
             if (this.dashboard) this.dashboard.show();
             if (this.features && this.dashboard && this.dashboard.client && this.dashboard.client.visible) this.features.overlays.resume();
             this.telemetry.show(this.features ? this.features.page : 'engine');
         } else {
+            if (this.settingsRecovery) this.settingsRecovery.pause();
             const coveredEditor = this.dialPhase === 'active' && this.appVisible && this.screenVisible && !this.stopping;
             if (!coveredEditor) {
                 this.closeDialEdit(false, false);
@@ -349,7 +375,10 @@ class EnginePage extends OnlineApp {
         let view = { page: 'engine', pages: [], engine: values };
         if (this.features) {
             try {
-                view = this.features.update(values, raw, now);
+                const showSweep = this.features.page === 'engine' && this.features.display.shiftPointEncouragement;
+                const shiftState = showSweep ? this.telemetry.shiftPreviewState(
+                    this.isActive() && !this.focusTimer && renderer && renderer.ready && renderer.visible, Date.now()) : null;
+                view = this.features.update(values, raw, now, shiftState);
             } catch (error) {
                 if (!this.featureError) console.warn('PP DATA pages:', error.message);
                 this.featureError = true;
@@ -381,6 +410,7 @@ class EnginePage extends OnlineApp {
     async stop() {
         if (this.stopping) return;
         this.stopping = true;
+        if (this.settingsRecovery) this.settingsRecovery.close();
         clearTimeout(this.focusTimer);
         this.updateTelemetry();
         try {

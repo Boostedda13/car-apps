@@ -126,6 +126,9 @@ class Diagnostics {
                 : await this.link.physical(ecu, 0x01, [identifier], 1000,
                     (data) => (data[0] === 0x41 && data[1] === identifier) || (data[0] === 0x7f && data[1] === 1));
             if (generation !== this.generation) return;
+            // A failed new read cannot confirm a parked selector, even if the
+            // Engine gauge still has a recent successful value to display.
+            record.replyGeneration = undefined;
             if (!reply) {
                 this.status = 'Waiting for ECU';
                 if (this.link.silent(ecu)) {
@@ -142,8 +145,11 @@ class Diagnostics {
                 this.status = 'ECU connected';
                 record.reply = reply;
                 record.at = Date.now();
+                record.replyStartedAt = now;
+                record.replyGeneration = generation;
             }
         } catch (error) {
+            record.replyGeneration = undefined;
             this.status = 'Diagnostic service unavailable';
             if (request.optional && this.link) record.next = Math.max(record.next, Date.now() + 15000);
             else this.retryAt = Date.now() + 15000;
@@ -153,8 +159,10 @@ class Diagnostics {
         }
     }
 
-    reply(request, now, maxAge) {
+    reply(request, now, maxAge, since) {
         const record = this.records.get(key(request));
+        if (since !== undefined && (!record || record.replyGeneration !== this.generation ||
+            !(record.replyStartedAt >= since && now >= record.at))) return undefined;
         return record && now - record.at < maxAge ? record.reply : undefined;
     }
 

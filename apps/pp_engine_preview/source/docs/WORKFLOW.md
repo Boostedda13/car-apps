@@ -43,7 +43,9 @@ Node 24 runs the tests, including the mock-timer API. Use the same page actions 
 | Main screen and iDrive knob | `node --test tests/hmi-visibility.cjs tests/tab-controls.cjs` |
 | Overlays screens, IPC, and startup | `node --test tests/overlays-settings.cjs tests/overlays-connection.cjs tests/overlays-service-start.cjs tests/overlays.cjs` |
 | Touch routing, seat compositing, and artwork | `node --test tests/seat-climate.cjs tests/seat-climate-worker.cjs tests/overlay-strip-recovery.cjs tests/shortcut-icons.cjs` |
-| Shift lights and cluster/HUD rendering | `node --test tests/shift*.cjs` |
+| Shift lights and cluster/HUD rendering | `node --test tests/shift-lights*.cjs` |
+| Parked Engine animation | `node --test tests/shift-encouragement.cjs tests/shift-point-preview.cjs` |
+| App preferences, update records, and recovery client | `node --test tests/settings-recovery*.cjs tests/queued-settings-recovery.cjs` |
 | M Mode and worker lifecycle | `node --test tests/m-mode*.cjs tests/overlay-worker-lifecycle.cjs` |
 | Store layout, app archive, and companion | `python3 -B tests/test_store_package.py` |
 
@@ -56,6 +58,14 @@ ls "$pp_preview_dir"
 ```
 
 Open `settings-en.png` and `settings-es.png` for the three-card overview. The `settings-factory-*` images show a saved M1/M2 link on a car with factory shift lights. The `settings-edit-*` and `settings-missing-*` images show RPM editing and an unavailable Cluster renderer. The `picker-*` images show shortcut selection. Each preview is 2880 × 960. For a specific feature state, reuse the same `ContentGrid` and `play(grid.recording.words(), new Canvas(2880, 960))` in a local fixture. The seat and shortcut tests separately composite the actual strip renderer onto fixture backgrounds. Keep screenshots, fixture values, mock services, and firmware samples out of the Store repo and installable archives.
+
+Render Shift Point Encouragement in the same temporary output directory.
+
+```sh
+PP_SHIFT_PREVIEW_DIR="$pp_preview_dir" node --test tests/shift-point-preview.cjs
+```
+
+Compare `engine-parked.png` with `engine-frame-1.png` and `engine-frame-8.png`. The square starts at the upper-left corner of the Engine speed box and ends at the bottom of Boost. Compare the `engine-frame-1-mhd.png` preview to check its clearance below the MHD strip. The tests trace the same eight images up and down across the RPM bands. Check `shift-point-settings-en.png` and `shift-point-settings-es.png` for the toggle in both languages.
 
 The deployed runtime is Node 8. Use a separate Node 8 binary when available, keeping Node 24 as the development default. Syntax-check the tracked app and companion JavaScript from the source directory.
 
@@ -77,7 +87,7 @@ python3 -B tools/pp-data-overlays/build.py \
   --out "$pp_release_dir/artifacts" --repo-out "$pp_release_dir/store-stage"
 ```
 
-The builder emits deterministic archives and a catalog. The app archive is a BMW SDK donor-linked source package. Its only top-level entries are `mgu-app.json`, `package/`, and `src/`. Production dependencies and resources belong where the head unit expects them. Tests, local SDK material, `node_modules`, preview assets, tools, and simulated data belong outside the application package. Validate the dependency, component file list, root and packaged versions, file hashes, and declared iDrive generation.
+The builder emits deterministic archives and a catalog. The app archive is a BMW SDK donor-linked source package. Its only top-level entries are `mgu-app.json`, `package/`, and `src/`. Production dependencies and resources belong where the head unit expects them. The eight Shift Point Encouragement pictures are runtime artwork in `package/renderer/shift-artwork/`. Keep test fixtures, local SDK material, `node_modules`, developer tools, and exported screen previews outside the application package. Validate the dependency, component file list, root and packaged versions, file hashes, and declared iDrive generation.
 
 Use Robert's validator for the companion's minimum supported deploy release and a current relevant revision. The example uses `0.7.11`, the current companion minimum, and upstream `main`. Record the actual commit or tag used. The local helper calls the archive validator in a temporary directory and never invokes its install command.
 
@@ -126,7 +136,8 @@ In the car, add `Boostedda13/PP-ID8-APPS` manually as a GitHub source on **Branc
 
 ## On-car checks when a change affects them
 
-- Confirm installed versions and source. Test the upgrade path with existing app and overlay settings. Verify a fresh install only when asked or on a clean test device.
+- Confirm installed versions and source. Test the upgrade path with existing app and overlay settings. Before updating, record a non-default RPM alarm and its Off state, another gauge setting, and the selected units. Check them after the first launch and after reopening PP DATA. If the Store queues replacement on reboot, repeat these checks after the requested restart.
+- With the ignition on, engine off, and vehicle parked, enable Shift Point Encouragement in Settings and open Engine. Confirm the head unit reports Park, zero RPM, and zero speed. With a saved Engine speed Alarm above 6,000 RPM, check that artwork covers the upper-left Engine speed and Boost labels, reverses through the same pictures and clears after about 7.5 seconds. Enable the MHD strip and confirm the picture moves down with the Engine speed box while the controls remain visible and usable. Leave and reopen Engine to replay. Switch the alarm off and confirm its saved threshold still sets the final frame. Confirm that stale or unavailable vehicle readings leave the gauges visible.
 - Open Engine and confirm live values, live boost versus peak, gear, and tab-specific updates. Try the knob, numeric edit, Back, five-second focus expiry, MHD controls when enabled, and language switching.
 - Tap outside the dashboard and near either heat icon. Test actual Home and Climate Menu navigation, temperature visibility and touch, camera return, and leaving and reopening PP DATA. Cycle each four-level seat from Off through four. At four of four, look for four separate bars across their full height. Tap once more and check that the bars and dividers clear at Off. If a line persists, record its position and the installed versions.
 - Try changing the shortcut count and selecting a new app through its icon picker. Confirm the app opens from the lower strip and the saved shortcut works after leaving PP DATA. Verify companion startup and Settings reconnect after a restart.
