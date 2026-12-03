@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const { gunzipSync } = require('node:zlib');
 const { Features } = require('../package/data/features');
 const { readings } = require('../src/telemetry');
 const { APP, SCREEN, EngineDashboard, MetricGrid } = require('../package/renderer/dashboard');
@@ -16,6 +17,7 @@ const { RenderClient } = require('../package/renderer/kit/renderd');
 const { bindControls, MAX_CONTROLS } = require('../package/renderer/tab-controls');
 
 const TOGGLE = 'settings:shift-point-encouragement';
+const SIMULATE = 'settings:simulate';
 const PARKED = { rpm: 0, speed: 0, stage: 'P', torque: 2047, boost: 0, oil: 110, coolant: 117, voltage: 12.6 };
 const START = 100000;
 
@@ -42,20 +44,9 @@ function rasterize(grid) {
     return play(grid.recording.words(), new Canvas(SCREEN.w, SCREEN.h));
 }
 
-test('regular Settings switches units and opens Overlays by touch and iDrive press', (t) => {
-    t.mock.timers.enable({ apis: ['setTimeout'] });
-    const features = fixture(t);
-    features.select('settings');
-    const actions = [];
-    const dashboard = new EngineDashboard('fixture', (id, held) => {
-        actions.push(id);
-        const changed = features.action(id, held);
-        refresh();
-        return changed;
-    });
-    const refresh = () => dashboard.update(features.update(readings(PARKED, 'settings', features.display.override), PARKED, START));
-    t.mock.method(features.overlays, 'connect', () => Object.assign(new EventEmitter(), { setEncoding() {}, destroy() {} }));
-    // Exercise the production touch handler and renderer, replacing its socket transport.
+function openDashboard(t, action) {
+    const dashboard = new EngineDashboard('fixture', action);
+    // Retain the production renderer, input dispatch and layer lifecycle while replacing the transport.
     t.mock.method(RenderClient.prototype, 'connect', function () {
         this.version = 3;
         this.ready = true;
@@ -63,11 +54,27 @@ test('regular Settings switches units and opens Overlays by touch and iDrive pre
     });
     t.mock.method(RenderClient.prototype, 'frame', () => true);
     t.after(() => dashboard.hide());
-    refresh();
     dashboard.show();
+    return dashboard;
+}
 
-    function toggleBox() {
-        const matches = dashboard.rendered.targets.filter((target) => target.id === TOGGLE);
+test('regular Settings switches units and opens Overlays by touch and iDrive press', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const features = fixture(t);
+    features.select('settings');
+    const actions = [];
+    const dashboard = openDashboard(t, (id, held) => {
+        actions.push(id);
+        const changed = features.action(id, held);
+        refresh();
+        return changed;
+    });
+    const refresh = () => dashboard.update(features.update(readings(PARKED, 'settings', features.display.override), PARKED, START));
+    t.mock.method(features.overlays, 'connect', () => Object.assign(new EventEmitter(), { setEncoding() {}, destroy() {} }));
+    refresh();
+
+    function toggleBox(id) {
+        const matches = dashboard.rendered.targets.filter((target) => target.id === id);
         assert.equal(matches.length, 1);
         const [box] = matches;
         assert(box.x >= 0 && box.x + box.w <= SCREEN.w && box.y >= APP.y && box.y + box.h <= APP.y + APP.h);
@@ -79,17 +86,24 @@ test('regular Settings switches units and opens Overlays by touch and iDrive pre
         return box;
     }
 
-    const box = toggleBox();
+    const simulate = toggleBox(SIMULATE);
+    assert.equal(dashboard.frame.content.settings.simulate, false);
+    dashboard.client.emit('touch', 'down', simulate.x + simulate.w - 8, simulate.y + simulate.h / 2);
+    dashboard.client.emit('touch', 'up', simulate.x + simulate.w - 8, simulate.y + simulate.h / 2);
+    assert.equal(dashboard.frame.content.settings.simulate, true);
+    assert.equal(features.display.shiftPointEncouragement, false);
+    const box = toggleBox(TOGGLE);
     assert.equal(features.display.shiftPointEncouragement, false);
     dashboard.client.emit('touch', 'down', box.x + box.w / 2, box.y + box.h / 2);
     dashboard.client.emit('touch', 'up', box.x + box.w / 2, box.y + box.h / 2);
-    assert.deepEqual(actions, [TOGGLE]);
+    assert.deepEqual(actions, [SIMULATE, TOGGLE]);
     assert.equal(features.display.shiftPointEncouragement, true);
     preview('shift-point-settings-en', rasterize(dashboard.rendered));
 
     features.action('settings:spanish');
     refresh();
-    toggleBox();
+    toggleBox(SIMULATE);
+    toggleBox(TOGGLE);
     const slots = Array.from({ length: MAX_CONTROLS }, (_, index) =>
         Object.assign(new EventEmitter(), { getId: () => index, setProperty() {} }));
     const rhmi = new EventEmitter();
@@ -120,7 +134,11 @@ test('regular Settings switches units and opens Overlays by touch and iDrive pre
         assert.deepEqual(actions.slice(before), [id], 'one physical press sends exactly one action');
     }
     press(TOGGLE);
-    assert.deepEqual(actions, [TOGGLE, TOGGLE]);
+    assert.deepEqual(actions, [SIMULATE, TOGGLE, TOGGLE]);
+    assert.equal(features.display.shiftPointEncouragement, false);
+    assert.equal(dashboard.frame.content.settings.simulate, true, 'the two switches are independent');
+    press(SIMULATE);
+    assert.equal(dashboard.frame.content.settings.simulate, false);
     assert.equal(features.display.shiftPointEncouragement, false);
     preview('shift-point-settings-es', rasterize(dashboard.rendered));
 
@@ -137,8 +155,8 @@ test('regular Settings switches units and opens Overlays by touch and iDrive pre
     touch('rpm:alarm:+', 'up');
     assert.equal(features.display.thresholds.rpm.alarm, initial + 100, 'holding the adjacent + applies one coarse step');
     const mapped = knobSlots();
-    assert.deepEqual(Array.from(mapped.keys()).slice(0, 5),
-        [TOGGLE, 'settings:mhd', 'settings:spanish', 'units:toggle', 'settings:overlays'],
+    assert.deepEqual(Array.from(mapped.keys()).slice(0, 6),
+        [TOGGLE, SIMULATE, 'settings:mhd', 'settings:spanish', 'units:toggle', 'settings:overlays'],
         'knob finishes the preference block before moving to gauges');
     assert(!mapped.has('units:metric') && !mapped.has('units:sae'));
     assert(mapped.has('rpm:alarm:on') && mapped.has('edit:rpm:alarm'));
@@ -257,4 +275,134 @@ test('parked playback shifts down below the English MHD controls', (t) => checkP
 test('parked playback follows the Spanish Engine card in both strip configurations', (t) => {
     checkParkedPlayback(t, false, true);
     checkParkedPlayback(t, true, true);
+});
+
+test('in-app Simulate loops over live Engine readings, clears outside Engine, and explains blocked playback', (t) => {
+    const features = fixture(t, { mhdStrip: true, thresholds: { rpm: { alarm: 5500, alarmOff: true } } });
+    const dashboard = openDashboard(t);
+    const grid = dashboard.grid;
+    const text = t.mock.method(grid.recording, 'text');
+    const raw = { ...PARKED, rpm: 3400, stage: 'D', torque: 2111 };
+    const order = [0, 1, 2, 3, 4, 5, 6, 7, 6, 5, 4, 3, 2, 1];
+    const art = order.slice(0, 8).map((index) => {
+        const file = path.join(__dirname, '../package/renderer/shift-artwork', (index + 1) + '.rgba.gz');
+        return gunzipSync(fs.readFileSync(file));
+    });
+    let since = START;
+    function paint(at, stationary) {
+        const speed = stationary === null ? undefined : stationary ? 0 : 640;
+        const live = { ...raw, speed };
+        const state = { since, at, stationary, stopped: false, park: false };
+        const frame = features.update(readings(live, features.page), live, at, state);
+        text.mock.resetCalls();
+        dashboard.update(frame);
+        return frame.engine;
+    }
+    function expectStatus(at, stationary, label) {
+        paint(at, stationary);
+        assert.equal((grid.recording.imageAt || []).length, 0, 'blocked simulation clears its last drawn picture');
+        assert(text.mock.calls.some((call) => call.arguments[0] === label), 'visible Engine status: ' + label);
+    }
+    function expectFrame(at, index) {
+        const engine = paint(at, true);
+        assert.deepEqual(engine.shiftEncouragement, { frame: index });
+        assert.equal(engine.rpm, '850 rpm');
+        assert.equal(engine.speed, '0 km/h');
+        assert.equal(engine.torque, '32 Nm');
+        assert.equal(grid.recording.imageAt.length, 1);
+        const command = grid.recording.imageAt[0];
+        const uploaded = imageById.get(grid.recording.words()[command + 6]);
+        assert(Buffer.from(uploaded.data).equals(art[index]), 'Engine draws bundled picture ' + (index + 1));
+    }
+
+    paint(START, true);
+    const baseline = rasterize(grid);
+    features.select('settings');
+    assert.equal(features.action(SIMULATE), true);
+    assert.equal(features.display.shiftPointEncouragement, false);
+    paint(START, null);
+    preview('settings-simulate-on', rasterize(dashboard.rendered));
+    features.select('engine');
+    expectStatus(START, null, 'Waiting for vehicle speed');
+    since += 100;
+    for (const [step, index] of [...order, ...order, 0].entries()) {
+        expectFrame(since + step * 500, index);
+        expectFrame(since + step * 500 + 499, index);
+        if (step === 7) {
+            const canvas = rasterize(grid);
+            checkSurroundings(baseline, canvas, { x: 40, y: 202, w: 420, h: 420 });
+            preview('engine-simulate-idle', canvas);
+        }
+    }
+    since += 15000;
+    expectStatus(since, false, 'Simulation paused while moving');
+    assert.equal(dashboard.frame.engine.speed, '10 km/h');
+    dashboard.client.version = 2;
+    expectStatus(since + 50, true, 'Renderer does not support simulation images');
+    dashboard.client.version = 3;
+    expectFrame(since + 100, 0);
+    expectFrame(since + 1100, 2);
+
+    features.select('settings');
+    paint(since + 1200, true);
+    assert.equal(dashboard.frame.content.settings.simulate, true);
+    assert.equal(grid.shiftArtwork, null, 'leaving Engine releases the picture');
+    assert.equal((dashboard.rendered.recording.imageAt || []).length, 0);
+    features.action('settings:spanish');
+    features.select('engine');
+    since += 1500;
+    expectStatus(since, null, 'Esperando la velocidad del vehículo');
+    expectFrame(since + 100, 0);
+    dashboard.client.version = 2;
+    expectStatus(since + 200, true, 'El renderizador no admite imágenes');
+    expectStatus(since + 300, false, 'Simulación en pausa con el vehículo en marcha');
+    dashboard.client.version = 3;
+    expectFrame(since + 400, 0);
+    features.select('settings');
+    features.action(SIMULATE);
+    features.select('engine');
+    paint(since + 500, true);
+    assert.equal(dashboard.frame.engine.simulating, undefined);
+    assert.equal((grid.recording.imageAt || []).length, 0);
+});
+
+test('a missing simulation image shows a localized notice and the next bundled image restores playback', (t) => {
+    const base = { ...PARKED, rpm: 3200 };
+    const dashboard = openDashboard(t);
+    const grid = dashboard.grid;
+    const text = t.mock.method(grid.recording, 'text');
+    const readFile = fs.readFileSync;
+    t.mock.method(fs, 'readFileSync', function (file, ...args) {
+        if (file === path.resolve(__dirname, '../package/renderer/shift-artwork/1.rgba.gz')) {
+            throw Object.assign(new Error('missing test fixture image'), { code: 'ENOENT' });
+        }
+        return readFile.call(this, file, ...args);
+    });
+    const warnings = t.mock.method(console, 'warn', () => {});
+    for (const language of ['en', 'es']) {
+        const features = fixture(t, { language });
+        features.select('settings');
+        features.action(SIMULATE);
+        features.select('engine');
+        function paint(at, live, parked) {
+            text.mock.resetCalls();
+            const state = { since: START, at, stationary: true, stopped: parked, park: parked };
+            dashboard.update(features.update(readings(live), live, at, state));
+        }
+        const notice = language === 'es' ? 'Imagen de simulación no disponible' : 'Simulation image unavailable';
+        paint(START, base, false);
+        assert.equal((grid.recording.imageAt || []).length, 0);
+        assert(text.mock.calls.some((call) => call.arguments[0] === notice));
+        paint(START + 500, base, false);
+        assert.equal(grid.recording.imageAt.length, 1);
+        assert(!text.mock.calls.some((call) => call.arguments[0] === notice));
+        features.select('settings');
+        features.action(SIMULATE);
+        features.action(TOGGLE);
+        features.select('engine');
+        paint(START + 1000, PARKED, true);
+        assert.equal((grid.recording.imageAt || []).length, 0);
+        assert(!text.mock.calls.some((call) => call.arguments[0] === notice), 'normal parked playback stays silent');
+    }
+    assert(warnings.mock.calls.some((call) => String(call.arguments[0]).includes('missing test fixture image')));
 });

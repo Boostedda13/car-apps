@@ -234,3 +234,101 @@ test('the Engine sweep clears on focus or visibility loss and re-enters at the f
     await paint(100);
     assert.equal(frame.frame, 0);
 });
+
+test('Simulate alone collects foreground Engine speed, clears on focus loss, and restarts with fresh zero speed', async (t) => {
+    const { app, screen } = await fixture(false);
+    let now = 10000;
+    let since = null;
+    let stationary = null;
+    let view;
+    const gates = [];
+    app.features.diagnostics.tick = () => {};
+    app.features.display.thresholds.rpm = { alarm: 5800 };
+    app.telemetry = {
+        show() {},
+        hide() { since = stationary = null; },
+        shiftPreviewState(enabled) {
+            gates.push(!!enabled);
+            if (!enabled) { this.hide(); return null; }
+            if (since === null) since = now;
+            return { since, at: now, stationary, stopped: false, park: false };
+        },
+    };
+    app.dashboard.update = (frame) => { view = frame; return true; };
+    t.after(() => app.dashboard.hide());
+    const paint = async (ms) => { now += ms; await app.paint({ rpm: 3200, speed: 0, stage: 'N' }, now); };
+    const act = (id) => app.dashboard.onAction(id);
+    screen.emit('visible', { visible: true });
+    await paint(0);
+    assert.equal(gates.length, 0);
+    act('page:settings');
+    act('settings:simulate');
+    assert.equal(app.features.display.shiftPointEncouragement, false);
+    assert.equal(app.features.simulate, true);
+    assert.equal(gates.length, 0, 'Settings can arm Simulate without opening an Engine visit');
+    act('page:engine');
+    await paint(100);
+    assert.equal(gates.at(-1), true);
+    assert.equal(view.engine.simulationStatus, 'Waiting for vehicle speed');
+    stationary = true;
+    await paint(100);
+    assert.equal(view.engine.shiftEncouragement.frame, 0);
+    assert.equal(view.engine.rpm, '800 rpm');
+    await paint(1500);
+    assert.equal(view.engine.shiftEncouragement.frame, 3);
+    screen.emit('focus', { focus: false });
+    assert.equal(gates.at(-1), false, 'focus loss clears evidence during the native grace period');
+    await paint(100);
+    assert.equal(view.engine.shiftEncouragement, undefined);
+    screen.emit('focus', { focus: true });
+    await paint(100);
+    assert.equal(view.engine.simulationStatus, 'Waiting for vehicle speed');
+    stationary = false;
+    await paint(100);
+    assert.equal(view.engine.simulationStatus, 'Simulation paused while moving');
+    stationary = true;
+    await paint(100);
+    assert.equal(view.engine.shiftEncouragement.frame, 0);
+    app.dashboard.client.ready = false;
+    await paint(100);
+    assert.equal(gates.at(-1), false);
+    assert.equal(view.engine.shiftEncouragement, undefined);
+});
+
+test('native Engine text retains live RPM and explains a missing graphics renderer only for active Simulate', async (t) => {
+    const { app, screen } = await fixture(false);
+    app.features.diagnostics.tick = () => {};
+    app.telemetry.shiftPreviewState = () => null;
+    screen.emit('visible', { visible: true });
+    app.dashboard.update = () => false;
+    app.dashboard.client.ready = false;
+    t.after(() => app.dashboard.hide());
+    const shown = {};
+    for (const key of ['rpm', 'speed']) {
+        app.fields[key] = { component: { async setValue(_index, _property, text) { shown[key] = text; } } };
+    }
+    const paint = () => app.paint({ rpm: 3200, speed: 0 }, 10000);
+    await paint();
+    assert.equal(shown.rpm, 'Engine speed  800 rpm');
+    app.features.select('settings');
+    app.features.action('settings:simulate');
+    app.features.select('engine');
+    await paint();
+    assert.equal(shown.rpm, 'Engine speed  800 rpm  |  Simulation needs the graphics renderer');
+    assert.equal(shown.speed, 'Speed  0 km/h');
+    app.features.display.language = 'es';
+    await paint();
+    assert.match(shown.rpm, /800 rpm  \|  La simulación requiere el renderizador gráfico$/);
+    screen.emit('focus', { focus: false });
+    await paint();
+    assert.doesNotMatch(shown.rpm, /renderizador/);
+    screen.emit('focus', { focus: true });
+    app.features.select('settings');
+    await paint();
+    assert.doesNotMatch(shown.rpm, /renderizador/);
+    app.features.action('settings:simulate');
+    app.features.select('engine');
+    await paint();
+    assert.doesNotMatch(shown.rpm, /renderizador/);
+    assert.match(shown.rpm, /800 rpm$/);
+});

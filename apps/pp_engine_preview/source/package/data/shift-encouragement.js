@@ -21,6 +21,21 @@ class ShiftEncouragement {
     reset() {
         this.started = null;
         this.finished = false;
+        this.simulationStarted = null;
+    }
+
+    simulation(state) {
+        if (!state || state.stationary !== true || !Number.isFinite(state.at) || !(state.at >= state.since)) {
+            this.simulationStarted = null;
+            return null;
+        }
+        if (this.simulationStarted === null || this.simulationStarted < state.since || this.simulationStarted > state.at) {
+            this.simulationStarted = state.at;
+        }
+        // Fourteen steps visit each endpoint once on the way up and back.
+        const cycleSteps = 2 * (FRAME_COUNT - 1);
+        const step = Math.floor((state.at - this.simulationStarted) / FRAME_MS) % cycleSteps;
+        return { frame: Math.min(step, cycleSteps - step) };
     }
 
     update(state, egsPark, alarm) {

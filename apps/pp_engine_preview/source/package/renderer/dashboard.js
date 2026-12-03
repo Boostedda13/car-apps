@@ -272,8 +272,12 @@ class MetricGrid {
             }, this.scale);
             this.styleKey = styleKey;
         }
-        const shiftFrame = (!client || client.images !== false) && values.shiftEncouragement ? values.shiftEncouragement.frame : null;
-        const contentKey = JSON.stringify([styleKey, pages, controlFocus, numbers, heat, boost, peaks, values.gear, values.mhd, shiftFrame]);
+        const supportsImages = !client || client.images !== false;
+        const shiftFrame = supportsImages && values.shiftEncouragement ? values.shiftEncouragement.frame : null;
+        let simulationStatus = values.simulationStatus || (values.simulating && values.shiftEncouragement && !supportsImages
+            ? 'Renderer does not support simulation images' : null);
+        const contentKey = JSON.stringify([styleKey, pages, controlFocus, numbers, heat, boost, peaks, values.gear,
+            values.mhd, shiftFrame, !!values.simulating, simulationStatus]);
         if (contentKey === this.contentKey) return false;
 
         const canvas = this.recording.reset().clear().blit(this.background, 0, APP.y);
@@ -288,8 +292,13 @@ class MetricGrid {
                 const [rpmCard, boostCard] = this.cards;
                 const size = boostCard.y + boostCard.h - rpmCard.y;
                 canvas.image(picture, rpmCard.x, APP.y + rpmCard.y, size, size);
-            }
+            } else if (values.simulating) simulationStatus = 'Simulation image unavailable';
         } else this.releaseShiftArtwork(client);
+        if (simulationStatus) {
+            const rpm = this.cards[0];
+            canvas.text(t(simulationStatus), rpm.x + rpm.w / 2, APP.y + rpm.y + rpm.style.labelY,
+                SIZE.small, WHITE, { align: 'center' });
+        }
         this.values = numbers;
         this.contentKey = contentKey;
         return true;
@@ -388,8 +397,8 @@ class EngineDashboard {
             return;
         }
         // A new renderer connection needs fresh eligibility before it may redisplay the cue.
-        if (this.frame.engine && this.frame.engine.shiftEncouragement) {
-            const engine = Object.assign({}, this.frame.engine, { shiftEncouragement: null });
+        if (this.frame.engine && (this.frame.engine.shiftEncouragement || this.frame.engine.simulating)) {
+            const engine = Object.assign({}, this.frame.engine, { shiftEncouragement: null, simulating: false, simulationStatus: null });
             this.frame = Object.assign({}, this.frame, { engine });
             if (this.grid) this.grid.releaseShiftArtwork(client);
         }

@@ -1,6 +1,6 @@
 {
   "name": "pp_engine_preview",
-  "version": "0.2.34",
+  "version": "0.2.35",
   "description": "Live engine readings, fuel and air, and fault diagnostics for iDrive 8.",
   "main": "javascript/runner.js",
   "author": "custom",

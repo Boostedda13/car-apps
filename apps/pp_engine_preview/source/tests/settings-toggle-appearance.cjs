@@ -50,7 +50,8 @@ function snapshot(language, on, controlFocus) {
         lines.push({ points, weight, color });
         return polyline(points, weight, color);
     };
-    grid.update({ page: 'settings', pages: PAGES, content: { settings: display.view() }, language, controlFocus });
+    const settings = Object.assign(display.view(), { simulate: on });
+    grid.update({ page: 'settings', pages: PAGES, content: { settings }, language, controlFocus });
     const canvas = play(recording.words(), new Canvas(SCREEN.w, SCREEN.h));
     const dir = process.env.PP_SHIFT_PREVIEW_DIR;
     if (dir && !controlFocus) {
@@ -121,6 +122,15 @@ test('regular Settings shows bordered switches and full localized state labels i
                         'both unit systems have an active cyan rail');
                 }
             }
+            const simulation = target(scene, 'settings:simulate');
+            assert(within({ x: 0, y: APP.y, w: SCREEN.w, h: APP.h }, simulation));
+            assert.equal(simulation.y, rows[0].y);
+            assert.equal(simulation.h, rows[0].h);
+            assert(simulation.x > rows[0].x + rows[0].w, 'Simulate has a separate target beside Shift Encouragement');
+            const simulateWord = language === 'es' ? 'Simular' : 'Simulate';
+            const label = caption(scene, simulation, simulateWord);
+            const track = checkSwitch(scene, 'settings:simulate', checked, t);
+            assert(label && label.left > track.x + track.w, 'localized Simulate label clears the independent switch');
             for (const id of scene.limits) checkSwitch(scene, id, checked, t);
             assert.deepEqual(scene.targets.filter(({ id }) => id.startsWith('units:')).map(({ id }) => id), ['units:toggle']);
             for (const [field, value, unit] of checked ? [['boost', '36', ' psi'], ['oil', '302', ' °F'], ['torque', '516', ' lb-ft']] :
@@ -149,7 +159,7 @@ test('regular Settings shows bordered switches and full localized state labels i
             assert(Math.min(...border) >= Math.max(...idleColor) + 50, id + ' Off outline remains clearly visible');
             assert(Math.max(...activeColor) - Math.max(...idleColor) >= 50, id + ' has a distinctly brighter filled On track');
         }
-        for (const id of [PREFERENCES[0][0], 'units:toggle', 'settings:overlays']) {
+        for (const id of [PREFERENCES[0][0], 'settings:simulate', 'units:toggle', 'settings:overlays']) {
             const focus = snapshot(language, false, id);
             const row = target(focus, id);
             assert(focus.outlines.some((shape) => shape.color === COLOR.tabFocus && within(row, shape) && shape.w > row.w * 0.9),

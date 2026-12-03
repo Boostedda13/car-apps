@@ -20,22 +20,21 @@ function drawSwitch(canvas, x, centerY, width, thumbRight, accent, label, highli
 function drawPreferenceRows(canvas, targets, x, y, settings, language, t, editing) {
     const width = 708;
     const height = 76;
-    const rows = [
-        ['settings:shift-point-encouragement', 'Shift Encouragement', settings.shiftPointEncouragement, METRIC_COLORS.rpm],
-        ['settings:mhd', 'MHD strip', settings.mhdStrip, METRIC_COLORS.speed],
-        ['settings:spanish', 'Español', language === 'es', METRIC_COLORS.intake],
-        ['units:toggle', 'Display units', settings.sae, PAGE_COLORS.settings, settings.sae ? 'SAE' : 'Metric'],
-    ];
-    for (const [id, label, thumbRight, accent, unit] of rows) {
-        canvas.roundRect(x, y, width, height, 12, accent + '16');
-        canvas.strokeRoundRect(x, y, width, height, 12, 3, accent);
+    const step = height + 12;
+    function row(left, top, w, id, label, thumbRight, accent, unit) {
+        canvas.roundRect(left, top, w, height, 12, accent + '16');
+        canvas.strokeRoundRect(left, top, w, height, 12, 3, accent);
         const state = unit || (thumbRight ? 'On' : 'Off');
-        drawSwitch(canvas, x + 20, y + height / 2, 148, thumbRight, accent, t(state), !!unit || thumbRight);
-        canvas.text(t(label), x + 190, y + height / 2 + 11, SIZE.row, COLOR.text);
-        targets.push({ id, x, y, w: width, h: height });
-        y += height + 12;
+        drawSwitch(canvas, left + 20, top + height / 2, 148, thumbRight, accent, t(state), !!unit || thumbRight);
+        canvas.text(t(label), left + 190, top + height / 2 + 11, SIZE.row, COLOR.text);
+        targets.push({ id, x: left, y: top, w, h: height });
     }
-    y += 12;
+    row(x, y, width, 'settings:shift-point-encouragement', 'Shift Encouragement', settings.shiftPointEncouragement, METRIC_COLORS.rpm);
+    row(x + width + 16, y, 420, 'settings:simulate', 'Simulate', settings.simulate, METRIC_COLORS.rpm);
+    row(x, y + step, width, 'settings:mhd', 'MHD strip', settings.mhdStrip, METRIC_COLORS.speed);
+    row(x, y + 2 * step, width, 'settings:spanish', 'Español', language === 'es', METRIC_COLORS.intake);
+    row(x, y + 3 * step, width, 'units:toggle', 'Display units', settings.sae, PAGE_COLORS.settings, settings.sae ? 'SAE' : 'Metric');
+    y += 4 * step + 12;
     const navHeight = 72;
     canvas.roundRect(x, y, width, navHeight, 12, COLOR.track);
     canvas.strokeRoundRect(x, y, width, navHeight, 12, 4, COLOR.text);

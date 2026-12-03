@@ -1,8 +1,10 @@
 # PP DATA Overlays for iDrive 8
 
-PP DATA `0.2.34` requires the PP DATA Overlays tool `0.1.15` or later. The Store installs or updates the tool as part of installing PP DATA. PP DATA supplies the settings screen and the tool draws the shortcut and heat icons through Robert's mgu-render. The tool uses the installed iDrive firmware for screen navigation and climate requests.
+PP DATA `0.2.35` requires the PP DATA Overlays tool `0.1.15` or later. The Store installs or updates the tool as part of installing PP DATA. PP DATA supplies the settings screen and the tool draws the shortcut and heat icons through Robert's mgu-render. The tool uses the installed iDrive firmware for screen navigation and climate requests.
 
 Settings → Overlays shows three equal-width cards for shortcuts, M Mode mappings, and shift lights. The lower climate bar still shows the live seat and steering-wheel heat icons. Tap a shortcut slot to open its destination and icon controls inline. The picker and assigned slots show the artwork used on the lower bar. App previews load only for visible choices and slots.
+
+The Simulate button beside Shift Encouragement belongs to the foreground PP DATA app. Its Engine pictures use the app’s current zero-speed reading and its selection lasts for the app session.
 
 ## Settings recovery after a reboot update
 
@@ -30,7 +32,7 @@ Navigation and climate each allow one request in flight. A disconnected worker i
 
 | File | Purpose |
 | --- | --- |
-| `pp_engine_preview@0.2.34.tgz` | PP DATA app source package. The Store builds it on the MGU with a stock BMW SDK donor. |
+| `pp_engine_preview@0.2.35.tgz` | PP DATA app source package. The Store builds it on the MGU with a stock BMW SDK donor. |
 | `pp-data-overlays@0.1.15.tgz` | Overlay companion. Requires mgu-deploy `0.7.11` or later and mgu-render `0.6.10` or later. |
 | `catalog.json` and `PP.png` | Store listing, package sizes, SHA-256 hashes, and PP DATA artwork. |
 

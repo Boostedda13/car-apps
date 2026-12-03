@@ -75,6 +75,7 @@ class Features {
         const saved = this.settingsStore.initialSettings();
         this.display = new DisplaySettings(saved);
         this.shiftEncouragement = new ShiftEncouragement();
+        this.simulate = false;
         this.overlays = new Overlays();
         this.flow = new Flow(finite(saved.fuelScale) && saved.fuelScale > 0 ? saved.fuelScale : null);
         this.history = {};
@@ -202,6 +203,11 @@ class Features {
         }
         if (this.page === 'settings' && this.overlays.open && id.indexOf('overlay:') === 0) {
             this.overlays.action(id);
+            return true;
+        }
+        if (this.page === 'settings' && !this.overlays.open && !this.dialEdit && id === 'settings:simulate') {
+            this.simulate = !this.simulate;
+            this.shiftEncouragement.reset();
             return true;
         }
         if (this.page === 'settings' && this.display.action(id, held)) {
@@ -436,7 +442,7 @@ class Features {
     }
 
     update(values, raw, now, shiftState) {
-        const alarm = this.page === 'engine' && this.display.shiftPointEncouragement
+        const alarm = this.page === 'engine' && !this.simulate && this.display.shiftPointEncouragement
             ? this.display.thresholdValue('rpm', 'alarm') : null;
         const preview = alarm > START_RPM ? shiftState : null;
         const motion = this.page === 'engine' ? this.motion(raw, now) : undefined;
@@ -465,8 +471,14 @@ class Features {
                 const [gear, position] = readGear(reply);
                 if (position !== undefined) egsPark = EGS_POSITIONS[position] === 'P' && EGS_GEARS[gear] === 'P';
             }
-            const sweep = this.shiftEncouragement.update(preview, egsPark, alarm);
+            if (this.simulate && shiftState) frame.engine.simulating = true;
+            const sweep = this.simulate ? this.shiftEncouragement.simulation(shiftState) :
+                this.shiftEncouragement.update(preview, egsPark, alarm);
             if (sweep) frame.engine.shiftEncouragement = sweep;
+            else if (frame.engine.simulating) {
+                frame.engine.simulationStatus = shiftState.stationary === false ?
+                    'Simulation paused while moving' : 'Waiting for vehicle speed';
+            }
         }
         if (this.page === 'fuel') frame.content = this.fuelPage(values, raw, now);
         if (this.page === 'transmission') frame.content = this.transmissionPage(sae, now);
@@ -476,6 +488,7 @@ class Features {
             const edit = this.dialEdit;
             frame.content = this.overlays.open ? { overlays: this.overlays.view() } :
                 { settings: (edit ? edit.display : this.display).view() };
+            if (frame.content.settings) frame.content.settings.simulate = this.simulate;
             if (edit) frame.editing = 'edit:' + edit.field;
         }
         return frame;

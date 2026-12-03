@@ -133,8 +133,10 @@ class Telemetry {
         const selector = visit.selector;
         const park = selector && now >= selector.at && now - selector.at <= PARK_SELECTOR_MAX_AGE_MS
             ? selector.park : null;
-        const stopped = currentFaultValue(visit.rpm, now) === 0 && currentFaultValue(visit.speed, now) === 0;
-        return { since: visit.since, at: now, park, stopped };
+        const speed = currentFaultValue(visit.speed, now);
+        const stationary = Number.isInteger(speed) ? speed === 0 : null;
+        const stopped = stationary === true && currentFaultValue(visit.rpm, now) === 0;
+        return { since: visit.since, at: now, park, stationary, stopped };
     }
 
     faultBlockReason(now = Date.now()) {
@@ -178,7 +180,6 @@ class Telemetry {
         link.pending = true;
         const source = link.source;
         const page = session.page;
-        const shiftPreview = session.shiftPreview;
         for (const name of attributes) {
             const fast = session.rate === ENGINE_REFRESH_MS && source.fast && source.fast.includes(name);
             link.due[name] = now + (fast ? ENGINE_REFRESH_MS : source.intervalMs);
@@ -214,6 +215,10 @@ class Telemetry {
             await Promise.all(attributes.map(async (name) => {
                 const property = link.proxy[name];
                 if (!property || typeof property.getValue !== 'function') return;
+                const shiftPreview = session.shiftPreview;
+                // A cold proxy may take seconds to connect. Date the actual vehicle
+                // request and accept its reply only in the visit that issued it.
+                const requestedAt = shiftPreview ? Date.now() : 0;
                 try {
                     const result = await property.getValue();
                     if (this.session !== session || session.page !== page) return;
@@ -223,7 +228,7 @@ class Telemetry {
                         session.raw[key] = { value: result && result[columns[key]], at };
                         if (shiftPreview && shiftPreview === session.shiftPreview && (key === 'rpm' || key === 'speed')) {
                             const value = result && typeof result === 'object' ? result[columns[key]] : undefined;
-                            shiftPreview[key] = { value, at: now };
+                            shiftPreview[key] = { value, at: requestedAt };
                         }
                     }
                 } catch (error) {

@@ -320,7 +320,7 @@ class EnginePage extends OnlineApp {
         if (this.features) {
             this.features.overlays.suspend();
             this.features.cancelMhdOperation();
-            if (this.features.page === 'engine' && this.features.display.shiftPointEncouragement) {
+            if (this.features.page === 'engine' && (this.features.display.shiftPointEncouragement || this.features.simulate)) {
                 this.telemetry.shiftPreviewState(false, Date.now());
                 this.features.shiftEncouragement.reset();
             }
@@ -375,7 +375,8 @@ class EnginePage extends OnlineApp {
         let view = { page: 'engine', pages: [], engine: values };
         if (this.features) {
             try {
-                const showSweep = this.features.page === 'engine' && this.features.display.shiftPointEncouragement;
+                const showSweep = this.features.page === 'engine' &&
+                    (this.features.display.shiftPointEncouragement || this.features.simulate);
                 const shiftState = showSweep ? this.telemetry.shiftPreviewState(
                     this.isActive() && !this.focusTimer && renderer && renderer.ready && renderer.visible, Date.now()) : null;
                 view = this.features.update(values, raw, now, shiftState);
@@ -387,13 +388,15 @@ class EnginePage extends OnlineApp {
         if (this.dashboard && this.dashboard.update(view)) return;
         if (this.painting) return;
         const engine = view.engine || this.features.enginePage(readings(raw, 'engine', preference), raw, now);
-        const translate = this.translator && this.translator(view.language);
+        const translate = this.translator ? this.translator(view.language) : (text) => text;
+        const simulationNote = this.features && this.features.simulate && view.page === 'engine' &&
+            this.isActive() && !this.focusTimer ? translate('Simulation needs the graphics renderer') : '';
         this.painting = true;
         try {
             await Promise.all(Object.keys(this.fields).map(async (key) => {
                 const field = this.fields[key];
-                const label = translate ? translate(rows[key]) : rows[key];
-                const text = label + '  ' + (engine[key] || '--').replace('°', 'deg ');
+                let text = translate(rows[key]) + '  ' + (engine[key] || '--').replace('°', 'deg ');
+                if (key === 'rpm' && simulationNote) text += '  |  ' + simulationNote;
                 if (field.shown === text) return;
                 try {
                     await field.component.setValue(0, 'Text', text, 'Text');
