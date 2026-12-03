@@ -49,6 +49,9 @@ function createClimate(onChange, spawn = () => fork(path.join(__dirname, 'climat
         worker.on('error', () => {
             if (child === worker) reset();
         });
+        worker.on('disconnect', () => {
+            if (child === worker) reset();
+        });
         worker.on('close', () => {
             if (child !== worker) return;
             child = null;

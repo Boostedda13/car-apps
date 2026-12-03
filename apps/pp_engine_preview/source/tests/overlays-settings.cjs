@@ -59,6 +59,22 @@ function tap(id) {
     overlays.action('overlay:' + id);
 }
 
+function checkOverview(language, expected, removed) {
+    const canvasText = grid.recording.text;
+    const labels = [];
+    grid.recording.text = function (label, ...args) {
+        labels.push(label);
+        return canvasText.call(this, label, ...args);
+    };
+    try {
+        render(language, 'settings-' + language);
+        for (const label of expected) assert(labels.includes(label), 'missing active section or control: ' + label);
+        for (const label of removed) assert(!labels.includes(label), 'obsolete overlay card: ' + label);
+    } finally {
+        grid.recording.text = canvasText;
+    }
+}
+
 try {
     overlays.enter();
     render();
@@ -72,8 +88,10 @@ try {
     deliver({ state: state(4) });
     assert.strictEqual(overlays.view().busy, false);
     assert.deepStrictEqual(overlays.view().climateRows.map(({ status }) => status), ['2 / 3', 'Off', '1 / 1']);
-    render('en', 'settings-en');
-    render('es', 'settings-es');
+    checkOverview('en', ['Shortcuts', 'Climate', 'Driver seat heat', 'Passenger seat heat', 'Steering wheel heat'],
+        ['M Mode', 'Shift lights']);
+    checkOverview('es', ['Accesos directos', 'Climatización', 'Calor del asiento del conductor', 'Calor del asiento del pasajero',
+        'Calefacción del volante'], ['Modo M', 'Luces de cambio', 'M Mode', 'Shift lights']);
 
     tap('slot:0');
     assert.deepStrictEqual(requests.pop(), { op: 'targets' });

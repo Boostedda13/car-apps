@@ -282,7 +282,7 @@ function accepted(value, zone) {
 
 function createNativeClimate(configs, specs, native, notify, timed) {
     const services = new Map();
-    const queries = [];
+    let queries = [];
     let queued;
     let writing = false;
     let confirming;
@@ -290,15 +290,16 @@ function createNativeClimate(configs, specs, native, notify, timed) {
     let snapshot = '';
     let schedule;
     let stopped = false;
+    let ready = false;
     const refreshMs = 30000;
 
     function publish() {
         if (stopped) return;
-        const next = KEYS.reduce((out, key) => {
+        const next = ready ? KEYS.reduce((out, key) => {
             const route = select(services, key);
             out[key] = route ? route.part : null;
             return out;
-        }, {});
+        }, {}) : unavailable();
         const encoded = JSON.stringify(next);
         if (encoded !== snapshot) {
             snapshot = encoded;
@@ -310,12 +311,16 @@ function createNativeClimate(configs, specs, native, notify, timed) {
         if (!stopped) notify({ done: work.id, success });
     }
 
+    function sameRoute(current, route, epoch) {
+        return current && current.service === route.service && current.expected === route.expected && current.service.epoch === epoch;
+    }
+
     function checkConfirmation() {
         if (!confirming) return;
         const work = confirming;
         const route = select(services, work.key);
         const current = route && route.service.values.get(route.expected);
-        const same = route && route.service === work.route.service && route.expected === work.route.expected;
+        const same = sameRoute(route, work.route, work.epoch);
         const matched = same && current && current.at >= work.started && route.part.level === work.level;
         if (matched || !same || Date.now() >= work.deadline) {
             confirming = null;
@@ -333,7 +338,7 @@ function createNativeClimate(configs, specs, native, notify, timed) {
     }
 
     function offered(service, available) {
-        if (stopped || service.available === available) return;
+        if (stopped || services.get(service.name) !== service || service.available === available) return;
         service.available = available;
         service.values.clear();
         service.epoch++;
@@ -362,6 +367,10 @@ function createNativeClimate(configs, specs, native, notify, timed) {
             if (typeof p.isAvailable === 'function') offered(service, p.isAvailable() === true);
         } catch (error) {
             services.delete(name);
+            service.available = false;
+            service.values.clear();
+            service.epoch++;
+            queries = queries.filter((item) => item.service !== service);
             if (typeof p.shutdown === 'function') await timed(() => p.shutdown()).catch(() => {});
             throw error;
         }
@@ -390,15 +399,22 @@ function createNativeClimate(configs, specs, native, notify, timed) {
         }
         const level = route.part.level >= route.part.max ? 0 : route.part.level + 1;
         const started = Date.now();
+        const epoch = route.service.epoch;
         try {
-            const response = await timed(() => activate(route, level));
+            const response = await timed(() => {
+                const current = select(services, work.key);
+                if (stopped || !sameRoute(current, route, epoch) || current.part.level !== route.part.level ||
+                    current.part.max !== route.part.max) throw new Error('Climate state changed before the request');
+                return activate(route, level);
+            });
             if (route.service.name === MASTER && !accepted(response, route.zone)) { finish(work, false); return; }
         } catch (error) {
             console.warn('PP DATA heat request ' + work.key + ': ' + error.message);
             finish(work, false);
             return;
         }
-        confirming = { id: work.id, key: work.key, route, level, started, deadline: Date.now() + 2200 };
+        if (stopped) return;
+        confirming = { id: work.id, key: work.key, route, epoch, level, started, deadline: Date.now() + 2200 };
         requestedPoll = queries.find((candidate) => candidate.service === route.service && candidate.name === route.expected) || null;
         checkConfirmation();
     }
@@ -440,10 +456,14 @@ function createNativeClimate(configs, specs, native, notify, timed) {
                 try { await setup(name, cfg, specs[name]); }
                 catch (error) { console.warn('PP DATA heat initialization ' + name + ': ' + error.message); }
             }
-            if (!stopped) schedule = setTimeout(cycle, 0);
+            if (!stopped) {
+                ready = true;
+                schedule = setTimeout(cycle, 0);
+                publish();
+            }
         },
         enqueue(work) {
-            if (stopped || queued || writing || confirming || !work || !KEYS.includes(work.key)) {
+            if (stopped || !ready || queued || writing || confirming || !work || !KEYS.includes(work.key)) {
                 finish(work || {}, false);
                 return;
             }
@@ -457,9 +477,35 @@ function createNativeClimate(configs, specs, native, notify, timed) {
 }
 
 if (require.main === module) {
-    const notify = (message) => {
-        if (process.connected) process.send(message, () => {});
-    };
+    let snapshot;
+    let completed;
+    let sending = false;
+    function send(message) {
+        sending = true;
+        process.send(message, (error) => {
+            sending = false;
+            if (!error) flush();
+        });
+    }
+    function flush() {
+        if (sending || !process.connected) return;
+        const next = snapshot || completed;
+        if (!next) return;
+        if (snapshot) snapshot = null;
+        else completed = null;
+        send(next);
+    }
+    function notify(message) {
+        if (!process.connected) return;
+        if (message.pulse) {
+            if (!sending && !snapshot && !completed) send(message);
+        } else {
+            // The parent sends one request at a time. States can be coalesced while IPC drains.
+            if (message.snapshot) snapshot = message;
+            else completed = message;
+            flush();
+        }
+    }
     // Isolate the firmware binding. If it stops settling calls, discard the worker
     // so the strip remains responsive and can release its claims.
     function timed(fn) {
@@ -480,8 +526,9 @@ if (require.main === module) {
         process.exit(0);
     });
     process.on('message', (work) => {
+        if (!work || !Number.isSafeInteger(work.id)) return;
         if (climate) climate.enqueue(work);
-        else if (work) notify({ done: work.id, success: false });
+        else notify({ done: work.id, success: false });
     });
     loadDatabase().then(async (database) => {
         const specs = {};

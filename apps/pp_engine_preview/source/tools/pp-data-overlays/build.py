@@ -81,9 +81,9 @@ def app_payload(app):
                 entries[file.relative_to(ROOT).as_posix()] = (payload(file), 0o644)
     if any("/node_modules/" in file or file.endswith("/javascript/app.js") for file in entries):
         raise ValueError("The PP DATA source package must leave the BMW SDK to the head unit")
-    entry = rhmi["entryPoints"][0]
-    icon = payload(package / "rhmiData/variantGroups/Common/images" / entry["icon"])
-    return entries, icon, metadata["mguRequires"]
+    icon_name = rhmi["entryPoints"][0]["icon"]
+    icon = payload(package / "rhmiData/variantGroups/Common/images" / icon_name)
+    return entries, icon_name, icon, metadata["mguRequires"]
 
 
 def stage_repo(out, app_component, tool, release):
@@ -137,12 +137,11 @@ def stage_repo(out, app_component, tool, release):
 def build(out, repo_out=None):
     app = read_json(ROOT / "mgu-app.json")
     tool = read_json(TOOL / "component.json")
-    app_entries, icon, app_requires = app_payload(app)
+    app_entries, icon_name, icon, app_requires = app_payload(app)
     tool_entries = tool_payload(tool)
     out.mkdir(parents=True, exist_ok=True)
     app_archive = pack(out / f'{app["id"]}@{app["version"]}.tgz', app_entries)
     tool_archive = pack(out / f'{tool["id"]}@{tool["version"]}.tgz', tool_entries)
-    icon_name = "pp-data-icon.png"
     (out / icon_name).write_bytes(icon)
     app_component = {
         "id": app["id"], "kind": "app", "version": app["version"], "title": "PP DATA",

@@ -11,12 +11,13 @@ const SHORTCUT_W = 1440;
 const BODY_X = LEFT + 24;
 const BODY_W = SHORTCUT_W - 48;
 const TOP = 216;
+const HEADER_H = 68;
 const PICKER_TOP = 448;
 const VALUE = { font: FONT.value };
 const RIGHT_VALUE = { font: FONT.value, align: 'right' };
 const CENTER = { align: 'center' };
 const SHORTCUT_COLOR = OVERLAY_COLORS.sections.Shortcuts;
-const TINT = { panel: '20', header: '4d', tile: '36', row: '28', border: 'a6', divider: '91',
+const TINT = { panel: '20', header: '4d', row: '28', border: 'a6', divider: '91',
     control: '20', selected: '72', disabled: '46' };
 const ICON_SIZE = 34;
 const KEY_ROWS = ['1234567890', 'QWERTYUIOP', 'ASDFGHJKL', 'ZXCVBNM'];
@@ -89,11 +90,9 @@ function drawOverlays(canvas, view, targets, t) {
         canvas.roundRect(x, y - 26, 5, 26, 2, accent);
         text(title, x + 15, y, width - 15, size);
     };
-    const card = (x, y, w, h, accent, headerHeight = 0) => {
-        canvas.roundRect(x, y, w, h, 12, accent + (headerHeight ? TINT.panel : TINT.tile));
-        if (headerHeight) {
-            canvas.roundRect(x + 2, y + 2, w - 4, headerHeight - 2, 10, accent + TINT.header);
-        }
+    const card = (x, y, w, h, accent) => {
+        canvas.roundRect(x, y, w, h, 12, accent + TINT.panel);
+        canvas.roundRect(x + 2, y + 2, w - 4, HEADER_H - 2, 10, accent + TINT.header);
         canvas.strokeRoundRect(x, y, w, h, 12, 4, accent);
     };
 
@@ -102,7 +101,7 @@ function drawOverlays(canvas, view, targets, t) {
     if (!slots) {
         text(view.status || 'Connecting to PP DATA Overlays', LEFT, 280, 2000, SIZE.row, THRESHOLD_COLORS.warn);
         if (view.status !== 'Connecting to PP DATA Overlays') {
-            text('Install PP DATA Overlays in MGU Store and restart iDrive.', LEFT, 342, 2000, SIZE.label);
+            text('Retrying while this page is open.', LEFT, 342, 2000, SIZE.label);
             button('retry', 'Retry', LEFT, 375, 230);
         }
         return;
@@ -115,7 +114,7 @@ function drawOverlays(canvas, view, targets, t) {
         healthy ? METRIC_COLORS.coolant : THRESHOLD_COLORS.warn, RIGHT_VALUE);
 
     const expanded = ['targets', 'icons', 'keyboard'].includes(panel);
-    card(LEFT, TOP, SHORTCUT_W, expanded ? 602 : 364, SHORTCUT_COLOR, 68);
+    card(LEFT, TOP, SHORTCUT_W, expanded ? 602 : 364, SHORTCUT_COLOR);
     section('Shortcuts', BODY_X, 269, BODY_W, SHORTCUT_COLOR);
     text('Shortcut count', BODY_X, 324, 350, SIZE.label);
     for (let count = 0; count <= 4; count++) {
@@ -137,7 +136,7 @@ function drawOverlays(canvas, view, targets, t) {
 
     const climateW = RIGHT - CLIMATE_X;
     const climateColor = OVERLAY_COLORS.sections.Climate;
-    card(CLIMATE_X, TOP, climateW, 263, climateColor, 68);
+    card(CLIMATE_X, TOP, climateW, 263, climateColor);
     section('Climate', CLIMATE_X + 24, 269, climateW - 48, climateColor);
     climateRows.forEach((row, index) => {
         const x = CLIMATE_X + 24;
@@ -150,15 +149,6 @@ function drawOverlays(canvas, view, targets, t) {
         text(row.label, x + 28, y + 34, w - 430, SIZE.label);
         text(row.status, x + w - 24, y + 34, 380, SIZE.compact, unavailable ? COLOR.disabled : COLOR.text, RIGHT_VALUE);
     });
-    const half = (climateW - 20) / 2;
-    ['M Mode', 'Shift lights'].forEach((name, index) => {
-        const x = CLIMATE_X + index * (half + 20);
-        const accent = OVERLAY_COLORS.sections[name];
-        card(x, 497, half, 83, accent);
-        section(name, x + 24, 549, half - 250, accent, SIZE.label);
-        text('Unavailable', x + half - 24, 549, 210, SIZE.compact, COLOR.disabled, RIGHT_VALUE);
-    });
-
     if (panel === 'settings') {
         const hint = view.shortcutCount ? 'Tap a slot to choose a destination.' : 'Choose a shortcut count to show slots.';
         text(hint, BODY_X, 497, BODY_W, SIZE.compact);

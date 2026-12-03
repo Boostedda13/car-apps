@@ -13,43 +13,59 @@ const HEIGHT = 120;
 const FULL = [1055, 1200, 1540, 1685];
 const BUTTON_W = 140;
 const PRESS_MS = 950;
+const HANDSHAKE_MS = 6000;
+const FRAME_ACK_MS = 4000;
 const HEAT_SPOTS = { 'driver.wheel': 20, 'driver.heat': 864, 'passenger.heat': 2486 };
-const SEAT_SEGMENT = { w: 14, h: 8, gap: 14, y: 85 };
+const SEAT_BACKDROP = '#010408';
+const SEAT_LINE_Y = 99;
+const SEAT_GAP = 8;
 
 function hitAreas(count, climate = {}) {
     const areas = positions(FULL, count).map((x, key) => ({ key, x: x + 4, y: 13, w: BUTTON_W - 8, h: HEIGHT - 26 }));
     for (const key of Object.keys(HEAT_SPOTS)) {
         if (climate[key] && climate[key].max > 0) {
-            areas.push({ key, x: HEAT_SPOTS[key], y: 13, w: 120, h: HEIGHT - 26 });
+            const x = HEAT_SPOTS[key];
+            if (key === 'driver.wheel') areas.push({ key, x, y: 13, w: 120, h: HEIGHT - 26 });
+            else areas.push({ key, x, y: 0, w: 120, h: HEIGHT, touch: { x: 0, y: 13, w: 120, h: HEIGHT - 26 } });
         }
     }
     return areas;
+}
+
+function touchBounds(box) {
+    return box.touch || { x: 0, y: 0, w: box.w, h: box.h };
+}
+
+function awaitingRenderer(client) {
+    return client.waiting || (client.sock && client.sock.bufferSize > 0);
 }
 
 function drawControl(record, box, slot, heat, pictures, picture, pressed) {
     const { x, y, w } = box;
     if (typeof box.key === 'string') {
         if (!pictures || !heat) return;
+        if (box.key !== 'driver.wheel') {
+            // Replace the seat artwork inside its own column. The HMI can still draw a glyph and line below us.
+            record.fillRect(x, y + 8, w, HEIGHT - 16, SEAT_BACKDROP);
+            record.image(pictures[heat.level > 0 ? 1 : 0], x + 84 - OEM_SIZE / 2, y + 55 - OEM_SIZE / 2, OEM_SIZE, OEM_SIZE);
+            if (!heat.level) return;
+            const barWidth = (w - (heat.max - 1) * SEAT_GAP) / heat.max;
+            for (let level = 0; level < heat.max; level++) {
+                const start = level * (barWidth + SEAT_GAP);
+                const left = Math.round(start);
+                record.fillRect(x + left, y + SEAT_LINE_Y, Math.round(start + barWidth) - left, 8,
+                    level < heat.level ? OVERLAY_COLORS.strip.heat : OVERLAY_COLORS.strip.heatTrack);
+            }
+            return;
+        }
         const size = pressed ? OEM_SIZE - 6 : OEM_SIZE;
         const center = x + Math.min(w / 2 + 24, w - OEM_SIZE / 2);
         record.image(pictures[heat.level > 0 ? 1 : 0], center - size / 2, y + 42 - size / 2, size, size);
         if (heat.level) {
-            if (box.key === 'driver.wheel') {
-                const step = w / heat.max;
-                for (let level = 0; level < heat.max; level++) {
-                    record.roundRect(x + level * step + 1.5, y + 86, step - 3, 6, 2,
-                        level < heat.level ? OVERLAY_COLORS.strip.heat : OVERLAY_COLORS.strip.heatTrack);
-                }
-            } else {
-                const bar = SEAT_SEGMENT;
-                const span = heat.max * (bar.w + bar.gap) - bar.gap;
-                const left = x + Math.floor((w - span) / 2);
-                // Keep the gaps dark even if the factory indicator is visible underneath this button.
-                record.fillRect(x, y + bar.y - 1, w, bar.h + 2, COLOR.background);
-                for (let level = 0; level < heat.max; level++) {
-                    record.fillRect(left + level * (bar.w + bar.gap), y + bar.y, bar.w, bar.h,
-                        level < heat.level ? OVERLAY_COLORS.strip.heat : OVERLAY_COLORS.strip.heatTrack);
-                }
+            const step = w / heat.max;
+            for (let level = 0; level < heat.max; level++) {
+                record.roundRect(x + level * step + 1.5, y + 86, step - 3, 6, 2,
+                    level < heat.level ? OVERLAY_COLORS.strip.heat : OVERLAY_COLORS.strip.heatTrack);
             }
         }
     } else if (picture) {
@@ -95,7 +111,7 @@ function startStrip(createClient, onGesture, onStatus, clock = Date.now) {
 
     function frame(control, now = clock()) {
         const { client, record, box } = control;
-        if (closed || !control.visible || !client.ready || client.waiting || (client.sock && client.sock.bufferSize > 0)) return;
+        if (closed || !control.visible || !client.ready || awaitingRenderer(client)) return;
         if (control.dirty) {
             const key = box.key;
             record.reset().clear();
@@ -107,6 +123,7 @@ function startStrip(createClient, onGesture, onStatus, clock = Date.now) {
         }
         client.frame(record);
         control.lastFrame = now;
+        control.blockedAt = awaitingRenderer(client) ? now : null;
     }
 
     function cancel() {
@@ -125,7 +142,7 @@ function startStrip(createClient, onGesture, onStatus, clock = Date.now) {
         if (next === control.visible) return;
         control.visible = next;
         const { client, box } = control;
-        client.claim(next ? [{ x: 0, y: 0, w: box.w, h: box.h }] : []);
+        client.claim(next ? [touchBounds(box)] : []);
         client.show(next);
         if (next) {
             control.dirty = true;
@@ -142,15 +159,17 @@ function startStrip(createClient, onGesture, onStatus, clock = Date.now) {
         client.place({ x: box.x, y: TOP + box.y, w: box.w, h: box.h, scale: 1 });
     }
 
-    function add(box) {
+    function add(box, initialStatus = 'connecting') {
         const client = createClient();
         const control = { box, client, record: new Recorder(box.w, box.h), dirty: true,
-            visible: false, status: 'connecting', lastFrame: -Infinity };
+            visible: false, status: initialStatus, lastFrame: -Infinity, openedAt: clock(),
+            handshakeAt: null, blockedAt: null };
         controls.set(box.key, control);
         const current = () => !closed && controls.get(box.key) === control;
         const unavailable = (value) => {
             if (!current()) return;
             control.status = value;
+            control.handshakeAt = control.blockedAt = null;
             setVisible(control);
             report();
         };
@@ -158,6 +177,7 @@ function startStrip(createClient, onGesture, onStatus, clock = Date.now) {
             if (!current()) return;
             const supported = screen.w === WIDTH && screen.h === TOP + HEIGHT && !!(info && info.touch);
             control.status = supported ? 'ready' : 'unsupported';
+            control.handshakeAt = null;
             if (supported) place(control);
             setVisible(control);
             report();
@@ -165,11 +185,16 @@ function startStrip(createClient, onGesture, onStatus, clock = Date.now) {
         client.on('close', () => unavailable('unavailable'));
         client.on('closed', () => unavailable('restart-needed'));
         client.on('renderer-error', () => unavailable('unsupported'));
-        client.on('tick', () => { if (current() && control.dirty) frame(control); });
+        client.on('tick', () => {
+            if (!current()) return;
+            control.blockedAt = null;
+            if (control.dirty) frame(control);
+        });
 
         client.on('touch', (phase, x, y) => {
             if (!current() || !control.visible) return;
-            const inside = x >= 0 && x < control.box.w && y >= 0 && y < control.box.h;
+            const hit = touchBounds(control.box);
+            const inside = x >= hit.x && x < hit.x + hit.w && y >= hit.y && y < hit.y + hit.h;
             if (phase === 'down') {
                 cancel();
                 if (!inside) return;
@@ -217,6 +242,30 @@ function startStrip(createClient, onGesture, onStatus, clock = Date.now) {
         }
     }
 
+    function stalled(control, now) {
+        const { client } = control;
+        if (now < bootUntil) {
+            control.handshakeAt = control.blockedAt = null;
+            return false;
+        }
+        if (!client.ready) {
+            // Let RenderClient handle refused/disconnected sockets. Only replace one that accepts and goes silent.
+            if (!client.connected) {
+                control.handshakeAt = null;
+                if (control.status === 'connecting' && now - control.openedAt >= HANDSHAKE_MS) control.status = 'unavailable';
+                return false;
+            }
+            if (control.handshakeAt === null) control.handshakeAt = now;
+            return now - control.handshakeAt >= HANDSHAKE_MS;
+        }
+        if (!control.visible || !awaitingRenderer(client)) {
+            control.blockedAt = null;
+            return false;
+        }
+        if (control.blockedAt === null) control.blockedAt = now;
+        return now - control.blockedAt >= FRAME_ACK_MS;
+    }
+
     const timer = setInterval(() => {
         const now = clock();
         if (now - previousTick > 10000) {
@@ -224,10 +273,19 @@ function startStrip(createClient, onGesture, onStatus, clock = Date.now) {
             cancel();
         }
         previousTick = now;
-        for (const control of controls.values()) {
+        let replaced = false;
+        for (const control of Array.from(controls.values())) {
             setVisible(control, now);
+            if (stalled(control, now) && !replaced) {
+                const { box } = control;
+                remove(box.key, control);
+                add(box, 'unavailable');
+                replaced = true;
+                continue;
+            }
             frame(control, now);
         }
+        report();
     }, 800);
 
     return {

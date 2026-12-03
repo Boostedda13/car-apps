@@ -2,11 +2,14 @@
 
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
+const { mkdtemp, rm } = require('node:fs/promises');
+const { tmpdir } = require('node:os');
+const path = require('node:path');
 const test = require('node:test');
 const { createController } = require('../tools/pp-data-overlays/service');
-const { defaults } = require('../tools/pp-data-overlays/config');
+const { APP_ID, defaults, load, resetSlots } = require('../tools/pp-data-overlays/config');
 const { hitAreas, paint, startStrip } = require('../tools/pp-data-overlays/strip');
-const { Recorder, makeImage, dropImage, play } = require('../package/renderer/kit/record');
+const { Recorder, play } = require('../package/renderer/kit/record');
 const { Canvas } = require('../package/renderer/kit/canvas');
 const { APP, appPlacement, EngineDashboard } = require('../package/renderer/dashboard');
 
@@ -17,6 +20,68 @@ const pending = () => {
     const promise = new Promise((resolve) => { finish = resolve; });
     return { promise, finish };
 };
+
+test('fresh settings use the centered PP DATA shortcut and allow changing or disabling it', async (t) => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'pp-overlays-defaults-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const state = await load(path.join(dir, 'settings.json'));
+    const ui = require('../package/rhmiData/uiDescriptions/ID8/uiDescription.json');
+    const { app, state: screen, offset } = state.slots[0].target;
+    assert.equal(app, APP_ID);
+    assert.equal(ui.containers[screen].name, 'ENGINE');
+    assert.equal(offset, 0);
+    assert.equal(state.slots[0].icon, null);
+    assert.deepEqual(hitAreas(state.count).map(({ x }) => x), [1132]);
+
+    const apps = [
+        { id: APP_ID, applet: 20042, state: screen, offset, title: 'PP DATA', iconSource: { uid: 12227 } },
+        { id: 'another_app', applet: 20043, state: 2, offset: 0, title: 'Another app' },
+    ];
+    let saved;
+    const opened = [];
+    const scan = async () => apps;
+    const controller = createController(state, async (next) => { saved = next; }, scan, {
+        async open(route) { opened.push(route); },
+    }, () => {});
+    assert.equal(controller.view().slots[0].title, 'PP DATA');
+    await controller.catalog();
+    assert.equal(controller.view().slots[0].previewId, APP_ID);
+    await controller.gesture(0, false);
+    assert.deepEqual(opened, [{ state: screen, applet: 20042 }]);
+    const replacement = { app: 'another_app', state: 2, offset: 0 };
+    assert.equal((await controller.command({ op: 'slot', i: 0, target: replacement })).state.slots[0].title, 'Another app');
+    assert.deepEqual(saved.slots[0].target, replacement);
+    await controller.command({ op: 'count', count: 0 });
+    const restarted = createController(saved, async () => {}, scan, {}, () => {});
+    await restarted.catalog();
+    assert.equal(restarted.view().count, 0);
+    assert.equal(restarted.view().slots[0].title, 'Another app');
+    controller.close();
+    restarted.close();
+});
+
+test('an install-time catalog refresh follows a stale scan without overlapping it', async () => {
+    const firstScan = pending();
+    const app = { id: APP_ID, applet: 20042, state: 1, offset: 0, title: 'PP DATA' };
+    let scans = 0;
+    const controller = createController(defaults(), async () => {}, () => {
+        scans++;
+        return scans === 1 ? firstScan.promise : [app];
+    }, {}, () => {});
+
+    const stale = controller.catalog();
+    await Promise.resolve();
+    const refreshed = controller.catalog(true);
+    await Promise.resolve();
+    assert.equal(scans, 1);
+    assert.equal((await controller.command({ op: 'count', count: 0 })).state.count, 0);
+    firstScan.finish([]);
+    assert.deepEqual(await stale, []);
+    assert.deepEqual(await refreshed, [app]);
+    assert.equal(scans, 2);
+    assert.equal(controller.view().count, 0);
+    controller.close();
+});
 
 test('0 to 4 shortcuts and the three OE heater positions leave stock temperature and Climate Menu clear', () => {
     const x = [[], [1132], [1132, 1617], [1059, 1204, 1617], [1059, 1204, 1544, 1689]];
@@ -44,34 +109,6 @@ test('the dashboard surface ends before the factory climate bar while preserving
         const screenY = top + 400 * bounds.scale;
         assert.ok(Math.abs((screenY - bounds.y - bounds.oy) / bounds.scale - 400) < 1e-6);
     }
-});
-
-test('both seats keep four distinct red segments over a factory bar at maximum', () => {
-    const icon = makeImage(1, 1, Buffer.alloc(4));
-    try {
-        const climate = { 'driver.heat': { level: 4, max: 4 }, 'passenger.heat': { level: 4, max: 4 } };
-        const areas = hitAreas(0, climate);
-        const icons = { 'driver.heat': [icon, icon], 'passenger.heat': [icon, icon] };
-        const recording = paint(new Recorder(2880, 120), [], areas, null, climate, icons);
-        const canvas = new Canvas(2880, 120);
-        play(recording.words(), canvas);
-        for (const box of areas) {
-            const pixel = (x) => ((box.y + 89) * 2880 + box.x + x) * 4;
-            const active = (x) => x < box.w && canvas.d[pixel(x)] > 200;
-            const segments = [];
-            let start;
-            for (let x = 0; x <= box.w; x++) {
-                if (active(x) && start === undefined) start = x;
-                else if (!active(x) && start !== undefined) { segments.push([start, x]); start = undefined; }
-            }
-            assert.equal(segments.length, 4);
-            assert.ok(segments.slice(1).every(([left], i) => left - segments[i][1] >= 14));
-            for (const [, right] of segments) {
-                const p = pixel(right);
-                assert.deepEqual(Array.from(canvas.d.slice(p, p + 4)), [0, 0, 0, 255], 'black gap masks factory art');
-            }
-        }
-    } finally { dropImage(icon); }
 });
 
 test('a forwarded climate touch restores the cached dashboard only while PP DATA has focus', () => {
@@ -119,11 +156,39 @@ test('a cold shortcut launches the app, then opens its screen after registration
     assert.ok(history[2].at - history[1].at >= 1400);
 });
 
+test('a cold shortcut cannot open a stale screen after settings change or shutdown', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    for (const shutdown of [false, true]) {
+        const state = defaults();
+        state.count = 1;
+        state.slots[0] = { target: { app: 'sample', state: 3000, offset: 0 }, icon: null };
+        const opened = [];
+        const controller = createController(state, async () => {}, async () => [{ id: 'sample', applet: 20001 }], {
+            async open(route) {
+                opened.push(route);
+                if (opened.length === 1) throw Error('screen not registered');
+            },
+            async start() {},
+        }, () => {});
+        const gesture = controller.gesture(0, false);
+        await new Promise(setImmediate);
+        assert.equal(opened.length, 1);
+        if (shutdown) controller.close();
+        else assert.equal((await controller.command({ op: 'count', count: 0 })).state.count, 0);
+        await gesture;
+        t.mock.timers.tick(1500);
+        assert.equal(opened.length, 1);
+        if (shutdown) assert.ok((await controller.command({ op: 'count', count: 0 })).error);
+        controller.close();
+    }
+});
+
 test('retains all assignments as shortcut count changes, and publishes only saved updates', async () => {
     const changes = [];
     const written = [];
     const app = { id: 'sample', title: 'Example', applet: 20034, state: 3000, offset: 0 };
-    const controller = createController(defaults(), async (next) => written.push(next), async () => [app], {}, (view) => changes.push(view));
+    const saved = { count: 0, slots: resetSlots() };
+    const controller = createController(saved, async (next) => written.push(next), async () => [app], {}, (view) => changes.push(view));
     controller.start();
     assert.equal(controller.view().count, 0);
     for (const count of [1, 2, 3, 4, 0, 4]) {
@@ -150,7 +215,7 @@ test('a competing commit cannot overwrite a write in progress or a stale hold', 
     const controller = createController(defaults(), () => { untilWrite.finish(); return disk.promise; }, async () => [], hmi, () => {});
     const first = controller.command({ op: 'count', count: 3 });
     await untilWrite.promise;
-    assert.equal(controller.view().count, 0);
+    assert.equal(controller.view().count, 1);
     assert.equal((await controller.command({ op: 'count', count: 4 })).error, 'Overlays is busy');
     disk.finish();
     assert.equal((await first).state.count, 3);
@@ -160,14 +225,14 @@ test('a competing commit cannot overwrite a write in progress or a stale hold', 
     current.finish({ state: 1, applet: 4 });
     await holding;
     assert.equal(controller.view().count, 2);
-    assert.equal(controller.view().slots[0].title, 'Media');
+    assert.equal(controller.view().slots[0].title, 'PP DATA');
 });
 
 test('a rejected persistence write leaves the last confirmed count intact', async () => {
     const controller = createController(defaults(), async () => { throw Error('disk fixture'); }, async () => [], {}, () => {});
     const response = await controller.command({ op: 'count', count: 4 });
     assert.ok(response.error);
-    assert.equal(controller.view().count, 0);
+    assert.equal(controller.view().count, 1);
 });
 
 test('renderer confines surfaces and touch claims to individual controls and closes them', () => {
@@ -202,10 +267,10 @@ test('renderer confines surfaces and touch claims to individual controls and clo
         assert.ok(clients.every((client) => !client.visible));
         now = 16000;
         strip.replace(4, markers, heaters);
-        zones.forEach(({ x, y, w, h }, i) => {
+        zones.forEach(({ x, y, w, h, touch }, i) => {
             const client = clients[i];
             assert.deepEqual(client.placement, { x, y: 840 + y, w, h, scale: 1 });
-            assert.deepEqual(client.claims, [{ x: 0, y: 0, w, h }]);
+            assert.deepEqual(client.claims, [touch || { x: 0, y: 0, w, h }]);
             assert.ok(client.visible);
             assert.ok([[365, 843], [1386, 1495], [1987, 2465]].every(([left, right]) => x >= right || x + w <= left));
         });
@@ -219,6 +284,8 @@ test('renderer confines surfaces and touch claims to individual controls and clo
         first.emit('touch', 'up', 1400, 50);
         first.emit('touch', 'down', 21, 50);
         first.emit('touch', 'up', 21, 50);
+        clients[5].emit('touch', 'down', 36, 4);
+        clients[5].emit('touch', 'up', 36, 4);
         clients[5].emit('touch', 'down', 36, 50);
         clients[5].emit('touch', 'up', 36, 50);
         assert.deepEqual(actions, [[0, false], ['driver.heat', false]]);

@@ -1,8 +1,8 @@
 [Unit]
 Description=PP DATA Overlays shortcut strip
-Requires=mgu-render.socket
+Wants=mgu-render.socket
 After=mgu-render.socket
-ConditionPathExists=/var/opt/mgu-render/current/mgu_render_client.js
+RequiresMountsFor=/var/opt
 
 [Service]
 Type=simple
@@ -11,6 +11,8 @@ UMask=0077
 RuntimeDirectory=pp-data-overlays
 RuntimeDirectoryMode=0711
 ExecStart=/usr/bin/node /var/opt/pp-data-overlays/current/tools/pp-data-overlays/service.js
+StandardOutput=journal
+StandardError=journal
 Restart=on-failure
 RestartSec=3
 TimeoutStopSec=5

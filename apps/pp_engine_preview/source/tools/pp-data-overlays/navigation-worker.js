@@ -293,9 +293,12 @@ async function setup() {
 if (require.main === module) {
     let hmi;
     let busy = false;
+    const send = (reply) => {
+        if (process.connected) process.send(reply, () => {});
+    };
     process.on('disconnect', () => process.exit(0));
     process.on('message', async (message) => {
-        if (busy) return;
+        if (busy || !message || !Number.isSafeInteger(message.id)) return;
         busy = true;
         try {
             if (!hmi) hmi = await setup();
@@ -304,9 +307,9 @@ if (require.main === module) {
             else if (message.op === 'current') value = await hmi.current();
             else if (message.op === 'start') value = await hmi.start(message.app);
             else throw new Error('Invalid HMI operation');
-            if (process.connected) process.send({ id: message.id, value });
+            send({ id: message.id, value });
         } catch (error) {
-            if (process.connected) process.send({ id: message.id, error: String(error.message).slice(0, 180) });
+            send({ id: message.id, error: String(error.message).slice(0, 180) });
         } finally { busy = false; }
     });
 }

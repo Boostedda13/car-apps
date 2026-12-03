@@ -6,6 +6,8 @@ const { makeImage, dropImage } = require('../renderer/kit/record');
 
 const SERVICE = '/run/pp-data-overlays/ctl.sock';
 const REPLY_TIMEOUT = 4000;
+const FIRST_RETRY = 1000;
+const MAX_RETRY = 8000;
 const MAX_REPLY = 512 * 1024;
 const TARGET_PAGE = PREVIEW_LIMIT - 4;
 const CLIMATE = [
@@ -17,6 +19,11 @@ const CLIMATE = [
 const object = (v) => v && typeof v === 'object' && !Array.isArray(v);
 const caption = (v) => typeof v === 'string' ? v.slice(0, 120) : '';
 const previewId = (value) => typeof value === 'string' && /^[a-z0-9][a-z0-9_.-]{0,79}$/i.test(value) ? value : '';
+
+function connectStatus(error) {
+    return error && (error.code === 'EACCES' || error.code === 'EPERM')
+        ? 'PP DATA Overlays access denied' : 'PP DATA Overlays service unavailable';
+}
 
 function climateStatus(climate, key) {
     if (!object(climate) || climate[key] === undefined) return 'Checking availability';
@@ -54,6 +61,8 @@ class Overlays {
         this.previewWanted = new Set();
         this.previewSeq = 0;
         this.previewRevision = 0;
+        this.retryAt = 0;
+        this.retryDelay = FIRST_RETRY;
     }
 
     enter() {
@@ -63,7 +72,7 @@ class Overlays {
     }
 
     resume() {
-        if (this.open && !this.socket && !this.status) this.attach();
+        if (this.open && !this.socket && Date.now() >= this.retryAt) this.attach();
     }
 
     suspend() {
@@ -71,7 +80,16 @@ class Overlays {
         this.status = '';
         this.notice = '';
         this.error = '';
+        this.resetPicker();
+        this.retryAt = 0;
+        this.retryDelay = FIRST_RETRY;
+    }
+
+    resetPicker() {
         this.panel = 'settings';
+        this.slot = 0;
+        this.page = 0;
+        this.query = '';
         this.icons = null;
         this.targets = [];
     }
@@ -135,16 +153,27 @@ class Overlays {
     waitFor(kind) {
         this.pending = kind;
         this.deadline = setTimeout(() => {
-            this.disconnect();
-            this.status = 'PP DATA Overlays did not respond';
+            this.connectionFailed('PP DATA Overlays did not respond');
         }, REPLY_TIMEOUT);
+    }
+
+    connectionFailed(status) {
+        this.disconnect();
+        // Results belong to the socket that requested them. After reconnect, a
+        // slot tap must ask the new companion for a fresh destination list.
+        this.resetPicker();
+        this.status = status;
+        this.retryAt = Date.now() + this.retryDelay;
+        this.retryDelay = Math.min(MAX_RETRY, this.retryDelay * 2);
     }
 
     attach() {
         this.disconnect();
+        this.error = '';
+        this.notice = '';
         this.status = 'Connecting to PP DATA Overlays';
         let socket;
-        try { socket = this.connect(); } catch (error) { this.status = 'PP DATA Overlays unavailable'; return; }
+        try { socket = this.connect(); } catch (error) { this.connectionFailed(connectStatus(error)); return; }
         this.socket = socket;
         this.waitFor('state');
         socket.setEncoding('utf8');
@@ -153,8 +182,7 @@ class Overlays {
             if (this.socket !== socket) return;
             rest += part;
             if (rest.length > MAX_REPLY) {
-                this.disconnect();
-                this.status = 'PP DATA Overlays reply too large';
+                this.connectionFailed('PP DATA Overlays reply too large');
                 return;
             }
             let newline;
@@ -165,15 +193,13 @@ class Overlays {
                     this.receive(JSON.parse(line));
                     this.syncPreviews();
                 } catch (error) {
-                    this.disconnect();
-                    this.status = 'Invalid PP DATA Overlays reply';
+                    this.connectionFailed('Invalid PP DATA Overlays reply');
                 }
             }
         });
-        const closed = () => {
+        const closed = (error) => {
             if (this.socket !== socket) return;
-            this.disconnect();
-            this.status = 'PP DATA Overlays unavailable';
+            this.connectionFailed(connectStatus(error));
         };
         socket.on('error', closed);
         socket.on('close', closed);
@@ -184,14 +210,19 @@ class Overlays {
         const { state, targets, icons, error, update, preview } = msg;
         if (object(preview)) { this.receivePreview(preview); return; }
         if (typeof error === 'string') {
+            if (!this.current) {
+                this.connectionFailed(caption(error) || connectStatus());
+                return;
+            }
             this.clearPending();
             this.error = caption(error);
-            if (!this.current) this.status = this.error;
             return;
         }
         if (object(state) && validCount(state.count) && Array.isArray(state.slots) && state.slots.length === 4 && state.slots.every(object)) {
             this.current = state;
             this.status = '';
+            this.retryAt = 0;
+            this.retryDelay = FIRST_RETRY;
             this.notice = caption(state.notice);
             if (this.slot >= state.count && ['targets', 'icons', 'keyboard'].includes(this.panel)) {
                 this.panel = 'settings';

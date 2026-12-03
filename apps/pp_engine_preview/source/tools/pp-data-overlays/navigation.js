@@ -50,6 +50,9 @@ function navigation(spawn = () => fork(path.join(__dirname, 'navigation-worker.j
         child.on('error', (error) => {
             if (worker === record) stopWorker(error);
         });
+        child.on('disconnect', () => {
+            if (worker === record) stopWorker(new Error('Navigation worker disconnected'));
+        });
         child.on('close', () => {
             if (worker !== record) return;
             worker = null;

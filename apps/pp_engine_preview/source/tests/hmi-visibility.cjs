@@ -8,6 +8,7 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 const { EngineDashboard } = require('../package/renderer/dashboard');
+const Overlays = require('../package/data/overlays');
 
 async function fixture(withDial) {
     let app;
@@ -152,6 +153,40 @@ test('native Back cancels the edit, and a second press confirms and returns to S
         assert.equal(features.page, 'settings');
         assert.deepEqual(transitions, [['open', 'DIAL_EDITOR'], ['open', 'DIAL_EDITOR'], ['close', 'DIAL_EDITOR']]);
     } finally {
+        app.dashboard.hide();
+    }
+});
+
+test('the foreground PP DATA render loop reconnects Overlays after a transient socket failure', async () => {
+    const { app, screen } = await fixture(false);
+    const sockets = [];
+    const overlays = new Overlays(() => {
+        const socket = Object.assign(new EventEmitter(), { setEncoding() {}, write() {}, destroy() { this.destroyed = true; } });
+        sockets.push(socket);
+        return socket;
+    });
+    app.features.overlays = overlays;
+    app.features.select('settings');
+    screen.emit('visible', { visible: true });
+    try {
+        overlays.enter();
+        sockets[0].emit('error', { code: 'EACCES' });
+        overlays.retryAt = Date.now() + 60000;
+        await app.paint({}, Date.now());
+        assert.equal(sockets.length, 1);
+
+        overlays.retryAt = 0;
+        await app.paint({}, Date.now());
+        assert.equal(sockets.length, 2, 'an ordinary foreground update retries the failed connection');
+        sockets[1].emit('data', '{"state":{"count":0,"slots":[{},{},{},{}]}}\n');
+        assert.equal(overlays.view().shortcutCount, 0);
+
+        app.emit('changeVisibility', { visible: false });
+        await app.paint({}, Date.now());
+        assert.equal(sockets.length, 2, 'a delayed telemetry update cannot reopen the background socket');
+        assert.equal(sockets[1].destroyed, true);
+    } finally {
+        overlays.leave();
         app.dashboard.hide();
     }
 });

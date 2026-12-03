@@ -1,9 +1,9 @@
 {
   "id": "pp-data-overlays",
   "kind": "tool",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "title": "PP DATA Overlays",
-  "description": "Optional iDrive 8 shortcut strip for PP DATA.",
+  "description": "iDrive 8 shortcut strip and heater buttons for PP DATA.",
   "mguHmi": ["ID8"],
   "optional": true,
   "uninstallable": true,
@@ -28,11 +28,7 @@
     { "path": "package/renderer/kit/fonts.js", "from": "../../package/renderer/kit/fonts.js", "mode": "0644" },
     { "path": "package/renderer/kit/record.js", "from": "../../package/renderer/kit/record.js", "mode": "0644" },
     { "path": "package/renderer/kit/LICENSE", "from": "../../package/renderer/kit/LICENSE", "mode": "0644" },
-    { "path": "package/renderer/kit/SOURCE", "from": "../../package/renderer/kit/SOURCE", "mode": "0644" },
-    { "path": "package/renderer/kit/fonts/NOTICE", "from": "../../package/renderer/kit/fonts/NOTICE", "mode": "0644" },
-    { "path": "package/renderer/kit/fonts/label.json", "from": "../../package/renderer/kit/fonts/label.json", "mode": "0644" },
-    { "path": "package/renderer/kit/fonts/num.json", "from": "../../package/renderer/kit/fonts/num.json", "mode": "0644" },
-    { "path": "package/renderer/kit/fonts/value.json", "from": "../../package/renderer/kit/fonts/value.json", "mode": "0644" }
+    { "path": "package/renderer/kit/SOURCE", "from": "../../package/renderer/kit/SOURCE", "mode": "0644" }
   ],
   "units": [
     { "name": "pp-data-overlays.service", "from": "systemd/pp-data-overlays.service" }

@@ -48,15 +48,31 @@ class StorePackageTest(unittest.TestCase):
             self.assertEqual(staged_app["requires"], app["requires"])
             app_archive = app_dir / app["artifact"]["name"]
             self.assertEqual(app_archive.read_bytes(), (artifacts / app_archive.name).read_bytes())
+            self.assertEqual(app["icon"], "PP.png")
+            icon = (artifacts / app["icon"]).read_bytes()
+            self.assertEqual(hashlib.sha256(icon).hexdigest(), app["iconSha256"])
+            self.assertEqual((app_dir / "icon.png").read_bytes(), icon)
             with tarfile.open(app_archive, "r:gz") as archive:
                 members = archive.getnames()
                 self.assertIn("mgu-app.json", members)
                 self.assertIn("src/main.js", members)
                 self.assertIn("package/renderer/tab-controls.js", members)
+                self.assertIn("package/renderer/kit/fonts/label.json", members)
+                rhmi = json.load(archive.extractfile("package/rhmiData/application.json"))["application"]
+                self.assertEqual(rhmi["entryPoints"][0]["icon"], app["icon"])
+                packed_icon = "package/rhmiData/variantGroups/Common/images/" + app["icon"]
+                self.assertEqual(archive.extractfile(packed_icon).read(), icon)
                 for name in members:
                     self.assertTrue(name == "mgu-app.json" or name.startswith(("package/", "src/")), name)
                     self.assertNotIn("/node_modules/", name)
                     self.assertFalse(name.endswith("/javascript/app.js"), name)
+
+            with tarfile.open(artifacts / companion["artifact"]["name"], "r:gz") as archive:
+                members = archive.getnames()
+                self.assertIn("files/tools/pp-data-overlays/strip.js", members)
+                self.assertIn("files/tools/pp-data-overlays/climate-worker.js", members)
+                self.assertIn("files/tools/pp-data-overlays/navigation-worker.js", members)
+                self.assertFalse(any("/kit/fonts/" in name for name in members))
 
             tool_dir = store / tool["path"]
             staged_tool = read_json(tool_dir / "component.json")

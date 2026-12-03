@@ -6,7 +6,7 @@ const { promisify } = require('util');
 const { validCount, PREVIEW_SIZE, PREVIEW_LIMIT } = require('../../package/data/shortcut-layout');
 const record = require('../../package/renderer/kit/record');
 const { Canvas } = require('../../package/renderer/kit/canvas');
-const { APP_ROOT, APP_ID, SCREENS, ICONS, index, iconFor, target, defaults, describe, registryUid, installedApps, load, save } = require('./config');
+const { APP_ROOT, APP_ID, SCREENS, ICONS, index, iconFor, target, resetSlots, describe, registryUid, installedApps, load, save } = require('./config');
 const navigation = require('./navigation');
 const { APP, startStrip } = require('./strip');
 const { scan: scanHeatIcons, makeIcons, dropIcons } = require('./oe-icons');
@@ -63,8 +63,10 @@ function encodePreview(picture) {
 function createController(initial, write, scan, hmi, changed, clock = Date.now) {
     let state = initial;
     let ready = false;
+    let stopped = false;
     let updating = false;
     let gesturing = false;
+    let settling;
     let apps = [];
     let appStamp = -Infinity;
     let appJob = null;
@@ -74,7 +76,7 @@ function createController(initial, write, scan, hmi, changed, clock = Date.now) 
     let climate = {};
 
     function publish() {
-        if (!ready) return;
+        if (!ready || stopped) return;
         const sources = state.slots.slice(0, state.count).map((slot) => {
             if (slot.icon || !slot.target || !slot.target.app) return null;
             const app = apps.find((item) => item.id === slot.target.app);
@@ -84,14 +86,19 @@ function createController(initial, write, scan, hmi, changed, clock = Date.now) 
     }
 
     function view() {
-        return { settings: {}, count: state.count, iconPreviews: true, slots: state.slots.map((slot) => describe(slot, apps)),
+        return { count: state.count, iconPreviews: true, slots: state.slots.map((slot) => describe(slot, apps)),
             render: renderStatus, navigation: navigationStatus, notice, climate };
     }
 
-    async function catalog() {
-        if (clock() - appStamp < CAT_MAX_AGE) return apps;
+    async function catalog(refresh = false) {
+        if (stopped) return [];
+        if (!refresh && clock() - appStamp < CAT_MAX_AGE) return apps;
+        // A scan already in progress may have enumerated the registry before the new owner appeared.
+        if (refresh && appJob) await appJob.catch(() => {});
+        if (stopped) return [];
         if (!appJob) {
             appJob = Promise.resolve().then(scan).then((items) => {
+                if (stopped) return [];
                 apps = items;
                 appStamp = clock();
                 publish();
@@ -101,22 +108,33 @@ function createController(initial, write, scan, hmi, changed, clock = Date.now) 
         return appJob;
     }
 
+    function finishSettle(shouldOpen) {
+        if (!settling) return;
+        const current = settling;
+        settling = null;
+        clearTimeout(current.timer);
+        current.resolve(shouldOpen);
+    }
+
     async function writeChange(previous, next) {
-        if (updating || state !== previous) return { error: 'Overlays is busy' };
+        if (stopped || updating || state !== previous) return { error: 'Overlays is busy' };
         updating = true;
+        // A replacement shortcut supersedes any delayed launch from the old settings.
+        finishSettle(false);
         try {
             await write(next);
             state = next;
             notice = '';
-            publish();
-            return { state: view() };
         } catch (error) {
             console.warn('PP DATA settings:', error.message);
             return { error: 'Could not save Overlays settings' };
         } finally { updating = false; }
+        publish();
+        return { state: view() };
     }
 
     async function command(message) {
+        if (stopped) return { error: 'PP DATA Overlays service unavailable' };
         if (!message || typeof message !== 'object') return { error: 'Invalid Overlays request' };
         const { op, i } = message;
         if (op === 'targets') {
@@ -132,7 +150,7 @@ function createController(initial, write, scan, hmi, changed, clock = Date.now) 
             if (message.count === before.count) return { state: view() };
             return writeChange(before, { count: message.count, slots: before.slots });
         }
-        if (op === 'reset') return writeChange(before, { count: before.count, slots: defaults().slots });
+        if (op === 'reset') return writeChange(before, { count: before.count, slots: resetSlots() });
         if (op === 'slot' && index(i) && i < before.count) {
             const nextTarget = target(message.target);
             if (message.target !== null) {
@@ -157,14 +175,16 @@ function createController(initial, write, scan, hmi, changed, clock = Date.now) 
     }
 
     async function gesture(i, held) {
-        if (gesturing || updating || !index(i) || i >= state.count) return;
+        if (stopped || gesturing || updating || !index(i) || i >= state.count) return;
         gesturing = true;
         const before = state;
+        const current = () => !stopped && !updating && state === before;
         try {
             if (held) {
-                const current = await hmi.current();
-                const matching = (await catalog()).find((item) => item.applet === current.applet || item.applet + 3000 === current.applet);
-                const keep = matching ? { app: matching.id, state: current.state, offset: current.applet - matching.applet } : current;
+                const screen = await hmi.current();
+                if (!current()) return;
+                const matching = (await catalog()).find((item) => item.applet === screen.applet || item.applet + 3000 === screen.applet);
+                const keep = matching ? { app: matching.id, state: screen.state, offset: screen.applet - matching.applet } : screen;
                 const clean = target(keep);
                 if (!clean) throw new Error('Current screen is invalid');
                 const slots = before.slots.slice();
@@ -176,23 +196,29 @@ function createController(initial, write, scan, hmi, changed, clock = Date.now) 
                 if (!stored) return;
                 const app = stored.app ? (await catalog()).find((item) => item.id === stored.app) : null;
                 if (stored.app && !app) throw new Error('Assigned app is unavailable');
-                if (state !== before) return;
+                if (!current()) return;
                 const route = app ? { state: stored.state, applet: app.applet + stored.offset } : stored;
                 try { await hmi.open(route); }
                 catch (error) {
-                    if (!app || state !== before || !hmi.start) throw error;
+                    if (!app || !current() || !hmi.start) throw error;
                     // The registered app may have stopped when its window closed.
                     await hmi.start(app.id);
+                    if (!current()) return;
                     // AppStart acknowledges the request before the app registers its screen.
-                    await new Promise((resolve) => setTimeout(resolve, APP_START_SETTLE_MS));
-                    if (state === before) await hmi.open(route);
+                    const shouldOpen = await new Promise((resolve) => {
+                        const timer = setTimeout(() => finishSettle(true), APP_START_SETTLE_MS);
+                        settling = { resolve, timer };
+                    });
+                    if (!shouldOpen || !current()) return;
+                    await hmi.open(route);
                 }
             }
+            if (stopped || (!held && !current())) return;
             notice = held ? 'Shortcut saved' : '';
             navigationStatus = 'ready';
             publish();
         } catch (error) {
-            if (state !== before) return;
+            if (!current()) return;
             console.warn('PP DATA shortcut:', error.message);
             navigationStatus = 'unavailable';
             notice = held ? 'Could not save the current screen' : 'Could not open shortcut';
@@ -202,6 +228,10 @@ function createController(initial, write, scan, hmi, changed, clock = Date.now) 
 
     return {
         view, command, gesture, catalog,
+        needsApp(id) {
+            return state.slots.slice(0, state.count).some((slot) => slot.target && slot.target.app === id) &&
+                !apps.some((app) => app.id === id);
+        },
         iconSource(id) {
             const app = apps.find((item) => item.id === id);
             return app && app.iconSource;
@@ -209,37 +239,51 @@ function createController(initial, write, scan, hmi, changed, clock = Date.now) 
         start() { ready = true; publish(); },
         status(value) { renderStatus = value; publish(); },
         climate(value) { climate = value; publish(); },
+        close() {
+            stopped = true;
+            finishSettle(false);
+        },
     };
 }
 
 async function run() {
     const initial = await load(SETTINGS);
-    const { RenderClient } = require(RENDERER);
     const createClimate = require('./climate');
-    const createRenderer = () => new RenderClient(APP, console, { mode: 'layer', kit: record, socket: '/run/mgu-render/render.sock' });
     const hmi = navigation();
     const clients = new Set();
     let strip;
+    let rendererRetry;
     let geometry = '';
     let stopping = false;
     let owner = null;
     let ownerCheck = false;
+    let lastOwnerError = '';
     let heatIcons = null;
     const send = (client, value) => {
         if (client.destroyed) return;
         if (client.bufferSize > 65536) client.destroy();
         else client.write(JSON.stringify(value) + '\n');
     };
-    const appIcons = createAppIcons((source) => loadIcon(source, APP_ROOT), (pictures) => strip.setAppIcons(pictures), (picture) => {
+    const appIcons = createAppIcons((source) => loadIcon(source, APP_ROOT), (pictures) => {
+        if (strip) strip.setAppIcons(pictures);
+    }, (picture) => {
         if (strip) strip.dropImage(picture);
         record.dropImage(picture);
     });
     const controller = createController(initial, (next) => save(SETTINGS, next), installedApps, hmi, (view, sources) => {
         if (stopping) return;
         const key = JSON.stringify([view.count, view.slots, view.climate, sources]);
-        if (key !== geometry) {
+        if (strip && key !== geometry) {
             geometry = key;
-            strip.replace(view.count, view.slots, view.climate, appIcons.replace(sources));
+            try {
+                strip.replace(view.count, view.slots, view.climate, appIcons.replace(sources));
+            } catch (error) {
+                console.warn('PP DATA Overlays frame:', error.message);
+                controller.status('unavailable');
+                // Keep the nested status publication from retrying the failing frame immediately.
+                geometry = '';
+                return;
+            }
         }
         clients.forEach((client) => send(client, { update: true, state: view }));
     });
@@ -253,6 +297,27 @@ async function run() {
         controller.climate(supported);
     }
     const climate = createClimate((state) => { confirmedHeat = state; publishHeat(); });
+
+    function startRenderer() {
+        if (stopping || strip) return;
+        let RenderClient;
+        try {
+            RenderClient = require(RENDERER).RenderClient;
+            if (typeof RenderClient !== 'function') throw new Error('Renderer client unavailable');
+        } catch (error) {
+            if (!rendererRetry) console.warn('PP DATA Overlays renderer:', error.message);
+            controller.status('unavailable');
+            rendererRetry = setTimeout(startRenderer, 5000);
+            return;
+        }
+        rendererRetry = null;
+        strip = startStrip(() => new RenderClient(APP, console, { mode: 'layer', kit: record, socket: '/run/mgu-render/render.sock' }), (key, held) => {
+            if (typeof key === 'number') controller.gesture(key, held);
+            else climate.tap(key);
+        }, controller.status);
+        if (heatIcons) strip.setHeatIcons(heatIcons);
+        controller.status('connecting');
+    }
 
     const server = net.createServer((client) => {
         if (!owner || clients.size >= 2 || stopping) { client.destroy(); return; }
@@ -305,12 +370,29 @@ async function run() {
         if (ownerCheck || stopping) return;
         ownerCheck = true;
         try {
-            const next = await registryUid(APP_ID).catch(() => null);
-            if (next === owner || stopping) return;
+            let next = null;
+            try {
+                next = await registryUid(APP_ID);
+                lastOwnerError = '';
+            } catch (error) {
+                const issue = error.code === 'ENOENT' ? 'Waiting for the PP DATA app registry entry' : error.message;
+                if (issue !== lastOwnerError) console.warn('PP DATA Overlays authorization:', issue);
+                lastOwnerError = issue;
+            }
+            if (stopping) return;
+            if (next === owner) {
+                if (owner && controller.needsApp(APP_ID)) controller.catalog().catch(() => {});
+                return;
+            }
             clients.forEach((client) => client.destroy());
             owner = null;
             await chown(SOCKET, next || 0, 0);
             owner = next;
+            if (owner) {
+                console.info('PP DATA Overlays control socket ready for app UID ' + owner);
+                // The Store can start the companion before it registers PP DATA.
+                controller.catalog(true).catch(() => {});
+            }
         } catch (error) {
             console.warn('PP DATA overlay socket:', error.message);
         } finally { ownerCheck = false; }
@@ -323,34 +405,32 @@ async function run() {
         server.listen(SOCKET, () => { server.removeListener('error', reject); resolve(); });
     });
     await chmod(SOCKET, 0o600);
-    strip = startStrip(createRenderer, (key, held) => {
-        if (typeof key === 'number') controller.gesture(key, held);
-        else climate.tap(key);
-    }, controller.status);
     controller.start();
+    startRenderer();
     climate.start();
     scanHeatIcons(undefined, () => stopping).then((planes) => {
         if (stopping) return;
         heatIcons = makeIcons(planes);
         if (Object.keys(planes).length !== 3) console.warn('PP DATA: some matching factory heat icons were unavailable');
-        strip.setHeatIcons(heatIcons);
+        if (strip) strip.setHeatIcons(heatIcons);
         publishHeat();
     }).catch((error) => console.warn('PP DATA heat icons:', error.message));
     // Leave the strip independent of the app. The socket remains root-only until PP DATA is installed.
     const owners = setInterval(updateOwner, 5000);
-    updateOwner();
-    controller.catalog().catch(() => {});
+    updateOwner().then(() => controller.catalog()).catch(() => {});
 
     function stop() {
         if (stopping) return;
         stopping = true;
         clearInterval(owners);
+        clearTimeout(rendererRetry);
         clients.forEach((client) => client.destroy());
         server.close();
+        controller.close();
         hmi.close();
         climate.close();
         appIcons.close();
-        strip.close();
+        if (strip) strip.close();
         if (heatIcons) dropIcons(heatIcons);
     }
     server.on('error', (error) => { console.error(error); stop(); process.exitCode = 1; });

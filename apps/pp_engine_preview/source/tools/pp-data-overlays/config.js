@@ -13,7 +13,10 @@ const rename = promisify(fs.rename);
 const unlink = promisify(fs.unlink);
 const APP_ID = 'pp_engine_preview';
 const APP_ROOT = '/var/opt/public/oap';
-const REGISTRY = APP_ROOT + '/oap_12201/data/apps';
+const MANAGER_UID = 12201;
+const REGISTRY = APP_ROOT + '/oap_' + MANAGER_UID + '/data/apps';
+const MANAGER_WRITERS = [0, MANAGER_UID];
+const MAX_APPS = 150;
 const ID = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/;
 const ICONS = [
     { id: 'music', name: 'Media', mark: 'M' },
@@ -37,6 +40,7 @@ const index = (value) => Number.isInteger(value) && value >= 0 && value < 4;
 const address = (value) => Number.isInteger(value) && value >= 0 && value <= 0x7fffffff;
 const iconFor = (id) => ICONS.find((icon) => icon.id === id);
 const label = (value) => typeof value === 'string' ? value.replace(/[\x00-\x1f\x7f]/g, '').slice(0, 60) : '';
+const appLabel = (id) => id === APP_ID ? 'PP DATA' : id;
 
 function target(value) {
     if (!value || !address(value.state)) return null;
@@ -47,8 +51,15 @@ function target(value) {
     return null;
 }
 
+function resetSlots() {
+    return SCREENS.slice(0, 4).map((item) => ({ target: target(item), icon: null }));
+}
+
 function defaults() {
-    return { count: 0, slots: SCREENS.slice(0, 4).map((item) => ({ target: target(item), icon: null })) };
+    const slots = resetSlots();
+    // PP DATA's ENGINE entry state is stable. Its applet ID comes from the installed registry.
+    slots[0] = { target: { app: APP_ID, state: 1, offset: 0 }, icon: null };
+    return { count: 1, slots };
 }
 
 function config(value) {
@@ -64,17 +75,19 @@ function describe(slot, apps) {
     const t = slot.target;
     const app = t && t.app ? apps.find((item) => item.id === t.app) : null;
     const screen = t && !t.app ? SCREENS.find((item) => item.applet === t.applet && item.state === t.state) : null;
-    const title = !t ? '' : (app && app.title) || (screen && screen.title) || t.app || 'Saved screen';
+    const title = !t ? '' : (app && app.title) || (screen && screen.title) || appLabel(t.app) || 'Saved screen';
     const icon = iconFor(slot.icon || (screen && screen.icon) || (t && t.app ? 'apps' : 'screen'));
     return { title, iconName: slot.icon ? icon.name : '', missing: !!(t && t.app && !app),
         empty: !t, mark: icon.mark, symbol: icon.id, previewId: !slot.icon && app && app.iconSource ? app.id : '' };
 }
 
-async function readJson(file, limit, owners) {
+async function readJson(file, limit, owners, groupWriters = []) {
     const fd = await open(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
     try {
         const st = await fstat(fd);
-        if (!st.isFile() || st.size > limit || (owners && (!owners.includes(st.uid) || (st.mode & 0o022)))) {
+        const untrustedWriter = owners && (!owners.includes(st.uid) || (st.mode & 0o002) ||
+            ((st.mode & 0o020) && !groupWriters.includes(st.gid)));
+        if (!st.isFile() || st.size > limit || untrustedWriter) {
             throw new Error('Unexpected file: ' + file);
         }
         const contents = Buffer.alloc(st.size);
@@ -89,7 +102,7 @@ async function readJson(file, limit, owners) {
 }
 
 async function registryUid(id, registry = REGISTRY) {
-    const entry = await readJson(registry + '/' + id + '.json', 65536, [0, 12201]);
+    const entry = await readJson(registry + '/' + id + '.json', 65536, MANAGER_WRITERS, MANAGER_WRITERS);
     const uid = entry && entry.userId;
     if (!Number.isInteger(uid) || uid < 12202 || uid >= 65534 || (entry.appId && entry.appId !== id)) {
         throw new Error('Invalid registered application');
@@ -98,9 +111,11 @@ async function registryUid(id, registry = REGISTRY) {
 }
 
 async function installedApps() {
-    const names = (await promisify(fs.readdir)(REGISTRY)).filter((name) => name.endsWith('.json') && ID.test(name.slice(0, -5))).slice(0, 150);
+    const names = (await promisify(fs.readdir)(REGISTRY)).filter((name) => name.endsWith('.json') && ID.test(name.slice(0, -5)));
+    const ownEntry = names.indexOf(APP_ID + '.json');
+    if (ownEntry >= MAX_APPS) names[MAX_APPS - 1] = names[ownEntry];
     const apps = [];
-    for (const name of names) {
+    for (const name of names.slice(0, MAX_APPS)) {
         const id = name.slice(0, -5);
         try {
             const uid = await registryUid(id);
@@ -112,7 +127,7 @@ async function installedApps() {
                 address(key) && ui.containers[key] && ui.containers[key].type === 'state');
             if (!states.length) continue;
             const app = await readJson(dir + '/source/package.json', 65536).catch(() => ({}));
-            apps.push({ id, title: label(app.productName) || id, state: Math.min(...states),
+            apps.push({ id, title: label(app.productName) || appLabel(id), state: Math.min(...states),
                 applet: rhmi.appletId, offset: 0, iconSource: iconSource(rhmi, uid) });
         } catch (error) {
             // A stale registry entry or app with no ID8 UI has no selectable destination.
@@ -141,4 +156,4 @@ async function save(file, state) {
     }
 }
 
-module.exports = { APP_ROOT, APP_ID, REGISTRY, ICONS, SCREENS, index, iconFor, target, defaults, describe, readJson, registryUid, installedApps, load, save };
+module.exports = { APP_ROOT, APP_ID, REGISTRY, ICONS, SCREENS, index, iconFor, target, defaults, resetSlots, describe, readJson, registryUid, installedApps, load, save };
