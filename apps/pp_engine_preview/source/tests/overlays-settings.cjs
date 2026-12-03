@@ -8,6 +8,7 @@ const Overlays = require('../package/data/overlays');
 const { PAGES } = require('../package/data/catalog');
 const { Canvas } = require('../package/renderer/kit/canvas');
 const { ContentGrid } = require('../package/renderer/pages');
+const { MAX_CONTROLS } = require('../package/renderer/tab-controls');
 const { play } = require('../package/renderer/kit/record');
 
 const socket = new EventEmitter();
@@ -35,6 +36,7 @@ function state(count) {
 function render(language = 'en', name) {
     grid.update({ page: 'settings', pages: PAGES, language, content: { overlays: overlays.view() } });
     const targets = grid.targets;
+    assert(targets.length - PAGES.length <= MAX_CONTROLS, 'the current picker exceeds the native knob focus slots');
     const seen = new Set();
     targets.forEach((box, i) => {
         assert(box.x >= 0 && box.y >= 76 && box.x + box.w <= 2880 && box.y + box.h <= 840, box.id + ' outside app area');

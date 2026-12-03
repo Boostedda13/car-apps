@@ -8,7 +8,7 @@ const { defaults } = require('../tools/pp-data-overlays/config');
 const { hitAreas, paint, startStrip } = require('../tools/pp-data-overlays/strip');
 const { Recorder, makeImage, dropImage, play } = require('../package/renderer/kit/record');
 const { Canvas } = require('../package/renderer/kit/canvas');
-const { APP, appPlacement } = require('../package/renderer/dashboard');
+const { APP, appPlacement, EngineDashboard } = require('../package/renderer/dashboard');
 
 const markers = ['M', 'N', 'P', 'A'].map((mark) => ({ mark }));
 const heaters = { 'driver.heat': { level: 3, max: 3 }, 'passenger.heat': { level: 0, max: 3 }, 'driver.wheel': { level: 1, max: 1 } };
@@ -46,7 +46,7 @@ test('the dashboard surface ends before the factory climate bar while preserving
     }
 });
 
-test('both seat heaters keep four distinct illuminated segments at maximum', () => {
+test('both seats keep four distinct red segments over a factory bar at maximum', () => {
     const icon = makeImage(1, 1, Buffer.alloc(4));
     try {
         const climate = { 'driver.heat': { level: 4, max: 4 }, 'passenger.heat': { level: 4, max: 4 } };
@@ -56,7 +56,8 @@ test('both seat heaters keep four distinct illuminated segments at maximum', () 
         const canvas = new Canvas(2880, 120);
         play(recording.words(), canvas);
         for (const box of areas) {
-            const active = (x) => canvas.d[((box.y + 89) * 2880 + box.x + x) * 4 + 3] > 0;
+            const pixel = (x) => ((box.y + 89) * 2880 + box.x + x) * 4;
+            const active = (x) => x < box.w && canvas.d[pixel(x)] > 200;
             const segments = [];
             let start;
             for (let x = 0; x <= box.w; x++) {
@@ -64,9 +65,36 @@ test('both seat heaters keep four distinct illuminated segments at maximum', () 
                 else if (!active(x) && start !== undefined) { segments.push([start, x]); start = undefined; }
             }
             assert.equal(segments.length, 4);
-            assert.ok(segments.slice(1).every(([left], i) => left - segments[i][1] >= 8));
+            assert.ok(segments.slice(1).every(([left], i) => left - segments[i][1] >= 14));
+            for (const [, right] of segments) {
+                const p = pixel(right);
+                assert.deepEqual(Array.from(canvas.d.slice(p, p + 4)), [0, 0, 0, 255], 'black gap masks factory art');
+            }
         }
     } finally { dropImage(icon); }
+});
+
+test('a forwarded climate touch restores the cached dashboard only while PP DATA has focus', () => {
+    let active = true;
+    let suspended = 0;
+    const shows = [];
+    const client = { ready: true, show: (on) => shows.push(on) };
+    const dashboard = new EngineDashboard('fixture', null, () => suspended++, null, () => active);
+    dashboard.client = client;
+    dashboard.pressed = 'page:faults';
+
+    dashboard.rendererClosed(client, true);
+    assert.equal(dashboard.pressed, null);
+    assert.deepEqual(shows, [true]);
+    assert.equal(suspended, 0);
+
+    dashboard.rendererClosed({ ready: true }, true);
+    active = false;
+    dashboard.rendererClosed(client, true);
+    active = true;
+    dashboard.rendererClosed(client, false);
+    assert.deepEqual(shows, [true]);
+    assert.equal(suspended, 1);
 });
 
 test('a cold shortcut launches the app, then opens its screen after registration', async () => {

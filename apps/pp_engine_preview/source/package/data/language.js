@@ -9,6 +9,7 @@ const ES = new Map(Object.entries({
     'Fault Codes': 'Códigos de falla',
     'Fault codes': 'Códigos de falla',
     'Settings': 'Ajustes',
+    'Turn to adjust · Press to save · Left to cancel': 'Gira para ajustar · Pulsa para guardar · Izquierda para cancelar',
     "Overlays": "Superposiciones",
     "Settings / Overlays": "Ajustes / Superposiciones",
     "Back to Settings": "Volver a Ajustes",

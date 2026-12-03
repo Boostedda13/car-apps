@@ -2,7 +2,7 @@
 
 const { Recorder, makeLayer, dropLayer } = require('./kit/record');
 const { RenderClient } = require('./kit/renderd');
-const { ContentGrid, drawTabs, drawEngineStrip, SCREEN, APP } = require('./pages');
+const { ContentGrid, drawTabs, drawEngineStrip, drawControllerFocus, SCREEN, APP } = require('./pages');
 const { METRIC_COLORS, THRESHOLD_COLORS, COLOR, FONT, SIZE } = require('./theme');
 const { displayUnit, toDisplay } = require('../data/units');
 const { translator } = require('../data/language');
@@ -11,6 +11,7 @@ const INSET = 40;
 const KEEPALIVE_MS = 1000;
 const HOLD_DELAY_MS = 450;
 const HOLD_REPEAT_MS = 180;
+const FOCUS_TIMEOUT_MS = 5000;
 const BAR_SLOPE = 0.28;
 const BAR_EDGE_LENGTH = Math.sqrt(1 + BAR_SLOPE * BAR_SLOPE);
 
@@ -247,7 +248,7 @@ class MetricGrid {
         this.targets = [];
     }
 
-    update(values, pages, language, tabFocus) {
+    update(values, pages, language, controlFocus) {
         // The existing telemetry reports rounded values with a unit suffix, or '--'.
         const number = (key) => (values[key] || '--').split(' ', 1)[0];
         const numbers = CARDS.map(({ key }) => number(key));
@@ -270,13 +271,14 @@ class MetricGrid {
             }, this.scale);
             this.styleKey = styleKey;
         }
-        const contentKey = JSON.stringify([styleKey, pages, tabFocus, numbers, heat, boost, peaks, values.gear, values.mhd]);
+        const contentKey = JSON.stringify([styleKey, pages, controlFocus, numbers, heat, boost, peaks, values.gear, values.mhd]);
         if (contentKey === this.contentKey) return false;
 
         const canvas = this.recording.reset().clear().blit(this.background, 0, APP.y);
         this.cards.forEach((card, index) => drawReading(canvas, card, numbers[index], peaks[card.key], values.gear, heat, boost, t));
-        this.targets = drawTabs(canvas, pages || [], 'engine', t, tabFocus);
+        this.targets = drawTabs(canvas, pages || [], 'engine', t);
         drawEngineStrip(canvas, values.mhd, this.targets, language);
+        drawControllerFocus(canvas, this.targets, controlFocus);
         this.values = numbers;
         this.contentKey = contentKey;
         return true;
@@ -288,17 +290,19 @@ class MetricGrid {
 }
 
 class EngineDashboard {
-    constructor(appId, onAction, onClosed, onHoldEnd) {
+    constructor(appId, onAction, onClosed, onHoldEnd, canRestore) {
         this.appId = appId;
         this.onAction = onAction;
         this.onClosed = onClosed;
         this.onHoldEnd = onHoldEnd;
+        this.canRestore = canRestore;
         this.client = null;
         this.grid = null;
         this.frame = { page: 'engine', pages: [], engine: {} };
         this.lastFrameAt = 0;
         this.failed = false;
-        this.tabFocus = null;
+        this.controlFocus = null;
+        this.focusTimeout = null;
     }
 
     show() {
@@ -313,13 +317,8 @@ class EngineDashboard {
         client.on('rendererError', (error) => {
             if (this.client === client) this.fail(error);
         });
-        const onClosed = () => {
-            if (this.client !== client) return;
-            this.pauseInput();
-            if (this.onClosed) this.onClosed();
-        };
-        client.on('closed', onClosed);
-        client.on('close', onClosed);
+        client.on('closed', () => this.rendererClosed(client, true));
+        client.on('close', () => this.rendererClosed(client, false));
         client.on('ready', ({ w, h }) => {
             if (this.client !== client) return;
             try {
@@ -339,10 +338,10 @@ class EngineDashboard {
         });
         client.on('touch', (phase, x, y) => {
             if (this.client !== client || !client.ready || !client.visible || !this.onAction || !this.rendered) return;
-            const hit = this.rendered.targets.find((target) => x >= target.x && x < target.x + target.w &&
+            const hit = this.rendered.targets.find((target) => !target.knobOnly && x >= target.x && x < target.x + target.w &&
                 y >= target.y && y < target.y + target.h);
             if (phase === 'down') {
-                this.focusTab(null);
+                this.focusControl(null);
                 this.startPress(hit);
             }
             if (phase === 'move' && this.holdTimer && (!hit || hit.id !== this.pressed)) this.cancelPress();
@@ -360,14 +359,30 @@ class EngineDashboard {
         }
     }
 
-    focusTab(key) {
-        if (this.tabFocus === key) return;
-        this.tabFocus = key;
+    rendererClosed(client, outsideTouch) {
+        if (this.client !== client) return;
+        this.pauseInput();
+        // mgu-render hides the layer on any unclaimed HMI touch, including the factory climate bar.
+        // Reuse the retained frame while RHMI still has this app in front.
+        if (outsideTouch) {
+            if (client.ready && this.canRestore && this.canRestore()) client.show(true);
+            return;
+        }
+        if (this.onClosed) this.onClosed();
+    }
+
+    focusControl(id) {
+        clearTimeout(this.focusTimeout);
+        this.focusTimeout = id ? setTimeout(() => this.focusControl(null), FOCUS_TIMEOUT_MS) : null;
+        if (this.controlFocus === id) return;
+        this.controlFocus = id;
         this.update(this.frame);
     }
 
     pauseInput() {
-        this.tabFocus = null;
+        clearTimeout(this.focusTimeout);
+        this.focusTimeout = null;
+        this.controlFocus = null;
         this.cancelPress();
     }
 
@@ -432,14 +447,16 @@ class EngineDashboard {
         const view = this.frame;
         const engine = view.page === 'engine';
         const background = this.grid.background;
-        const changed = engine ? this.grid.update(view.engine, view.pages, view.language, this.tabFocus) : this.content.update({
-            page: view.page, pages: view.pages, content: view.content, language: view.language, tabFocus: this.tabFocus,
+        const changed = engine ? this.grid.update(view.engine, view.pages, view.language, this.controlFocus) : this.content.update({
+            page: view.page, pages: view.pages, content: view.content, language: view.language,
+            controlFocus: this.controlFocus, editing: view.editing,
         });
         const rendering = engine ? this.grid : this.content;
         const now = Date.now();
         if (!force && !changed && this.rendered === rendering && now - this.lastFrameAt < KEEPALIVE_MS) return;
         this.client.frame(rendering.recording);
         this.rendered = rendering;
+        if (this.onTargets) this.onTargets(rendering.targets, view);
         if (background && background !== this.grid.background) this.client.dropLayer(background.layerId);
         this.lastFrameAt = now;
     }

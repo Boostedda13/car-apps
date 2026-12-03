@@ -1,7 +1,7 @@
 {
   "id": "pp-data-overlays",
   "kind": "tool",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "title": "PP DATA Overlays",
   "description": "Optional iDrive 8 shortcut strip for PP DATA.",
   "mguHmi": ["ID8"],

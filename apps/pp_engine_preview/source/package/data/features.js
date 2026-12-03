@@ -85,6 +85,7 @@ class Features {
 
     select(page) {
         if (this.page === page || !PAGES.some(([key]) => key === page)) return;
+        this.finishDialEdit(false);
         this.flushSettings();
         this.overlays.leave();
         this.faults.cancel();
@@ -99,7 +100,8 @@ class Features {
         }
     }
 
-    pause() {
+    pause(keepDialEdit = false) {
+        if (!keepDialEdit) this.finishDialEdit(false);
         this.flushSettings();
         this.overlays.suspend();
         this.faults.cancel();
@@ -160,6 +162,39 @@ class Features {
             else this.saveSettings();
             return true;
         }
+    }
+
+    startDialEdit(field) {
+        if (this.page !== 'settings' || this.overlays.open || this.dialEdit) return false;
+        const [key, limit] = field.split(':');
+        const card = this.display.view().cards.find((item) => item.key === key);
+        const value = card && (limit ? card.limits.find((item) => item.key === limit && item.enabled) : card.max);
+        if (!value || (!value.canMinus && !value.canPlus)) return false;
+        const display = new DisplaySettings(this.display.saved());
+        display.sae = this.display.sae;
+        this.dialEdit = { field, display, changed: false };
+        return true;
+    }
+
+    rotateDial(detents) {
+        const edit = this.dialEdit;
+        if (!edit) return false;
+        const action = edit.field + (detents > 0 ? ':+' : ':-');
+        let changed = false;
+        for (let step = 0; step < Math.abs(detents); step++) {
+            if (!edit.display.action(action)) break;
+            changed = true;
+        }
+        edit.changed = edit.changed || changed;
+        return changed;
+    }
+
+    finishDialEdit(commit) {
+        const edit = this.dialEdit;
+        this.dialEdit = null;
+        if (!edit || !commit || !edit.changed) return;
+        this.display = edit.display;
+        this.saveSettings();
     }
 
     uds(id, now, age) { return this.diagnostics.reply(uds(id), now, age || 15000); }
@@ -362,7 +397,10 @@ class Features {
         if (this.page === 'details') frame.content = this.detailsPage(now, raw, sae);
         if (this.page === 'faults') frame.content = this.faults.update(now);
         if (this.page === 'settings') {
-            frame.content = this.overlays.open ? { overlays: this.overlays.view() } : { settings: this.display.view() };
+            const edit = this.dialEdit;
+            frame.content = this.overlays.open ? { overlays: this.overlays.view() } :
+                { settings: (edit ? edit.display : this.display).view() };
+            if (edit) frame.editing = 'edit:' + edit.field;
         }
         return frame;
     }

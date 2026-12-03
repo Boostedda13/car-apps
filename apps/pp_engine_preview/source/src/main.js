@@ -10,6 +10,8 @@ const SOURCE = typeof __dirname === 'string' ? path.join(__dirname, '..') :
     path.join('/var/opt/public/oap', 'oap_' + process.getuid(), 'source');
 const FOCUS_GRACE_MS = 300;
 const RENDERER_RESUME_MS = FOCUS_GRACE_MS + 100;
+const DIAL_EDITOR = 'DIAL_EDITOR';
+const DIAL_FOCUS_TIMEOUT_MS = 1800;
 
 class EnginePage extends OnlineApp {
     constructor() {
@@ -20,6 +22,7 @@ class EnginePage extends OnlineApp {
         this.appVisible = true;
         this.screenVisible = false;
         this.focused = true;
+        this.rootVisible = false;
         this.focusTimer = null;
         this.rendererResume = null;
         this.fields = {};
@@ -55,10 +58,20 @@ class EnginePage extends OnlineApp {
         const screen = rhmi.getByName('ENGINE');
         if (!screen) throw new Error('ENGINE state unavailable');
         await screen.updateResources();
+        this.dialHost = rhmi.getByName(DIAL_EDITOR);
+        if (this.dialHost) {
+            try {
+                await this.dialHost.updateResources();
+            } catch (error) {
+                console.warn('PP DATA dial editor unavailable:', error.message);
+                this.dialHost = null;
+            }
+        }
         try {
             // The Store links this file into javascript/app.js. The renderer is loaded from the installed package.
             const { EngineDashboard } = require(path.join(SOURCE, 'renderer', 'dashboard.js'));
-            const { bindTabControls } = require(path.join(SOURCE, 'renderer', 'tab-controls.js'));
+            const { bindControls } = require(path.join(SOURCE, 'renderer', 'tab-controls.js'));
+            const { Dial } = require(path.join(SOURCE, 'renderer', 'dial.js'));
             const { Features } = require(path.join(SOURCE, 'data', 'features.js'));
             const { PAGES } = require(path.join(SOURCE, 'data', 'catalog.js'));
             this.translator = require(path.join(SOURCE, 'data', 'language.js')).translator;
@@ -67,6 +80,14 @@ class EnginePage extends OnlineApp {
                 (coolingOn) => this.canAdjustMhd(coolingOn));
             const act = (action, held) => {
                 if (!this.latest || !this.isActive() || this.focusTimer) return false;
+                if (this.dialPhase) {
+                    const edit = this.features.dialEdit;
+                    if (edit && (action === edit.field + ':+' || action === edit.field + ':-')) {
+                        return this.adjustWithDial(action.endsWith('+') ? 1 : -1);
+                    }
+                    this.closeDialEdit(false, true);
+                    return false;
+                }
                 const page = this.features.page;
                 const changed = this.features.action(action, held);
                 if (held && !changed) return false;
@@ -74,17 +95,30 @@ class EnginePage extends OnlineApp {
                 else this.paint(...this.latest);
                 return true;
             };
+            const hasFocus = () => this.isActive() && !this.focusTimer;
             this.dashboard = new EngineDashboard(id, act, () => {
                 this.pauseActions();
                 this.scheduleRendererResume();
-            }, () => this.features.flushSettings());
+            }, () => this.features.flushSettings(), hasFocus);
             const canNavigate = () => {
                 const client = this.dashboard.client;
-                return this.isActive() && !this.focusTimer && client && client.ready && client.visible;
+                return hasFocus() && client && client.ready && client.visible;
             };
-            bindTabControls(rhmi, PAGES, canNavigate, (key, focused) => {
-                if (focused || this.dashboard.tabFocus === key) this.dashboard.focusTab(focused ? key : null);
-            }, (key) => act('page:' + key));
+            this.dial = new Dial(connect, (steps) => { if (canNavigate()) this.adjustWithDial(steps); });
+            const controls = bindControls(rhmi, PAGES, {
+                canNavigate: () => canNavigate() && !this.dialPhase,
+                focus: (id) => this.dashboard.focusControl(id),
+                select: (target) => target.field ? this.openDialEdit(target.field) : act(target.id),
+                canConfirm: () => canNavigate() && this.dialPhase === 'active' && this.dial.active,
+                confirm: () => this.closeDialEdit(true, true),
+            });
+            this.dashboard.onTargets = (targets, view) => {
+                const overlays = view.content && view.content.overlays;
+                const faults = view.content && view.content.faults;
+                const context = JSON.stringify([view.page, overlays && overlays.panel,
+                    overlays && overlays.slot, overlays && overlays.page, !!(faults && faults.confirmation)]);
+                controls.update(targets, context, !!(this.dialHost && this.dial.ready));
+            };
         } catch (error) {
             console.warn('PP DATA dashboard unavailable:', error.message);
         }
@@ -92,23 +126,36 @@ class EnginePage extends OnlineApp {
             const component = rhmi.getByName('METRIC_' + key.toUpperCase());
             if (component) this.fields[key] = { component, shown: null };
         }
-        screen.on('visible', (event) => this.setScreenVisible(!!event && flag(event.visible)));
-        screen.on('focus', (event) => {
-            clearTimeout(this.focusTimer);
-            this.focusTimer = null;
-            if (event && flag(event.focus)) {
-                this.focused = true;
-                this.updateTelemetry();
-            } else if (this.screenVisible) {
-                this.pauseActions();
-                // HMI transitions briefly drop focus. Pause only for sustained focus loss.
-                this.focusTimer = setTimeout(() => {
-                    this.focusTimer = null;
-                    this.focused = false;
-                    this.updateTelemetry();
-                }, FOCUS_GRACE_MS);
-            }
+        screen.on('visible', (event) => {
+            this.rootVisible = !!event && flag(event.visible);
+            if (this.rootVisible || !this.dialPhase) this.setScreenVisible(this.rootVisible);
         });
+        screen.on('focus', (event) => {
+            const focused = !!event && flag(event.focus);
+            if (this.dialPhase === 'opening' || (this.dialPhase && !focused)) return;
+            if (this.dialPhase === 'active') this.closeDialEdit(false, false);
+            if (this.dialPhase === 'closing') this.dialPhase = null;
+            this.setScreenFocus(focused);
+        });
+        if (this.dialHost) {
+            this.dialHost.on('visible', (event) => {
+                if (!this.dialPhase || (event && flag(event.visible))) return;
+                this.closeDialEdit(false, false);
+                this.dialPhase = null;
+                this.setScreenVisible(this.rootVisible);
+            });
+            this.dialHost.on('focus', (event) => {
+                if (this.dialPhase !== 'opening' && this.dialPhase !== 'active') return;
+                const focused = !!event && flag(event.focus);
+                if (focused && this.appVisible) {
+                    clearTimeout(this.dialOpeningTimer);
+                    this.dialOpeningTimer = null;
+                    this.dialPhase = 'active';
+                }
+                this.dial.active = focused && this.dialPhase === 'active';
+                this.setScreenFocus(focused);
+            });
+        }
 
         const descriptor = this.appDescription.application.entryPoints[0];
         const entry = this.getEntryPoints().find((item) => item.getDescription().uuid === descriptor.uuid);
@@ -135,6 +182,14 @@ class EnginePage extends OnlineApp {
             }
         }
         await this.initialized();
+        if (this.dialHost && this.dial) {
+            this.dial.start().then(() => {
+                const dashboard = this.dashboard;
+                if (dashboard.rendered && dashboard.onTargets && this.isActive()) {
+                    dashboard.onTargets(dashboard.rendered.targets, dashboard.frame);
+                }
+            }).catch((error) => console.warn('PP DATA dial edit unavailable:', error.message));
+        }
         if (lastEntry) await this.open(lastEntry);
     }
 
@@ -158,6 +213,68 @@ class EnginePage extends OnlineApp {
 
     isActive() {
         return this.appVisible && this.screenVisible && this.focused && !this.stopping;
+    }
+
+    setScreenFocus(focused) {
+        clearTimeout(this.focusTimer);
+        this.focusTimer = null;
+        if (focused) {
+            this.focused = true;
+            this.updateTelemetry();
+        } else if (this.screenVisible) {
+            this.pauseActions();
+            this.focusTimer = setTimeout(() => {
+                this.focusTimer = null;
+                this.focused = false;
+                this.updateTelemetry();
+            }, FOCUS_GRACE_MS);
+        }
+    }
+
+    openDialEdit(field) {
+        if (!this.dialHost || !this.dial.ready || !this.latest || this.dialPhase) return;
+        if (!this.features.startDialEdit(field)) return;
+        const edit = this.features.dialEdit;
+        this.dialPhase = 'opening';
+        this.paint(...this.latest);
+        this.dialOpeningTimer = setTimeout(() => {
+            if (this.features.dialEdit === edit && this.dialPhase === 'opening') this.closeDialEdit(false, true);
+        }, DIAL_FOCUS_TIMEOUT_MS);
+        Promise.resolve().then(() => {
+            if (this.features.dialEdit === edit && this.isActive()) return this.rhmiApplication.openState(DIAL_EDITOR);
+        }).catch((error) => {
+            if (this.features.dialEdit === edit && this.dialPhase === 'opening') this.closeDialEdit(false, false);
+            console.warn('PP DATA dial editor:', error.message);
+        });
+    }
+
+    adjustWithDial(steps) {
+        if (this.dialPhase !== 'active' || !this.latest) return false;
+        const { field } = this.features.dialEdit;
+        this.dashboard.focusControl('edit:' + field);
+        const changed = this.features.rotateDial(steps);
+        if (changed) this.paint(...this.latest);
+        return changed;
+    }
+
+    closeDialEdit(commit, closeState) {
+        if (!this.dialPhase || this.dialPhase === 'closing') return;
+        clearTimeout(this.dialOpeningTimer);
+        this.dialOpeningTimer = null;
+        this.dial.active = false;
+        this.features.finishDialEdit(commit);
+        this.dialPhase = closeState ? 'closing' : null;
+        if (closeState) {
+            Promise.resolve().then(() => {
+                if (this.dialPhase === 'closing' && this.isActive()) return this.rhmiApplication.closeState(DIAL_EDITOR);
+            }).then(() => {
+                if (this.dialPhase === 'closing') this.dialPhase = null;
+            }, (error) => {
+                if (this.dialPhase === 'closing') this.dialPhase = null;
+                console.warn('PP DATA dial editor:', error.message);
+            });
+        }
+        if (this.latest && this.isActive()) this.paint(...this.latest);
     }
 
     faultBlockReason(now, parked) {
@@ -199,8 +316,13 @@ class EnginePage extends OnlineApp {
             if (this.features && this.dashboard && this.dashboard.client && this.dashboard.client.visible) this.features.overlays.resume();
             this.telemetry.show(this.features ? this.features.page : 'engine');
         } else {
+            const coveredEditor = this.dialPhase === 'active' && this.appVisible && this.screenVisible && !this.stopping;
+            if (!coveredEditor) {
+                this.closeDialEdit(false, false);
+                this.dialPhase = null;
+            }
             if (this.dashboard) this.dashboard.hide();
-            if (this.features) this.features.pause();
+            if (this.features) this.features.pause(coveredEditor);
             this.latest = null;
             this.telemetry.hide();
         }

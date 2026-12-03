@@ -120,6 +120,12 @@
         "statusNewCurrentUnitsStatusExt": "r"
       }
     },
+    "de.bmw.infotainment.controlelements.FrontCCU": {
+      "instances": ["1"],
+      "attributes": {
+        "statusRotaryEncoderState": "rs"
+      }
+    },
     "de.bmw.infrastructure.EnvironmentalInformation": {
       "instances": "1",
       "attributes": {

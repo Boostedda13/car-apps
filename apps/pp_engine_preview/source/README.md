@@ -1,16 +1,17 @@
 # PP DATA development
 
-The iDrive 8 Store release is PP DATA `0.2.19` with PP DATA Overlays `0.1.3`. In MGU Store, add `Boostedda13/PP-ID8-APPS` manually and follow `main`. The Store installs the companion as a dependency. [Personal Store](https://github.com/Boostedda13/PP-ID8-APPS)
+This source builds PP DATA `0.2.20` with PP DATA Overlays `0.1.4`. In MGU Store, add `Boostedda13/PP-ID8-APPS` manually and follow `main`. The Store installs the companion as a dependency. [Personal Store](https://github.com/Boostedda13/PP-ID8-APPS)
 
 Development source, tests, and notes live on `main` in `Boostedda13/car-apps`, under `apps/pp_engine_preview/source`. Change the source there and use the separate Store repository for installable packages.
 
 ## App behavior
 
-- Turn the iDrive knob to move the gold focus outline through the six tabs. Press the knob to open the focused tab. The touch and knob routes share the page action. Native RHMI buttons provide focus and use the same keys as the graphical tabs.
+- Turn the iDrive knob to move the gold focus outline through the tabs and the enabled controls on the current page. Press the knob to activate the focused item. The gold outline disappears after five seconds without knob activity. The touch and knob routes share the same actions.
+- For a numeric setting, press the value, turn the knob to adjust it, then press again to save. Left/Back cancels the draft. The setting stays outlined in violet while editing. On firmware that does not expose the read-only FrontCCU detent signal, the knob can select and press the existing minus and plus buttons.
 - Engine gear puts the number first (`8D`, `4M`) and keeps `P`, `N`, and `R` as single letters. Engine shows live boost and keeps peak boost separately. The Engine tab reads only the gearbox information it needs for gear. Transmission requests the additional gearbox readings on its own tab.
 - Fuel & Air keeps fuel flow and line charts. Fault Codes starts a scan on request and keeps one previous scan summary. Clear actions require confirmation, a stationary vehicle, and an engine-off state. Details, Fault Codes, Settings, and the other tabs have their own view logic. On app exit the dashboard and telemetry polling stop. The companion continues to draw the configured shortcut and heat buttons.
 - Settings keeps the unit and language selections, gauge limits, optional warning and alarm thresholds, MHD strip, and Overlays. Use the shared palette, font roles, and sizes in [theme.js](package/renderer/theme.js). PP DATA uses a black background, vivid metric labels and bars, white values, clear borders, and compact left-aligned settings. Labels use the bold italic atlas and values use the bold atlas. Keep the required glyphs when updating the atlases.
-- The Engine overlay can show the MHD controls when enabled. Spanish mode shows `Jomar's G80` on Engine. The overlay companion presents shortcuts as icons and supports zero to four active slots. The seat indicators have visible gaps even at full heat. [Overlay behavior and display placement](tools/pp-data-overlays/README.md)
+- The Engine overlay can show the MHD controls when enabled. The knob focuses and selects the enabled Map, Exhaust, and Max Cooling buttons using the same vehicle-state checks as touch. Spanish mode shows `Jomar's G80` on Engine. The overlay companion presents shortcuts as icons and supports zero to four active slots. The seat indicators have visible gaps even at full heat. [Overlay behavior and display placement](tools/pp-data-overlays/README.md)
 
 ## Source map
 
@@ -19,7 +20,7 @@ Development source, tests, and notes live on `main` in `Boostedda13/car-apps`, u
 | RHMI lifecycle, visibility, and live vehicle fields | [src/main.js](src/main.js), [src/telemetry.js](src/telemetry.js) |
 | Per-page diagnostics and decoders | [catalog.js](package/data/catalog.js), [features.js](package/data/features.js), [diagnostics.js](package/data/diagnostics.js), [EGS catalog](package/data/egs/catalog.js) |
 | Diagnostic transport, fault UI, and MHD command routing | [TASU transport](package/data/kit/readonly-diag.js), [faults.js](package/data/faults.js), [mhd.js](package/data/mhd.js) |
-| Drawing, tab focus, and appearance | [dashboard.js](package/renderer/dashboard.js), [pages.js](package/renderer/pages.js), [tab-controls.js](package/renderer/tab-controls.js), [theme.js](package/renderer/theme.js) |
+| Drawing, controller focus, and appearance | [dashboard.js](package/renderer/dashboard.js), [pages.js](package/renderer/pages.js), [tab-controls.js](package/renderer/tab-controls.js), [dial.js](package/renderer/dial.js), [theme.js](package/renderer/theme.js) |
 | Persistent shortcuts and heat indicators | [companion service](tools/pp-data-overlays/service.js), [strip.js](tools/pp-data-overlays/strip.js) |
 
 Live values combine vehicle subscriptions and diagnostic reads. The diagnostic catalog uses OBD `0x01` and UDS `0x22` for opt-in reads, with response decoding in the catalog and EGS modules. Fault scans and MHD actions share the TASU diagnostic transport and retain their own authorization and cancellation checks. Keep requests scoped to the foreground page and keep operation generation checks around asynchronous work.
@@ -34,7 +35,7 @@ python3 tests/test_store_package.py
 python3 tools/pp-data-overlays/build.py --out /tmp/pp-data-artifacts --repo-out /tmp/pp-data-store
 ```
 
-The tests cover native tab binding and focus, number-first gear display, settings in English and Spanish, shortcut artwork and loading, climate surface bounds and heat segments, and Store package contents. Before publishing, validate both packages with mgu-deploy. Install and check tab rotation and press, temperature and Climate Menu controls, both seat indicators, launcher navigation, and renderer recovery on the target head unit. Local tests cover the code and layout contracts. On-car behavior for the `0.2.19` updates is pending.
+The tests cover native tab and button focus, the idle timeout, knob editing and Back, number-first gear display, settings in English and Spanish, shortcut artwork and loading, climate surface bounds and heat segments, cached dashboard recovery, and Store package contents. Before publishing, validate both packages with mgu-deploy. Install and check knob rotation, press, numeric editing and Left/Back, touches beside both seat buttons, temperature and Climate Menu controls, all four heat segments, launcher navigation, and renderer recovery on the target head unit. On-car behavior for the `0.2.20` changes is pending.
 
 ## Publishing
 

@@ -18,14 +18,13 @@ function button(canvas, box, label, selected, disabled, color = WHITE, stroke = 
     canvas.text(label, x + w / 2, y + h / 2 + 10, disabled ? SIZE.compact : SIZE.label, color, { align: 'center' });
 }
 
-function drawTabs(canvas, pages, active, t = translator(), focus) {
+function drawTabs(canvas, pages, active, t = translator()) {
     if (!pages.length) return [];
     const gap = 18;
     const width = (GRID.w - (pages.length - 1) * gap) / pages.length;
     return pages.map(([key, label], index) => {
         const box = { x: GRID.x + (width + gap) * index, y: APP.y + 12, w: width, h: 46 };
         button(canvas, box, t(label), key === active);
-        if (key === focus) canvas.strokeRoundRect(box.x + 4, box.y + 4, box.w - 8, box.h - 8, 7, 3, COLOR.tabFocus);
         return Object.assign({ id: 'page:' + key }, box);
     });
 }
@@ -129,9 +128,11 @@ function drawSettings(canvas, { sae, cards, mhdStrip }, color, targets, language
             if (!setting.enabled) return;
         }
         const valueX = column.x + (toggle ? 102 : 0);
+        const field = { x: valueX - 5, y: top, w: column.right - 140 - valueX, h: 46 };
         drawMeasurement(canvas, measurementParts(setting.value), valueX, top + 33, SIZE.label, shade, false);
+        if (setting.canMinus || setting.canPlus) targets.push(Object.assign({ id: 'edit:' + id, field: id, knobOnly: true }, field));
         [['-', setting.canMinus], ['+', setting.canPlus]].forEach(([symbol, enabled], index) => {
-            const box = { x: column.right - 132 + index * 70, y: top, w: 62, h: 46, repeat: true };
+            const box = { x: column.right - 132 + index * 70, y: top, w: 62, h: 46, repeat: true, adjustment: true };
             settingButton(canvas, targets, box, id + ':' + symbol, symbol, shade, enabled, enabled);
         });
     };
@@ -148,6 +149,14 @@ function drawSettings(canvas, { sae, cards, mhdStrip }, color, targets, language
             drawField(rowY + 9, limit, column, key + ':' + limit.key, column.color, true);
         }
     });
+}
+
+function drawControllerFocus(canvas, targets, focus, editing) {
+    for (const box of targets) {
+        const { x, y, w, h } = box;
+        if (box.id === editing) canvas.strokeRoundRect(x, y, w, h, 8, 4, COLOR.selected);
+        if (box.id === focus) canvas.strokeRoundRect(x + 4, y + 4, w - 8, h - 8, 7, 3, COLOR.tabFocus);
+    }
 }
 
 function drawEngineStrip(canvas, mhd, targets, language) {
@@ -330,7 +339,7 @@ class ContentGrid {
         const canvas = this.recording.reset().clear();
         canvas.fillRect(0, APP.y, SCREEN.w, APP.h, COLOR.background);
         const t = translator(view.language);
-        this.targets = drawTabs(canvas, view.pages, view.page, t, view.tabFocus);
+        this.targets = drawTabs(canvas, view.pages, view.page, t);
         const content = view.content || {};
         const pageColor = PAGE_COLORS[view.page] || WHITE;
         if (content.faults) {
@@ -376,12 +385,14 @@ class ContentGrid {
             drawOverlays(canvas, content.overlays, this.targets, t);
         } else if (content.settings) {
             drawSettings(canvas, content.settings, pageColor, this.targets, view.language);
+            if (view.editing) canvas.text(t('Turn to adjust · Press to save · Left to cancel'), 1518, 316, SIZE.compact, COLOR.text);
         } else if (content.cards) {
             content.cards.forEach((card, index) => drawCard(canvas, cell(index, content.cards.length, GRID), card, pageColor, t));
         }
+        drawControllerFocus(canvas, this.targets, view.controlFocus, view.editing);
         this.last = key;
         return true;
     }
 }
 
-module.exports = { ContentGrid, drawTabs, drawEngineStrip, SCREEN, APP };
+module.exports = { ContentGrid, drawTabs, drawEngineStrip, drawControllerFocus, SCREEN, APP };

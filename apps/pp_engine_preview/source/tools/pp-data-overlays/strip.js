@@ -14,6 +14,7 @@ const FULL = [1055, 1200, 1540, 1685];
 const BUTTON_W = 140;
 const PRESS_MS = 950;
 const HEAT_SPOTS = { 'driver.wheel': 20, 'driver.heat': 864, 'passenger.heat': 2486 };
+const SEAT_SEGMENT = { w: 14, h: 8, gap: 14, y: 85 };
 
 function hitAreas(count, climate = {}) {
     const areas = positions(FULL, count).map((x, key) => ({ key, x: x + 4, y: 13, w: BUTTON_W - 8, h: HEIGHT - 26 }));
@@ -30,15 +31,25 @@ function drawControl(record, box, slot, heat, pictures, picture, pressed) {
     if (typeof box.key === 'string') {
         if (!pictures || !heat) return;
         const size = pressed ? OEM_SIZE - 6 : OEM_SIZE;
-        const center = x + w / 2 + 24;
+        const center = x + Math.min(w / 2 + 24, w - OEM_SIZE / 2);
         record.image(pictures[heat.level > 0 ? 1 : 0], center - size / 2, y + 42 - size / 2, size, size);
         if (heat.level) {
-            const gap = heat.max > 1 ? 9 : 0;
-            const inset = heat.max > 1 ? 8 : 1.5;
-            const width = (w - 2 * inset - gap * (heat.max - 1)) / heat.max;
-            for (let level = 0; level < heat.max; level++) {
-                record.roundRect(x + inset + level * (width + gap), y + 86, width, 6, 2,
-                    level < heat.level ? OVERLAY_COLORS.strip.heat : OVERLAY_COLORS.strip.heatTrack);
+            if (box.key === 'driver.wheel') {
+                const step = w / heat.max;
+                for (let level = 0; level < heat.max; level++) {
+                    record.roundRect(x + level * step + 1.5, y + 86, step - 3, 6, 2,
+                        level < heat.level ? OVERLAY_COLORS.strip.heat : OVERLAY_COLORS.strip.heatTrack);
+                }
+            } else {
+                const bar = SEAT_SEGMENT;
+                const span = heat.max * (bar.w + bar.gap) - bar.gap;
+                const left = x + Math.floor((w - span) / 2);
+                // Keep the gaps dark even if the factory indicator is visible underneath this button.
+                record.fillRect(x, y + bar.y - 1, w, bar.h + 2, COLOR.background);
+                for (let level = 0; level < heat.max; level++) {
+                    record.fillRect(left + level * (bar.w + bar.gap), y + bar.y, bar.w, bar.h,
+                        level < heat.level ? OVERLAY_COLORS.strip.heat : OVERLAY_COLORS.strip.heatTrack);
+                }
             }
         }
     } else if (picture) {
