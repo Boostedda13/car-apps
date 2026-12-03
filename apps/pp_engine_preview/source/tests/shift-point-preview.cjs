@@ -43,13 +43,15 @@ function rasterize(grid) {
 }
 
 test('regular Settings reaches the single encouragement switch by touch and iDrive press', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
     const features = fixture(t);
     features.select('settings');
     const actions = [];
-    const dashboard = new EngineDashboard('fixture', (id) => {
+    const dashboard = new EngineDashboard('fixture', (id, held) => {
         actions.push(id);
-        features.action(id);
+        const changed = features.action(id, held);
         refresh();
+        return changed;
     });
     const refresh = () => dashboard.update(features.update(readings(PARKED, 'settings'), PARKED, START));
     // Exercise the production touch handler and renderer, replacing its socket transport.
@@ -105,6 +107,32 @@ test('regular Settings reaches the single encouragement switch by touch and iDri
     assert.deepEqual(actions, [TOGGLE, TOGGLE]);
     assert.equal(features.display.shiftPointEncouragement, false);
     preview('shift-point-settings-es', rasterize(dashboard.rendered));
+
+    const touch = (id, phase) => {
+        const target = dashboard.rendered.targets.find((item) => item.id === id);
+        assert(target, 'missing touch target ' + id);
+        dashboard.client.emit('touch', phase, target.x + target.w / 2, target.y + target.h / 2);
+    };
+    touch('rpm:alarm:on', 'down');
+    touch('rpm:alarm:on', 'up');
+    const initial = features.display.thresholds.rpm.alarm;
+    touch('rpm:alarm:+', 'down');
+    t.mock.timers.tick(500);
+    touch('rpm:alarm:+', 'up');
+    assert.equal(features.display.thresholds.rpm.alarm, initial + 100, 'holding the adjacent + applies one coarse step');
+    controls.update(dashboard.rendered.targets, 'settings', true);
+    const mapped = new Set();
+    for (const slot of slots) {
+        focused = null;
+        slot.emit('focus', { value: true });
+        if (focused) mapped.add(focused);
+    }
+    assert.deepEqual(Array.from(mapped).slice(0, 6),
+        [TOGGLE, 'settings:mhd', 'settings:spanish', 'settings:overlays', 'units:metric', 'units:sae'],
+        'knob finishes the preference block before moving to units and gauges');
+    for (const id of [TOGGLE, 'settings:mhd', 'settings:spanish', 'rpm:alarm:on', 'edit:rpm:alarm']) {
+        assert(mapped.has(id), 'mapped to an iDrive slot: ' + id);
+    }
 });
 
 // Compare complete rendered rows, including the reserved top and climate strips.

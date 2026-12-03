@@ -2,6 +2,7 @@
 
 const { Recorder } = require('./kit/record');
 const { drawOverlays } = require('./overlays');
+const { drawSwitch, drawUnitChoice, drawPreferenceRows } = require('./settings-controls');
 const { METRIC_COLORS, PAGE_COLORS, THRESHOLD_COLORS, COLOR, FONT, SIZE, FAULT_TONES } = require('./theme');
 const { translator } = require('../data/language');
 
@@ -87,7 +88,9 @@ function settingButton(canvas, targets, box, id, label, color, selected, enabled
     if (enabled) targets.push(Object.assign({ id }, box));
 }
 
-function drawSettings(canvas, { sae, cards, mhdStrip, shiftPointEncouragement }, color, targets, language) {
+function drawSettings(canvas, settings, color, targets, language, editing) {
+    const { sae, cards } = settings;
+    const spanish = language === 'es';
     const t = translator(language);
     const width = 1448;
     const rowHeight = 65;
@@ -105,22 +108,9 @@ function drawSettings(canvas, { sae, cards, mhdStrip, shiftPointEncouragement },
     canvas.text(t('Display units'), left, y + 43, SIZE.label, color);
     [['Metric', 'metric', !sae], ['SAE', 'sae', sae]].forEach(([label, key, selected], index) => {
         const box = { x: x + 250 + index * 180, y: y + 11, w: 166, h: 46 };
-        settingButton(canvas, targets, box, 'units:' + key, t(label), selected ? color : WHITE, selected, true);
+        drawUnitChoice(canvas, targets, box, 'units:' + key, t(label), selected, color);
     });
-    canvas.text(t('MHD strip'), x + 644, y + 43, SIZE.label, color);
-    const overlay = { x: x + 827, y: y + 11, w: 108, h: 46 };
-    settingButton(canvas, targets, overlay, 'settings:mhd', t(mhdStrip ? 'On' : 'Off'), mhdStrip ? color : WHITE, mhdStrip, true);
-    canvas.text('Español', x + 977, y + 43, SIZE.label, color);
-    const spanish = language === 'es';
-    const languageButton = { x: x + 1119, y: y + 11, w: 108, h: 46 };
-    settingButton(canvas, targets, languageButton, 'settings:spanish', t(spanish ? 'On' : 'Off'), spanish ? color : WHITE, spanish, true);
-    const overlaysButton = { x: x + width + 28, y: y + 11, w: 270, h: 46 };
-    settingButton(canvas, targets, overlaysButton, 'settings:overlays', t('Overlays'), COLOR.selected, true, true);
-    const cueLabelX = overlaysButton.x + overlaysButton.w + 36;
-    const cueLabelWidth = canvas.text(t('Shift Point Encouragement'), cueLabelX, y + 43, SIZE.label, color);
-    const cueButton = { x: cueLabelX + Math.ceil(cueLabelWidth) + 18, y: y + 11, w: 108, h: 46 };
-    settingButton(canvas, targets, cueButton, 'settings:shift-point-encouragement', t(shiftPointEncouragement ? 'On' : 'Off'),
-        shiftPointEncouragement ? color : WHITE, shiftPointEncouragement, true);
+    drawPreferenceRows(canvas, targets, x + width + 28, y, settings, language, t, editing);
     canvas.text(t('Gauge'), left, y + 91, SIZE.small, WHITE);
     for (const column of Object.values(columns)) {
         canvas.text(t(column.label), column.x, y + 91, SIZE.compact, column.color);
@@ -129,7 +119,8 @@ function drawSettings(canvas, { sae, cards, mhdStrip, shiftPointEncouragement },
     const drawField = (top, setting, column, id, shade, toggle) => {
         if (toggle) {
             const box = { x: column.x, y: top, w: 90, h: 46 };
-            settingButton(canvas, targets, box, id + ':on', t(setting.enabled ? 'On' : 'Off'), shade, setting.enabled, true);
+            drawSwitch(canvas, box.x + 3, top + box.h / 2, box.w - 6, setting.enabled, shade, t);
+            targets.push(Object.assign({ id: id + ':on', focusAtEdge: true }, box));
             if (!setting.enabled) return;
         }
         const valueX = column.x + (toggle ? 102 : 0);
@@ -141,6 +132,7 @@ function drawSettings(canvas, { sae, cards, mhdStrip, shiftPointEncouragement },
             settingButton(canvas, targets, box, id + ':' + symbol, symbol, shade, enabled, enabled);
         });
     };
+    const firstGaugeTarget = targets.length;
     cards.forEach(({ key, label, max, limits }, index) => {
         const rowY = y + 104 + index * rowHeight;
         const accent = METRIC_COLORS[key] || color;
@@ -154,13 +146,20 @@ function drawSettings(canvas, { sae, cards, mhdStrip, shiftPointEncouragement },
             drawField(rowY + 9, limit, column, key + ':' + limit.key, column.color, true);
         }
     });
+    // Complete the preference rows before moving the knob through the gauge table.
+    for (let i = firstGaugeTarget; i < targets.length; i++) targets[i].knobGroup = 1;
 }
 
 function drawControllerFocus(canvas, targets, focus, editing) {
     for (const box of targets) {
         const { x, y, w, h } = box;
         if (box.id === editing) canvas.strokeRoundRect(x, y, w, h, 8, 4, COLOR.selected);
-        if (box.id === focus) canvas.strokeRoundRect(x + 4, y + 4, w - 8, h - 8, 7, 3, COLOR.tabFocus);
+        if (box.id !== focus) continue;
+        if (box.focusAtEdge) {
+            // Keep gold focus visible around a filled unit choice or a yellow warning switch.
+            canvas.strokeRoundRect(x, y, w, h, 9, 7, COLOR.background);
+            canvas.strokeRoundRect(x, y, w, h, 9, 3, COLOR.tabFocus);
+        } else canvas.strokeRoundRect(x + 4, y + 4, w - 8, h - 8, 7, 3, COLOR.tabFocus);
     }
 }
 
@@ -389,8 +388,7 @@ class ContentGrid {
         } else if (content.overlays) {
             drawOverlays(canvas, content.overlays, this.targets, t);
         } else if (content.settings) {
-            drawSettings(canvas, content.settings, pageColor, this.targets, view.language);
-            if (view.editing) canvas.text(t('Turn to adjust · Press to save · Left to cancel'), 1518, 316, SIZE.compact, COLOR.text);
+            drawSettings(canvas, content.settings, pageColor, this.targets, view.language, view.editing);
         } else if (content.cards) {
             content.cards.forEach((card, index) => drawCard(canvas, cell(index, content.cards.length, GRID), card, pageColor, t));
         }

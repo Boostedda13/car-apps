@@ -44,6 +44,7 @@ Node 24 runs the tests, including the mock-timer API. Use the same page actions 
 | Overlays screens, IPC, and startup | `node --test tests/overlays-settings.cjs tests/overlays-connection.cjs tests/overlays-service-start.cjs tests/overlays.cjs` |
 | Touch routing, seat compositing, and artwork | `node --test tests/seat-climate.cjs tests/seat-climate-worker.cjs tests/overlay-strip-recovery.cjs tests/shortcut-icons.cjs` |
 | Shift lights and cluster/HUD rendering | `node --test tests/shift-lights*.cjs` |
+| Regular Settings switch appearance | `node --test tests/settings-toggle-appearance.cjs` |
 | Parked Engine animation | `node --test tests/shift-encouragement.cjs tests/shift-point-preview.cjs` |
 | App preferences, update records, and recovery client | `node --test tests/settings-recovery*.cjs tests/queued-settings-recovery.cjs` |
 | M Mode and worker lifecycle | `node --test tests/m-mode*.cjs tests/overlay-worker-lifecycle.cjs` |
@@ -59,11 +60,13 @@ ls "$pp_preview_dir"
 
 Open `settings-en.png` and `settings-es.png` for the three-card overview. The `settings-factory-*` images show a saved M1/M2 link on a car with factory shift lights. The `settings-edit-*` and `settings-missing-*` images show RPM editing and an unavailable Cluster renderer. The `picker-*` images show shortcut selection. Each preview is 2880 × 960. For a specific feature state, reuse the same `ContentGrid` and `play(grid.recording.words(), new Canvas(2880, 960))` in a local fixture. The seat and shortcut tests separately composite the actual strip renderer onto fixture backgrounds. Keep screenshots, fixture values, mock services, and firmware samples out of the Store repo and installable archives.
 
-Render Shift Point Encouragement in the same temporary output directory.
+Render the regular Settings switches and the parked Engine animation in the same temporary output directory.
 
 ```sh
-PP_SHIFT_PREVIEW_DIR="$pp_preview_dir" node --test tests/shift-point-preview.cjs
+PP_SHIFT_PREVIEW_DIR="$pp_preview_dir" node --test tests/settings-toggle-appearance.cjs tests/shift-point-preview.cjs
 ```
+
+Open `settings-switches-{en,es}-{off,on}.png` to compare the regular Settings layout in each language. Check the first-row Shift Point Encouragement switch, the selected unit, and the warning and alarm controls.
 
 Compare `engine-parked.png` with `engine-frame-1.png` and `engine-frame-8.png`. The square starts at the upper-left corner of the Engine speed box and ends at the bottom of Boost. Compare the `engine-frame-1-mhd.png` preview to check its clearance below the MHD strip. The tests trace the same eight images up and down across the RPM bands. Check `shift-point-settings-en.png` and `shift-point-settings-es.png` for the toggle in both languages.
 
@@ -137,6 +140,7 @@ In the car, add `Boostedda13/PP-ID8-APPS` manually as a GitHub source on **Branc
 ## On-car checks when a change affects them
 
 - Confirm installed versions and source. Test the upgrade path with existing app and overlay settings. Before updating, record a non-default RPM alarm and its Off state, another gauge setting, and the selected units. Check them after the first launch and after reopening PP DATA. If the Store queues replacement on reboot, repeat these checks after the requested restart.
+- Open regular Settings in both languages. Toggle Shift Point Encouragement by touch and knob, then move focus away. Check that its label, thumb, and fill still show the selected state. Verify the MHD and Español rows, unit selection, warning and alarm switches, and the Overlays button are reachable.
 - With the ignition on, engine off, and vehicle parked, enable Shift Point Encouragement in Settings and open Engine. Confirm the head unit reports Park, zero RPM, and zero speed. With a saved Engine speed Alarm above 6,000 RPM, check that artwork covers the upper-left Engine speed and Boost labels, reverses through the same pictures and clears after about 7.5 seconds. Enable the MHD strip and confirm the picture moves down with the Engine speed box while the controls remain visible and usable. Leave and reopen Engine to replay. Switch the alarm off and confirm its saved threshold still sets the final frame. Confirm that stale or unavailable vehicle readings leave the gauges visible.
 - Open Engine and confirm live values, live boost versus peak, gear, and tab-specific updates. Try the knob, numeric edit, Back, five-second focus expiry, MHD controls when enabled, and language switching.
 - Tap outside the dashboard and near either heat icon. Test actual Home and Climate Menu navigation, temperature visibility and touch, camera return, and leaving and reopening PP DATA. Cycle each four-level seat from Off through four. At four of four, look for four separate bars across their full height. Tap once more and check that the bars and dividers clear at Off. If a line persists, record its position and the installed versions.
