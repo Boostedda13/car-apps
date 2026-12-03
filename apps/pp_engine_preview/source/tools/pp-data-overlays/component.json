@@ -1,7 +1,7 @@
 {
   "id": "pp-data-overlays",
   "kind": "tool",
-  "version": "0.1.10",
+  "version": "0.1.11",
   "title": "PP DATA Overlays",
   "description": "iDrive 8 shortcut strip, heater buttons, and M Mode mappings for PP DATA.",
   "mguHmi": ["ID8"],
