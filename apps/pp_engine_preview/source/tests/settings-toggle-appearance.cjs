@@ -13,7 +13,7 @@ const { play } = require('../package/renderer/kit/record');
 const { COLOR } = require('../package/renderer/theme');
 
 const PREFERENCES = [
-    ['settings:shift-point-encouragement', 'Shift Point Encouragement'],
+    ['settings:shift-point-encouragement', 'Shift Encouragement'],
     ['settings:mhd', 'MHD strip'],
     ['settings:spanish', 'Español'],
 ];

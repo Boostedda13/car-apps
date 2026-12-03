@@ -29,7 +29,7 @@ function drawPreferenceRows(canvas, targets, x, y, settings, language, t, editin
     const width = 708;
     const height = 76;
     const rows = [
-        ['settings:shift-point-encouragement', 'Shift Point Encouragement', settings.shiftPointEncouragement, METRIC_COLORS.rpm],
+        ['settings:shift-point-encouragement', 'Shift Encouragement', settings.shiftPointEncouragement, METRIC_COLORS.rpm],
         ['settings:mhd', 'MHD strip', settings.mhdStrip, METRIC_COLORS.speed],
         ['settings:spanish', 'Español', language === 'es', METRIC_COLORS.intake],
     ];
