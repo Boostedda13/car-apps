@@ -15,6 +15,9 @@ const CLIMATE = [
     ['Passenger seat heat', 'passenger.heat'],
     ['Steering wheel heat', 'driver.wheel'],
 ];
+const M_MODES = ['road', 'sport', 'track'];
+const M_CAPABILITIES = ['checking', 'unavailable', 'shared', 'split'];
+const M_STATUS = ['ready', 'checking', 'unavailable', 'unchanged', 'requested', 'use-factory-track', 'request-failed'];
 
 const object = (v) => v && typeof v === 'object' && !Array.isArray(v);
 const caption = (v) => typeof v === 'string' ? v.slice(0, 120) : '';
@@ -31,6 +34,26 @@ function climateStatus(climate, key) {
     if (!object(control) || !Number.isInteger(control.level) || !Number.isInteger(control.max) ||
         control.max < 1 || control.level < 0 || control.level > control.max) return 'Unavailable';
     return control.level === 0 ? 'Off' : control.level + ' / ' + control.max;
+}
+
+function mModeState(state) {
+    const current = object(state) ? state : {};
+    const settings = object(current.settings) ? current.settings : {};
+    const capability = M_CAPABILITIES.includes(current.capability) ? current.capability : 'unavailable';
+    const supported = capability === 'shared' || capability === 'split';
+    return {
+        capability, hasSettings: object(current.settings),
+        active: [0, 1, 2].includes(current.active) ? current.active : null,
+        mode: M_MODES.includes(current.mode) ? current.mode : null,
+        status: M_STATUS.includes(current.status) ? current.status : supported ? 'ready' : capability,
+        settings: {
+            enabled: settings.enabled === true,
+            bootSport: settings.bootSport === true,
+            m1: M_MODES.includes(settings.m1) ? settings.m1 : 'sport',
+            m2: M_MODES.includes(settings.m2) ? settings.m2 : 'sport',
+            off: M_MODES.includes(settings.off) ? settings.off : 'road',
+        },
+    };
 }
 
 function targetList(data) {
@@ -278,6 +301,18 @@ class Overlays {
         this.syncPreviews();
     }
 
+    changeMMode(key, choice) {
+        const mode = mModeState(this.current.mMode);
+        if (!mode.hasSettings) return;
+        let value;
+        if ((key === 'enabled' || key === 'bootSport') && choice === 'toggle') {
+            value = !mode.settings[key];
+        } else if ((key === 'm1' || key === 'off' || (key === 'm2' && mode.capability === 'split')) && M_MODES.includes(choice)) {
+            value = choice;
+        } else return;
+        if (mode.settings[key] !== value) this.send({ op: 'm-mode', key, value });
+    }
+
     applyAction(id) {
         if (id === 'overlay:back') { this.leave(); return; }
         if (id === 'overlay:retry') {
@@ -292,9 +327,11 @@ class Overlays {
             return;
         }
         if (!this.current || this.pending) return;
-        const [, command, a] = id.split(':');
+        const [, command, a, b] = id.split(':');
         const number = Number(a);
-        if (command === 'count' && this.panel === 'settings' && validCount(number)) {
+        if (command === 'm-mode' && this.panel === 'settings') {
+            this.changeMMode(a, b);
+        } else if (command === 'count' && this.panel === 'settings' && validCount(number)) {
             if (number !== this.current.count) this.send({ op: 'count', count: number });
         } else if (command === 'slot' && (this.panel === 'settings' || this.panel === 'targets') &&
             Number.isInteger(number) && number >= 0 && number < this.current.count) {
@@ -363,6 +400,7 @@ class Overlays {
         view.climateRows = CLIMATE.map(([label, key]) => ({
             key, label, status: climateStatus(state.climate, key),
         }));
+        view.mMode = mModeState(state.mMode);
         view.items = this.items().map((item) => ({ label: item.label, symbol: item.symbol, previewId: item.previewId }));
         view.previewRevision = this.previewRevision;
         Object.defineProperty(view, 'previews', { value: this.previews });

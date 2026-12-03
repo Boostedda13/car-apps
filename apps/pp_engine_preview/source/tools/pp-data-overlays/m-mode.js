@@ -1,0 +1,295 @@
+'use strict';
+
+const DEFAULT_SETTINGS = Object.freeze({ enabled: false, m1: 'sport', m2: 'sport', off: 'road', bootSport: false });
+const MODES = ['road', 'sport', 'track'];
+const SETTLE_MS = 300;
+const VERIFY_MS = 1200;
+const PULSE_DEBOUNCE_MS = 150;
+const STARTUP_WINDOW_MS = 8000;
+const MAX_DISPATCH_DELAY_MS = 2500;
+
+function settingPatch(key, value) {
+    if (!Object.prototype.hasOwnProperty.call(DEFAULT_SETTINGS, key)) return null;
+    const valid = typeof DEFAULT_SETTINGS[key] === 'boolean' ? typeof value === 'boolean' : MODES.includes(value);
+    return valid ? { [key]: value } : null;
+}
+
+function parseSettings(value) {
+    const settings = { ...DEFAULT_SETTINGS };
+    if (value && typeof value === 'object') {
+        for (const key of Object.keys(settings)) {
+            if (Object.prototype.hasOwnProperty.call(value, key)) Object.assign(settings, settingPatch(key, value[key]));
+        }
+    }
+    return settings;
+}
+
+function createMMode(onState, requestMode, { setTimeout: set = setTimeout, clearTimeout: clear = clearTimeout,
+    clock = Date.now } = {}) {
+    let settings = parseSettings();
+    let ready = null;
+    let awake = null;
+    let active = null;
+    let mode = null;
+    let setupSource = null;
+    let split = false;
+    let panel = [null, null, null];
+    let lastPulse = -Infinity;
+    let standard = null;
+    let startupAt = null;
+    let status = 'checking';
+    let closed = false;
+    let timer = null;
+    let intent = null;
+    let inFlight = null;
+    let lastSnapshot = null;
+
+    function capability() {
+        if (closed || ready === false || awake === false) return 'unavailable';
+        if (!ready || active === null) return 'checking';
+        return split ? 'split' : 'shared';
+    }
+
+    function view() {
+        return { settings: { ...settings }, capability: capability(), active, mode, status };
+    }
+
+    function publish() {
+        if (closed) return;
+        const snapshot = view();
+        const signature = JSON.stringify(snapshot);
+        if (signature !== lastSnapshot) {
+            lastSnapshot = signature;
+            onState(snapshot);
+        }
+    }
+
+    function clearIntent() {
+        if (timer !== null) clear(timer);
+        timer = null;
+        intent = null;
+    }
+
+    function hasLiveState() {
+        return ready === true && awake === true && mode !== null && setupSource !== null;
+    }
+
+    function idleStatus() {
+        if (capability() === 'unavailable') return 'unavailable';
+        return hasLiveState() ? 'ready' : 'checking';
+    }
+
+    function resetObservations() {
+        clearIntent();
+        active = null;
+        mode = null;
+        setupSource = null;
+        split = false;
+        panel = [null, null, null];
+        lastPulse = -Infinity;
+        standard = null;
+        startupAt = null;
+        status = idleStatus();
+    }
+
+    function schedule(job, delay, run) {
+        job.due = clock() + delay;
+        const handle = set(() => {
+            if (intent !== job || timer !== handle) return;
+            timer = null;
+            run(job);
+        }, delay);
+        timer = handle;
+    }
+
+    function completeRequest(job, success) {
+        inFlight = null;
+        if (intent !== job) {
+            if (intent && timer === null) dispatch(intent);
+            return;
+        }
+        if (!success) {
+            clearIntent();
+            status = 'request-failed';
+            publish();
+            return;
+        }
+        schedule(job, VERIFY_MS, job.attempts < 2 ? dispatch : () => {
+            clearIntent();
+            status = 'request-failed';
+            publish();
+        });
+    }
+
+    function dispatch(job) {
+        if (closed || intent !== job || inFlight) return;
+        const missedDeadline = Math.abs(clock() - job.due) > MAX_DISPATCH_DELAY_MS;
+        const enabled = job.startup === null ? settings.enabled : settings.bootSport && standard === true &&
+            startupWindowOpen(job.startup);
+        if (!hasLiveState() || !enabled || missedDeadline) {
+            clearIntent();
+            status = idleStatus();
+            publish();
+            return;
+        }
+        if (mode === job.target) {
+            clearIntent();
+            status = 'unchanged';
+            publish();
+            return;
+        }
+        job.attempts++;
+        inFlight = job;
+        status = 'requested';
+        try {
+            Promise.resolve(requestMode(job.target)).then(result => completeRequest(job, result !== false),
+                () => completeRequest(job, false));
+        } catch (error) {
+            completeRequest(job, false);
+        }
+        publish();
+    }
+
+    function plan(target, startup = null) {
+        const previousWrite = inFlight || (intent && intent.attempts > 0);
+        clearIntent();
+        status = idleStatus();
+        if (!hasLiveState() || (startup === null ? !settings.enabled : !settings.bootSport)) return;
+        if (target === mode) {
+            // A superseded request can still produce feedback. Don't treat the old mode as confirmation.
+            if (!previousWrite) status = 'unchanged';
+        } else if (target === 'track') status = 'use-factory-track';
+        else {
+            intent = { target, startup, attempts: 0 };
+            schedule(intent, SETTLE_MS, dispatch);
+        }
+    }
+
+    function setup(next, separate, source) {
+        if (!separate && next === 2) next = 1;
+        if (active === null || setupSource !== source || split !== separate) {
+            clearIntent();
+            active = next;
+            split = separate;
+            setupSource = source;
+            status = idleStatus();
+        } else if (active !== next) {
+            active = next;
+            startupAt = null;
+            plan(settings[next === 0 ? 'off' : next === 2 ? 'm2' : 'm1']);
+        }
+    }
+
+    function panelEvent({ button, active: selected }) {
+        if (setupSource === 'absolute' || ![1, 2].includes(button) || typeof selected !== 'boolean') return;
+        const other = 3 - button;
+        panel[button] = selected;
+        if (selected) {
+            panel[other] = false;
+            setup(button, true, 'panel');
+        } else if (panel[other] === false) setup(0, true, 'panel');
+    }
+
+    function reportMode(next) {
+        if (!MODES.includes(next) || next === mode) return;
+        const previous = mode;
+        mode = next;
+        if (intent && next === intent.target) {
+            status = intent.attempts ? 'ready' : 'unchanged';
+            clearIntent();
+        } else if (intent && previous !== null) {
+            clearIntent();
+            status = idleStatus();
+        } else if (status === 'checking' || status === 'request-failed' ||
+            (status === 'use-factory-track' && next === 'track')) {
+            status = idleStatus();
+        }
+    }
+
+    function reportCluster(next) {
+        if (next !== null && typeof next !== 'boolean') return;
+        standard = next;
+        if (next === null) startupAt = null;
+        if (next !== true && intent && intent.startup !== null) {
+            clearIntent();
+            status = idleStatus();
+        }
+    }
+
+    function startupWindowOpen(startedAt) {
+        const age = clock() - startedAt;
+        return age >= 0 && age <= STARTUP_WINDOW_MS;
+    }
+
+    function checkStartup() {
+        if (startupAt === null) return;
+        if (!startupWindowOpen(startupAt)) startupAt = null;
+        if (startupAt === null || !ready || awake !== true || standard !== true || active !== 0 || mode === null) return;
+        const startedAt = startupAt;
+        startupAt = null;
+        if (!intent && !inFlight) plan('sport', startedAt);
+    }
+
+    function event(message) {
+        if (closed || !message || typeof message !== 'object') return;
+        const { type } = message;
+        if (type === 'availability' && typeof message.ready === 'boolean') {
+            if (ready !== message.ready) {
+                ready = message.ready;
+                if (!ready) {
+                    awake = null;
+                    resetObservations();
+                }
+                status = idleStatus();
+            }
+        } else if (type === 'vehicle' && typeof message.awake === 'boolean') {
+            if (awake !== message.awake) {
+                const waking = awake === false && message.awake;
+                awake = message.awake;
+                if (!awake || waking) resetObservations();
+                if (waking) startupAt = clock();
+                if (status === 'checking') status = idleStatus();
+            }
+        } else if (ready && awake !== false) {
+            if (type === 'setup' && [0, 1, 2].includes(message.active) && typeof message.split === 'boolean') {
+                setup(message.active, message.split, 'absolute');
+            } else if (type === 'panel') panelEvent(message);
+            else if (type === 'mode') reportMode(message.mode);
+            else if (type === 'cluster') reportCluster(message.standard);
+            else if (type === 'pulse' && !setupSource && clock() - lastPulse >= PULSE_DEBOUNCE_MS) {
+                // A pulse alone cannot establish which shortcut is active or whether its state is current.
+                lastPulse = clock();
+            }
+        }
+        checkStartup();
+        publish();
+    }
+
+    return {
+        configure(value) {
+            if (closed) return;
+            const next = parseSettings(value);
+            if (Object.keys(next).some(key => next[key] !== settings[key])) {
+                settings = next;
+                clearIntent();
+                status = idleStatus();
+            }
+            publish();
+        },
+        event,
+        disconnected() {
+            if (closed) return;
+            ready = false;
+            awake = null;
+            resetObservations();
+            publish();
+        },
+        close() {
+            closed = true;
+            resetObservations();
+        },
+        view,
+    };
+}
+
+module.exports = { DEFAULT_SETTINGS, parseSettings, settingPatch, createMMode };

@@ -4,6 +4,7 @@ const fs = require('fs');
 const { promisify } = require('util');
 const { validCount } = require('../../package/data/shortcut-layout');
 const { PP_DATA_ICON, iconSource } = require('./app-icons');
+const { parseSettings: parseMMode } = require('./m-mode');
 
 const open = promisify(fs.open);
 const close = promisify(fs.close);
@@ -60,14 +61,14 @@ function defaults() {
     const slots = resetSlots();
     // PP DATA's ENGINE entry state is stable. Its applet ID comes from the installed registry.
     slots[0] = { target: { app: APP_ID, state: ENGINE_STATE, offset: 0 }, icon: null };
-    return { count: 1, slots };
+    return { count: 1, slots, mMode: parseMMode() };
 }
 
 function config(value) {
     if (!value || !validCount(value.count) || !Array.isArray(value.slots) || value.slots.length !== 4) {
         throw new Error('Invalid saved settings');
     }
-    return { count: value.count, slots: value.slots.map((item) => ({
+    return { count: value.count, mMode: parseMMode(value.mMode), slots: value.slots.map((item) => ({
         target: target(item && item.target), icon: item && iconFor(item.icon) ? item.icon : null,
     })) };
 }

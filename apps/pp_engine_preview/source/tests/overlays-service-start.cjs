@@ -43,6 +43,8 @@ test('the companion serves Settings while its renderer client is missing and rep
     let rendererAttempts = 0;
     let stripClosed = false;
     let serverClosed = false;
+    let modeStarted = false;
+    let modeClosed = false;
     let showArtwork;
     const artworkReady = new Promise((resolve) => { showArtwork = resolve; });
     const tick = () => new Promise(setImmediate);
@@ -83,6 +85,11 @@ test('the companion serves Settings while its renderer client is missing and rep
             });
             if (id === './navigation') return () => ({ close() {} });
             if (id === './climate') return () => ({ start() {}, close() {} });
+            if (id === './m-mode-transport') return () => ({
+                start() { modeStarted = true; },
+                request() { return false; },
+                close() { modeClosed = true; },
+            });
             if (id === './oe-icons') return { scan: async () => new Promise(() => {}) };
             if (id === './strip') return {
                 APP: 'pp-data-overlays',
@@ -104,6 +111,7 @@ test('the companion serves Settings while its renderer client is missing and rep
     }, { filename: service });
     await start();
     await tick();
+    assert.equal(modeStarted, true);
 
     const replies = [];
     const client = Object.assign(new EventEmitter(), {
@@ -164,4 +172,5 @@ test('the companion serves Settings while its renderer client is missing and rep
     assert.equal(client.destroyed, true);
     assert.equal(stripClosed, true);
     assert.equal(serverClosed, true);
+    assert.equal(modeClosed, true);
 });

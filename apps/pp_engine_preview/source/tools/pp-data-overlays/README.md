@@ -1,8 +1,16 @@
 # PP DATA Overlays for iDrive 8
 
-PP DATA `0.2.24` requires the PP DATA Overlays tool `0.1.8` or later. The Store installs or updates the tool as part of installing PP DATA. PP DATA supplies the settings screen and the tool draws the shortcut and heat icons through Robert's mgu-render. The tool uses the installed iDrive firmware for screen navigation and climate requests.
+PP DATA `0.2.25` requires the PP DATA Overlays tool `0.1.9` or later. The Store installs or updates the tool as part of installing PP DATA. PP DATA supplies the settings screen and the tool draws the shortcut and heat icons through Robert's mgu-render. The tool uses the installed iDrive firmware for screen navigation and climate requests.
 
-Settings → Overlays shows shortcut configuration and the live status of the two seat heaters and the heated steering wheel. Tap a shortcut slot to open its destination and icon controls inline. The picker and assigned slots show the artwork used on the lower bar. App previews load only for visible choices and slots.
+Settings → Overlays shows shortcut configuration, the live status of the two seat heaters and the heated steering wheel, and M Mode mappings. Tap a shortcut slot to open its destination and icon controls inline. The picker and assigned slots show the artwork used on the lower bar. App previews load only for visible choices and slots.
+
+## M Mode
+
+The compact M Mode card sits below Climate. It shows the current factory mode and active steering-wheel M setup. Enable **Link to M1 / M2** to apply a saved ROAD or SPORT mode when the corresponding setup becomes active or both setups turn off. The companion uses explicit setup status or the individual M1/M2 panel events. Firmware that reports only an ambiguous button pulse leaves switching inactive. Select TRACK through the factory M Mode menu so the car can enforce its confirmation and access rules. SPORT can change BMW driver-assistance behavior.
+
+Linking and startup SPORT start disabled. Saving mappings does not actuate a mode. On supported firmware, startup SPORT waits for a verified new vehicle wake and the instrument cluster's standard view. Mode requests use the stock BMW interface after a live setup, mode, and drive-ready report establish a baseline. The companion uses factory mode reports as confirmation and waits for a fresh baseline after a provider reconnect. A manual M Mode change stays in effect until the next setup transition. If an earlier write is still awaiting confirmation during a rapid switch, a fresh M1/M2 selection may be needed. The separate worker handles mode requests and completes the paired release during normal shutdown.
+
+The package has automated state-machine, IPC, firmware schema, and UI tests. Check M1, M2, direct switches, deactivation, the factory M Mode button, and sleep/wake on the target car.
 
 PP DATA owns the Settings screen and its foreground socket connection. The companion runs the strip and persists its settings. Navigation and climate requests have separate firmware workers. Each renderer surface is limited to one shortcut or heater. Closing Settings releases its socket and previews. The companion's configured shortcuts and heaters continue to work when you leave PP DATA. The PP DATA app carries the font atlases for Settings. The companion draws icons and bars and needs only the common drawing code.
 
@@ -12,8 +20,8 @@ Navigation and climate each allow one request in flight. A disconnected worker i
 
 | File | Purpose |
 | --- | --- |
-| `pp_engine_preview@0.2.24.tgz` | PP DATA app source package. The Store builds it on the MGU with a stock BMW SDK donor. |
-| `pp-data-overlays@0.1.8.tgz` | Overlay companion. Requires mgu-deploy `0.7.11` or later and mgu-render `0.6.10` or later. |
+| `pp_engine_preview@0.2.25.tgz` | PP DATA app source package. The Store builds it on the MGU with a stock BMW SDK donor. |
+| `pp-data-overlays@0.1.9.tgz` | Overlay companion. Requires mgu-deploy `0.7.11` or later and mgu-render `0.6.10` or later. |
 | `catalog.json` and `PP.png` | Store listing, package sizes, SHA-256 hashes, and PP DATA artwork. |
 
 Keep the files together in the same Store catalog directory. They can be staged as a USB Store source under `mgu-repo/` or hosted together as an HTTPS catalog. Both provide the same app and tool versions. [Store catalog formats](https://github.com/robertnisipeanu/mgu-store/blob/main/docs/PUBLISHING.md#2-catalog)

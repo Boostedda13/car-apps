@@ -1,0 +1,117 @@
+'use strict';
+
+const { fork } = require('child_process');
+const path = require('path');
+
+const TIMEOUT_MS = 12000;
+const RETRY_MS = 5000;
+const SHUTDOWN_MS = 3000;
+
+function spawnWorker() {
+    const env = Object.assign({}, process.env, { VSOMEIP_APPLICATION_NAME: 'pp-data-mmode-' + process.pid });
+    return fork(path.join(__dirname, 'm-mode-worker.js'), [], { env });
+}
+
+function createMModeTransport(onEvent, onLost, spawn = spawnWorker) {
+    let running = false;
+    let worker;
+    let pending;
+    let restart;
+    let watch;
+    let id = 0;
+
+    function finish(error, value) {
+        if (!pending) return;
+        const request = pending;
+        pending = null;
+        clearTimeout(request.timer);
+        if (error) request.reject(error);
+        else request.resolve(value);
+    }
+
+    function retry() {
+        if (running && !restart) restart = setTimeout(() => { restart = null; connect(); }, RETRY_MS);
+    }
+
+    function retire(current, error, graceful = false) {
+        if (worker !== current || current.retiring) return;
+        current.retiring = true;
+        finish(error);
+        if (running) onLost();
+        if (graceful && current.child.connected) {
+            current.force = setTimeout(() => current.child.kill('SIGKILL'), SHUTDOWN_MS);
+            current.force.unref();
+            try { current.child.disconnect(); }
+            catch (failure) { current.child.kill('SIGKILL'); }
+        } else current.child.kill('SIGKILL');
+    }
+
+    function connect() {
+        if (!running || worker) return;
+        let child;
+        try { child = spawn(); }
+        catch (error) { onLost(); retry(); return; }
+        const current = { child, lastHeard: Date.now(), retiring: false };
+        worker = current;
+        child.on('message', (message) => {
+            if (worker !== current || current.retiring || !running || !message) return;
+            current.lastHeard = Date.now();
+            if (message.event) onEvent(message.event);
+            if (!pending || message.id !== pending.id) return;
+            if (message.ok === true) finish(null, true);
+            else finish(new Error(typeof message.error === 'string' ? message.error : 'M Mode request failed'));
+        });
+        child.on('error', (error) => retire(current, error));
+        child.on('disconnect', () => retire(current, new Error('M Mode worker disconnected')));
+        child.on('close', () => {
+            if (worker !== current) return;
+            clearTimeout(current.force);
+            worker = null;
+            finish(new Error('M Mode worker closed'));
+            if (running && !current.retiring) onLost();
+            retry();
+        });
+    }
+
+    return {
+        start() {
+            if (running || worker) return;
+            running = true;
+            watch = setInterval(() => {
+                if (worker && !worker.retiring && Date.now() - worker.lastHeard > TIMEOUT_MS) {
+                    retire(worker, new Error('M Mode worker stopped responding'));
+                }
+            }, 2000);
+            watch.unref();
+            connect();
+        },
+        request(mode) {
+            if (!running || !worker || worker.retiring || !worker.child.connected || pending ||
+                (mode !== 'road' && mode !== 'sport')) return false;
+            const current = worker;
+            if (Date.now() - current.lastHeard > TIMEOUT_MS) {
+                retire(current, new Error('M Mode worker stopped responding'));
+                return false;
+            }
+            return new Promise((resolve, reject) => {
+                const requestId = ++id;
+                const timer = setTimeout(() => retire(current, new Error('M Mode request timed out')), TIMEOUT_MS);
+                pending = { id: requestId, resolve, reject, timer };
+                try {
+                    current.child.send({ id: requestId, mode }, (error) => {
+                        if (error && pending && pending.id === requestId) retire(current, error);
+                    });
+                } catch (error) { retire(current, error); }
+            });
+        },
+        close() {
+            running = false;
+            clearInterval(watch);
+            clearTimeout(restart);
+            restart = null;
+            if (worker) retire(worker, new Error('M Mode monitoring stopped'), true);
+        },
+    };
+}
+
+module.exports = createMModeTransport;

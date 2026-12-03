@@ -8,7 +8,7 @@ const Overlays = require('../package/data/overlays');
 const { PAGES } = require('../package/data/catalog');
 const { Canvas } = require('../package/renderer/kit/canvas');
 const { ContentGrid } = require('../package/renderer/pages');
-const { MAX_CONTROLS } = require('../package/renderer/tab-controls');
+const { bindControls, MAX_CONTROLS } = require('../package/renderer/tab-controls');
 const { play } = require('../package/renderer/kit/record');
 
 const socket = new EventEmitter();
@@ -29,6 +29,10 @@ function state(count) {
             'driver.heat': { level: 2, max: 3 },
             'passenger.heat': { level: 0, max: 3 },
             'driver.wheel': { level: 1, max: 1 },
+        },
+        mMode: {
+            settings: { enabled: false, m1: 'sport', m2: 'sport', off: 'road', bootSport: false },
+            capability: 'split', active: 1, mode: 'sport', status: 'ready',
         },
     };
 }
@@ -57,6 +61,27 @@ function render(language = 'en', name) {
 function tap(id) {
     assert(render().has('overlay:' + id), 'missing touch target ' + id);
     overlays.action('overlay:' + id);
+}
+
+function selectByKnob(id) {
+    assert(render().has('overlay:' + id), 'missing knob target ' + id);
+    const items = grid.targets.filter(({ id }) => !id.startsWith('page:')).sort((a, b) => a.y - b.y || a.x - b.x);
+    const buttons = items.map((_, index) => Object.assign(new EventEmitter(), { getId: () => index, setProperty() {} }));
+    const rhmi = new EventEmitter();
+    rhmi.getByName = (name) => name.startsWith('CONTROL_') ? buttons[Number(name.slice(8))] : undefined;
+    const focused = [];
+    const controls = bindControls(rhmi, [], {
+        canNavigate: () => true, focus: (key) => focused.push(key), select: ({ id }) => overlays.action(id),
+    });
+    controls.update(grid.targets, 'settings:overlays', false);
+    const button = buttons[items.findIndex((item) => item.id === 'overlay:' + id)];
+    const before = requests.length;
+    button.emit('focus', { value: true });
+    assert.strictEqual(focused[focused.length - 1], 'overlay:' + id);
+    assert.strictEqual(requests.length, before);
+    button.emit('action');
+    rhmi.emit('userEvent', { eventType: 'ACTION', sourceId: button.getId() });
+    assert.strictEqual(requests.length, before + 1);
 }
 
 function checkOverview(language, expected, removed) {
@@ -88,14 +113,79 @@ try {
     deliver({ state: state(4) });
     assert.strictEqual(overlays.view().busy, false);
     assert.deepStrictEqual(overlays.view().climateRows.map(({ status }) => status), ['2 / 3', 'Off', '1 / 1']);
-    checkOverview('en', ['Shortcuts', 'Climate', 'Driver seat heat', 'Passenger seat heat', 'Steering wheel heat'],
-        ['M Mode', 'Shift lights']);
+    checkOverview('en', ['Shortcuts', 'Climate', 'Driver seat heat', 'Passenger seat heat', 'Steering wheel heat', 'M Mode',
+        'Link to M1 / M2', 'Start in SPORT', 'M1 on', 'M2 on', 'M1 / M2 off', 'M1 active · SPORT',
+        'SPORT can change driver assistance. Select TRACK in BMW M Mode.'], ['Shift lights']);
     checkOverview('es', ['Accesos directos', 'Climatización', 'Calor del asiento del conductor', 'Calor del asiento del pasajero',
-        'Calefacción del volante'], ['Modo M', 'Luces de cambio', 'M Mode', 'Shift lights']);
+        'Calefacción del volante', 'Modo M', 'Vincular a M1 / M2', 'Iniciar en SPORT', 'M1 activado', 'M2 activado',
+        'M1 / M2 desactivados', 'M1 activo · SPORT', 'SPORT puede cambiar la asistencia al conductor. Selecciona TRACK en el Modo M de BMW.'],
+        ['Luces de cambio', 'M Mode', 'Shift lights']);
+
+    tap('m-mode:m1:track');
+    assert.deepStrictEqual(requests.pop(), { op: 'm-mode', key: 'm1', value: 'track' });
+    assert.strictEqual(overlays.view().mMode.settings.m1, 'sport');
+    const modeChanged = state(4);
+    modeChanged.mMode.settings.m1 = 'track';
+    modeChanged.mMode.status = 'use-factory-track';
+    deliver({ update: true, state: modeChanged });
+    assert.strictEqual(overlays.view().busy, true);
+    assert(!render().has('overlay:m-mode:m1:road'));
+    deliver({ state: modeChanged });
+    assert.strictEqual(overlays.view().busy, false);
+    assert.strictEqual(overlays.view().mMode.settings.m1, 'track');
+    checkOverview('es', ['M1 activo · SPORT · Selecciona TRACK en Modo M de BMW'], []);
+
+    selectByKnob('m-mode:bootSport:toggle');
+    assert.deepStrictEqual(requests.pop(), { op: 'm-mode', key: 'bootSport', value: true });
+    modeChanged.mMode.settings.bootSport = true;
+    deliver({ state: modeChanged });
+    tap('m-mode:enabled:toggle');
+    assert.deepStrictEqual(requests.pop(), { op: 'm-mode', key: 'enabled', value: true });
+    modeChanged.mMode.settings.enabled = true;
+    deliver({ state: modeChanged });
+    tap('m-mode:off:sport');
+    assert.deepStrictEqual(requests.pop(), { op: 'm-mode', key: 'off', value: 'sport' });
+    modeChanged.mMode.settings.off = 'sport';
+    deliver({ state: modeChanged });
+
+    modeChanged.mMode.capability = 'shared';
+    deliver({ state: modeChanged });
+    checkOverview('en', ['M1 / M2 on'], ['M1 on', 'M2 on']);
+    assert(!render().has('overlay:m-mode:m2:road'));
+    overlays.action('overlay:m-mode:m2:road');
+    overlays.action('overlay:m-mode:m1:invalid');
+    assert.strictEqual(requests.length, 0);
+
+    for (const capability of ['checking', 'unavailable']) {
+        modeChanged.mMode.capability = capability;
+        modeChanged.mMode.active = modeChanged.mMode.mode = null;
+        modeChanged.mMode.status = capability;
+        deliver({ state: modeChanged });
+        const label = capability === 'checking' ? 'Checking vehicle support' : 'M Mode unavailable';
+        checkOverview('en', [label, 'Link to M1 / M2', 'Start in SPORT', 'TRACK'], []);
+        assert(render().has('overlay:m-mode:enabled:toggle'));
+        assert(render().has('overlay:m-mode:m2:road'));
+        const previous = modeChanged.mMode.settings.m1;
+        const next = previous === 'track' ? 'road' : 'track';
+        tap('m-mode:m1:' + next);
+        assert.deepStrictEqual(requests.pop(), { op: 'm-mode', key: 'm1', value: next });
+        assert.strictEqual(overlays.view().mMode.settings.m1, previous);
+        modeChanged.mMode.settings.m1 = next;
+        deliver({ state: modeChanged });
+        assert.strictEqual(overlays.view().mMode.settings.m1, next);
+    }
+    const oldTool = state(4);
+    delete oldTool.mMode;
+    deliver({ state: oldTool });
+    assert.strictEqual(overlays.view().mMode.capability, 'unavailable');
+    assert(!render().has('overlay:m-mode:enabled:toggle'));
+    overlays.action('overlay:m-mode:enabled:toggle');
+    assert.strictEqual(requests.length, 0);
+    deliver({ state: state(4) });
 
     tap('slot:0');
     assert.deepStrictEqual(requests.pop(), { op: 'targets' });
-    render();
+    assert(![...render()].some((id) => id.startsWith('overlay:m-mode:')));
     const bmw = ['Media', 'Navigation', 'Phone', 'All apps', 'Home', 'Climate'].map((title, i) =>
         ({ title, state: 20 + i, applet: 4 }));
     const apps = ['PP DATA', 'Reverse Camera', 'Diagnostics', 'Torque Display', 'Spotify', 'Weather', 'Trip Monitor'].map((title, i) =>

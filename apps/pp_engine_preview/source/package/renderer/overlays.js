@@ -27,6 +27,15 @@ const RENDER_STATUS = {
     unavailable: 'Shortcut renderer unavailable',
     'restart-needed': 'Restart the renderer to show the shortcut strip',
 };
+const M_MODE_LABEL = { road: 'ROAD', sport: 'SPORT', track: 'TRACK' };
+const M_MODE_STATUS = {
+    checking: 'Checking vehicle support',
+    unavailable: 'M Mode unavailable',
+    unchanged: 'M Mode unchanged',
+    requested: 'Waiting for M Mode confirmation',
+    'use-factory-track': 'Select TRACK in BMW M Mode',
+    'request-failed': 'M Mode request failed',
+};
 
 function fitText(canvas, text, width, size, options) {
     if (canvas.textWidth(text, size, options) <= width) return text;
@@ -95,6 +104,46 @@ function drawOverlays(canvas, view, targets, t) {
         canvas.roundRect(x + 2, y + 2, w - 4, HEADER_H - 2, 10, accent + TINT.header);
         canvas.strokeRoundRect(x, y, w, h, 12, 4, accent);
     };
+    const mModeCard = (mode) => {
+        const x = CLIMATE_X + 24;
+        const right = RIGHT - 24;
+        const w = right - x;
+        const y = 500;
+        const accent = OVERLAY_COLORS.sections.mMode;
+        const shared = mode.capability === 'shared';
+        const rows = shared ? [['m1', 'M1 / M2 on'], ['off', 'M1 / M2 off']] :
+            [['m1', 'M1 on'], ['m2', 'M2 on'], ['off', 'M1 / M2 off']];
+        const active = mode.active ? (shared ? 'M1 / M2 active' : (mode.active === 2 ? 'M2 active' : 'M1 active')) :
+            mode.active === 0 ? 'M1 / M2 off' : '';
+        const context = [active, M_MODE_LABEL[mode.mode], M_MODE_STATUS[mode.status]].filter(Boolean).join(' · ');
+        const statusColor = mode.status === 'request-failed' ? THRESHOLD_COLORS.alarm :
+            (mode.status === 'ready' || mode.status === 'unchanged') ? COLOR.text : THRESHOLD_COLORS.warn;
+        card(CLIMATE_X, y, RIGHT - CLIMATE_X, mode.hasSettings ? 160 + rows.length * 52 : HEADER_H, accent);
+        section('M Mode', x, y + 53, 245, accent);
+        text(context || 'Ready', right, y + 51, w - 260, SIZE.compact, statusColor, RIGHT_VALUE);
+        if (!mode.hasSettings) return;
+
+        const column = w / 2;
+        const enabled = !busy;
+        const toggle = (key, label, left, width) => {
+            const selected = mode.settings[key];
+            text(label, left, y + 109, width - 155, SIZE.label);
+            button('m-mode:' + key + ':toggle', selected ? 'On' : 'Off', left + width - 136, y + 76, 136,
+                { selected, enabled, accent, h: 48 });
+        };
+        toggle('enabled', 'Link to M1 / M2', x, column - 12);
+        toggle('bootSport', 'Start in SPORT', x + column + 12, column - 12);
+
+        rows.forEach(([key, label], index) => {
+            const top = y + 130 + index * 52;
+            text(label, x, top + 34, 530, SIZE.label);
+            Object.entries(M_MODE_LABEL).forEach(([value, name], choice) => {
+                button('m-mode:' + key + ':' + value, name, right - 640 + choice * 218, top, 204,
+                    { selected: mode.settings[key] === value, enabled, accent, h: 48 });
+            });
+        });
+        text('SPORT can change driver assistance. Select TRACK in BMW M Mode.', x, y + 150 + rows.length * 52, w, SIZE.compact);
+    };
 
     section('Settings / Overlays', LEFT, 178, 800, SHORTCUT_COLOR);
     button('back', 'Back to Settings', RIGHT - 292, 141, 292, { accent: COLOR.rowBorder });
@@ -150,6 +199,7 @@ function drawOverlays(canvas, view, targets, t) {
         text(row.status, x + w - 24, y + 34, 380, SIZE.compact, unavailable ? COLOR.disabled : COLOR.text, RIGHT_VALUE);
     });
     if (panel === 'settings') {
+        if (view.mMode) mModeCard(view.mMode);
         const hint = view.shortcutCount ? 'Tap a slot to choose a destination.' : 'Choose a shortcut count to show slots.';
         text(hint, BODY_X, 497, BODY_W, SIZE.compact);
         if (view.shortcutCount) {

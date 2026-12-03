@@ -1,0 +1,356 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const { DEFAULT_SETTINGS, parseSettings, settingPatch, createMMode } = require('../tools/pp-data-overlays/m-mode');
+
+function fixture(request = () => true) {
+    const pending = new Map();
+    const writes = [];
+    const snapshots = [];
+    let now = 0;
+    let timerId = 0;
+    const controller = createMMode(snapshot => snapshots.push(snapshot), mode => {
+        writes.push(mode);
+        return request(mode);
+    }, {
+        clock: () => now,
+        setTimeout(fn, delay) { pending.set(++timerId, { at: now + delay, fn }); return timerId; },
+        clearTimeout(id) { pending.delete(id); },
+    });
+    return {
+        ...controller,
+        writes,
+        snapshots,
+        pending,
+        ready(ready = true) { controller.event({ type: 'availability', ready }); },
+        setup(active, split = true) { controller.event({ type: 'setup', active, split }); },
+        mode(mode) { controller.event({ type: 'mode', mode }); },
+        awake(awake) { controller.event({ type: 'vehicle', awake }); },
+        standard(standard) { controller.event({ type: 'cluster', standard }); },
+        stall(elapsed) { now += elapsed; },
+        async tick(elapsed) {
+            const end = now + elapsed;
+            while (pending.size) {
+                const [id, { at, fn }] = [...pending.entries()].sort((a, b) => a[1].at - b[1].at)[0];
+                if (at > end) break;
+                now = Math.max(now, at);
+                pending.delete(id);
+                fn();
+                await Promise.resolve();
+            }
+            now = end;
+            await Promise.resolve();
+        },
+    };
+}
+
+test('M Mode settings accept only known keys, modes and booleans', () => {
+    assert.deepEqual(parseSettings(null), DEFAULT_SETTINGS);
+    assert.deepEqual(parseSettings({ enabled: true, m1: 'track', m2: 'TRACK', unknown: 'road', bootSport: 1 }),
+        { ...DEFAULT_SETTINGS, enabled: true, m1: 'track' });
+    assert.equal(settingPatch('__proto__', 'road'), null);
+    assert.equal(settingPatch('off', 'comfort'), null);
+    assert.deepEqual(settingPatch('bootSport', false), { bootSport: false });
+    const state = fixture();
+    const view = state.view();
+    view.settings.enabled = true;
+    assert.equal(state.view().settings.enabled, false);
+});
+
+test('absolute setup primes a baseline, ignores pulses, and settles one confirmed change', async () => {
+    const state = fixture();
+    state.configure({ enabled: true, m2: 'road' });
+    state.ready();
+    state.event({ type: 'pulse' });
+    state.event({ type: 'pulse' });
+    assert.equal(state.view().capability, 'checking');
+    state.setup(2);
+    state.mode('road');
+    state.awake(true);
+    state.event({ type: 'pulse' });
+    await state.tick(300);
+    assert.equal(state.view().active, 2);
+    assert.equal(state.view().capability, 'split');
+    assert.deepEqual(state.writes, []);
+
+    state.setup(1);
+    await state.tick(299);
+    state.setup(1);
+    assert.deepEqual(state.writes, []);
+    await state.tick(1);
+    assert.deepEqual(state.writes, ['sport']);
+    state.mode('sport');
+    await state.tick(5000);
+    assert.deepEqual(state.writes, ['sport']);
+    assert.equal(state.view().status, 'ready');
+    assert.equal(state.pending.size, 0);
+});
+
+test('shared and panel reports are normalized; switching reporting sources takes a new baseline', async () => {
+    const state = fixture();
+    state.configure({ enabled: true, m1: 'sport', m2: 'road' });
+    state.ready();
+    state.awake(true);
+    state.event({ type: 'panel', button: 1, active: false });
+    assert.equal(state.view().active, null);
+    state.event({ type: 'panel', button: 2, active: false });
+    state.mode('road');
+    state.event({ type: 'panel', button: 1, active: true });
+    assert.equal(state.view().active, 1);
+    state.setup(0, false);
+    state.event({ type: 'panel', button: 2, active: true });
+    assert.equal(state.view().active, 0);
+    assert.equal(state.view().capability, 'shared');
+    await state.tick(300);
+    assert.deepEqual(state.writes, []);
+    state.setup(2, false);
+    assert.equal(state.view().active, 1);
+    await state.tick(300);
+    assert.deepEqual(state.writes, ['sport']);
+    state.close();
+});
+
+test('factory Track, a matching current mode, or a manual override supersede automation', async () => {
+    const state = fixture();
+    state.configure({ enabled: true, m1: 'sport', m2: 'track', off: 'road' });
+    state.ready();
+    state.awake(true);
+    state.setup(0);
+    state.mode('sport');
+    state.setup(1);
+    assert.equal(state.view().status, 'unchanged');
+    state.setup(2);
+    assert.equal(state.view().status, 'use-factory-track');
+    state.setup(0);
+    state.mode('track');
+    await state.tick(5000);
+    assert.deepEqual(state.writes, []);
+
+    state.setup(1);
+    await state.tick(300);
+    state.mode('road');
+    await state.tick(5000);
+    assert.deepEqual(state.writes, ['sport']);
+    assert.equal(state.view().status, 'ready');
+});
+
+test('confirmation permits only one retry and clears failure when new telemetry arrives', async () => {
+    const state = fixture();
+    state.configure({ enabled: true });
+    state.ready();
+    state.awake(true);
+    state.setup(0);
+    state.mode('road');
+    state.setup(1);
+    await state.tick(1500);
+    assert.deepEqual(state.writes, ['sport', 'sport']);
+    await state.tick(5000);
+    assert.equal(state.view().status, 'request-failed');
+    assert.equal(state.pending.size, 0);
+    state.mode('sport');
+    assert.equal(state.view().status, 'ready');
+});
+
+test('unknown mode or awake state blocks writes and late samples do not replay a transition', async () => {
+    const unknown = fixture();
+    unknown.configure({ enabled: true });
+    unknown.ready();
+    unknown.awake(true);
+    unknown.setup(0);
+    unknown.setup(1);
+    await unknown.tick(100);
+    assert.deepEqual(unknown.writes, []);
+    assert.equal(unknown.view().status, 'checking');
+    unknown.mode('road');
+    await unknown.tick(5000);
+    assert.deepEqual(unknown.writes, []);
+    assert.equal(unknown.view().status, 'ready');
+
+    const noAwake = fixture();
+    noAwake.configure({ enabled: true });
+    noAwake.ready();
+    noAwake.setup(0);
+    noAwake.mode('road');
+    noAwake.setup(1);
+    await noAwake.tick(100);
+    assert.deepEqual(noAwake.writes, []);
+    noAwake.awake(true);
+    await noAwake.tick(5000);
+    assert.deepEqual(noAwake.writes, []);
+    noAwake.setup(0);
+    noAwake.setup(1);
+    await noAwake.tick(300);
+    assert.deepEqual(noAwake.writes, ['sport']);
+});
+
+test('failed sends are reported without retrying', async () => {
+    const failed = fixture(() => Promise.reject(new Error('provider unavailable')));
+    failed.configure({ enabled: true });
+    failed.ready();
+    failed.awake(true);
+    failed.setup(0);
+    failed.mode('road');
+    failed.setup(1);
+    await failed.tick(5000);
+    assert.deepEqual(failed.writes, ['sport']);
+    assert.equal(failed.view().status, 'request-failed');
+});
+
+test('disconnect, settings changes, sleep and close invalidate scheduled work', async () => {
+    const state = fixture();
+    state.configure({ enabled: true });
+    state.ready();
+    state.awake(true);
+    state.setup(0);
+    state.setup(1);
+    state.disconnected();
+    assert.equal(state.view().active, null);
+    assert.equal(state.view().capability, 'unavailable');
+    state.ready();
+    state.awake(true);
+    state.setup(1);
+    await state.tick(5000);
+    assert.deepEqual(state.writes, []);
+
+    state.setup(0);
+    state.configure({ enabled: true, off: 'sport' });
+    await state.tick(5000);
+    assert.deepEqual(state.writes, []);
+    state.setup(1);
+    state.awake(false);
+    state.setup(1);
+    assert.equal(state.view().active, null);
+    await state.tick(5000);
+    state.awake(true);
+    state.setup(0);
+    state.setup(1);
+    state.close();
+    await state.tick(5000);
+    assert.equal(state.pending.size, 0);
+    assert.deepEqual(state.writes, []);
+});
+
+test('temporary provider unavailability drops the awake sample even without a worker disconnect', async () => {
+    const state = fixture();
+    state.configure({ enabled: true });
+    state.ready();
+    state.awake(true);
+    state.setup(0);
+    state.mode('road');
+    state.setup(1);
+    state.ready(false);
+    state.ready(true);
+    state.setup(0);
+    state.mode('road');
+    state.setup(1);
+    await state.tick(300);
+    assert.deepEqual(state.writes, []);
+    state.awake(true);
+    state.setup(0);
+    state.setup(1);
+    await state.tick(300);
+    assert.deepEqual(state.writes, ['sport']);
+});
+
+test('a replacement intent waits for the old in-flight request without retrying the old command', async () => {
+    let finish;
+    const state = fixture(mode => mode === 'sport' ? new Promise(resolve => { finish = resolve; }) : true);
+    state.configure({ enabled: true });
+    state.ready();
+    state.awake(true);
+    state.setup(0);
+    state.mode('road');
+    state.setup(1);
+    await state.tick(300);
+    state.disconnected();
+    state.ready();
+    state.awake(true);
+    state.setup(1);
+    state.mode('sport');
+    state.setup(0);
+    await state.tick(300);
+    assert.deepEqual(state.writes, ['sport']);
+    finish(false);
+    await state.tick(0);
+    assert.deepEqual(state.writes, ['sport', 'road']);
+    state.mode('road');
+    await state.tick(5000);
+    assert.deepEqual(state.writes, ['sport', 'road']);
+});
+
+test('startup Sport is independent and uses one fresh standard-view sample after a known wake', async () => {
+    const state = fixture();
+    state.configure({ bootSport: true });
+    state.ready();
+    state.awake(true);
+    state.setup(0);
+    state.mode('road');
+    state.standard(false);
+    state.standard(true);
+    await state.tick(300);
+    assert.deepEqual(state.writes, []);
+
+    state.awake(false);
+    state.awake(true);
+    state.standard(true);
+    await state.tick(50);
+    state.mode('road');
+    state.setup(0);
+    await state.tick(300);
+    assert.deepEqual(state.writes, ['sport']);
+    state.mode('sport');
+    state.standard(false);
+    state.standard(true);
+    await state.tick(5000);
+    assert.deepEqual(state.writes, ['sport']);
+    state.setup(1);
+    state.setup(0);
+    await state.tick(5000);
+    assert.deepEqual(state.writes, ['sport']);
+});
+
+test('leaving standard view or activating an M setup cancels a pending startup write', async () => {
+    const state = fixture();
+    state.configure({ enabled: true, bootSport: true, m1: 'track' });
+    state.ready();
+    for (const interruptStartup of [() => state.standard(false), () => state.standard(null), () => state.setup(1)]) {
+        state.awake(false);
+        state.awake(true);
+        state.setup(0);
+        state.mode('road');
+        state.standard(false);
+        state.standard(true);
+        await state.tick(100);
+        interruptStartup();
+        await state.tick(5000);
+        assert.deepEqual(state.writes, []);
+    }
+});
+
+test('startup window expires and delayed timers discard writes following a long event-loop stall', async () => {
+    const state = fixture();
+    state.configure({ enabled: true, bootSport: true });
+    state.ready();
+    state.awake(false);
+    state.awake(true);
+    state.setup(0);
+    state.mode('road');
+    await state.tick(8001);
+    state.standard(true);
+    await state.tick(300);
+    assert.deepEqual(state.writes, []);
+
+    state.setup(1);
+    state.stall(3000);
+    await state.tick(0);
+    assert.deepEqual(state.writes, []);
+    assert.equal(state.pending.size, 0);
+    state.setup(0);
+    state.setup(1);
+    await state.tick(300);
+    state.stall(5000);
+    await state.tick(0);
+    assert.deepEqual(state.writes, ['sport']);
+    assert.equal(state.pending.size, 0);
+});

@@ -9,6 +9,8 @@ const { Canvas } = require('../../package/renderer/kit/canvas');
 const { APP_ROOT, APP_ID, SCREENS, ICONS, index, iconFor, target, resetSlots, shortcutArtwork,
     describe, registryUid, registeredApp, installedApps, load, save } = require('./config');
 const navigation = require('./navigation');
+const { createMMode, parseSettings: parseMMode, settingPatch: mModePatch } = require('./m-mode');
+const createMModeTransport = require('./m-mode-transport');
 const { APP, startStrip } = require('./strip');
 const { scan: scanHeatIcons, makeIcons, dropIcons } = require('./oe-icons');
 const { loadIcon, createAppIcons } = require('./app-icons');
@@ -62,11 +64,12 @@ function encodePreview(picture) {
     return { w, h, rgba: Buffer.from(canvas.d).toString('base64') };
 }
 
-function createController(initial, write, scan, hmi, changed, clock = Date.now, resolveApp) {
-    let state = initial;
+function createController(initial, write, scan, hmi, changed, clock = Date.now, resolveApp, requestMode = () => false) {
+    let state = Object.assign({}, initial, { mMode: parseMMode(initial.mMode) });
     let ready = false;
     let stopped = false;
     let updating = false;
+    let updatingMode = false;
     let gesturing = false;
     let settling;
     let apps = [];
@@ -76,6 +79,8 @@ function createController(initial, write, scan, hmi, changed, clock = Date.now, 
     let renderStatus = 'connecting';
     let navigationStatus = 'unknown';
     let climate = {};
+    const mMode = createMMode(publish, (mode) => !stopped && !updatingMode && requestMode(mode));
+    mMode.configure(state.mMode);
 
     function iconSource(id) {
         return shortcutArtwork(id, apps.find((item) => item.id === id));
@@ -93,7 +98,7 @@ function createController(initial, write, scan, hmi, changed, clock = Date.now, 
 
     function view() {
         return { count: state.count, iconPreviews: true, slots: state.slots.map((slot) => describe(slot, apps)),
-            render: renderStatus, navigation: navigationStatus, notice, climate };
+            render: renderStatus, navigation: navigationStatus, notice, climate, mMode: mMode.view() };
     }
 
     async function catalog(refresh = false) {
@@ -163,17 +168,21 @@ function createController(initial, write, scan, hmi, changed, clock = Date.now, 
     async function writeChange(previous, next) {
         if (stopped || updating || state !== previous) return { error: 'Overlays is busy' };
         updating = true;
+        updatingMode = next.mMode !== undefined;
         // A replacement shortcut supersedes any delayed launch from the old settings.
-        finishSettle(false);
+        if (!updatingMode) finishSettle(false);
+        const merged = Object.assign({}, previous, next);
         try {
-            await write(next);
-            state = next;
+            await write(merged);
+            state = merged;
             notice = '';
         } catch (error) {
             console.warn('PP DATA settings:', error.message);
             return { error: 'Could not save Overlays settings' };
-        } finally { updating = false; }
-        publish();
+        } finally { updating = updatingMode = false; }
+        if (stopped) return { error: 'PP DATA Overlays service unavailable' };
+        if (next.mMode !== undefined) mMode.configure(merged.mMode);
+        else publish();
         return { state: view() };
     }
 
@@ -190,6 +199,12 @@ function createController(initial, write, scan, hmi, changed, clock = Date.now, 
             return { icons: { items: ICONS.filter(({ name }) => name.toLowerCase().includes(query)), pages: 1, page: 0 } };
         }
         const before = state;
+        if (op === 'm-mode') {
+            const patch = mModePatch(message.key, message.value);
+            if (!patch) return { error: 'Invalid M Mode setting' };
+            if (before.mMode[message.key] === message.value) return { state: view() };
+            return writeChange(before, { mMode: Object.assign({}, before.mMode, patch) });
+        }
         if (op === 'count' && validCount(message.count)) {
             if (message.count === before.count) return { state: view() };
             return writeChange(before, { count: message.count, slots: before.slots });
@@ -219,22 +234,23 @@ function createController(initial, write, scan, hmi, changed, clock = Date.now, 
     }
 
     async function gesture(i, held) {
-        if (stopped || gesturing || updating || !index(i) || i >= state.count) return;
+        if (stopped || gesturing || (updating && !updatingMode) || !index(i) || i >= state.count) return;
         gesturing = true;
         const before = state;
-        const current = () => !stopped && !updating && state === before;
+        const current = () => !stopped && (!updating || updatingMode) && state.count === before.count && state.slots === before.slots;
         let confirmed = true;
         try {
             if (held) {
                 const screen = await hmi.current();
                 if (!current()) return;
                 const matching = (await catalog()).find((item) => item.applet === screen.applet || item.applet + 3000 === screen.applet);
+                if (!current()) return;
                 const keep = matching ? { app: matching.id, state: screen.state, offset: screen.applet - matching.applet } : screen;
                 const clean = target(keep);
                 if (!clean) throw new Error('Current screen is invalid');
                 const slots = before.slots.slice();
                 slots[i] = { target: clean, icon: null };
-                const result = await writeChange(before, { count: before.count, slots });
+                const result = await writeChange(state, { count: before.count, slots });
                 if (result.error) return;
             } else {
                 const stored = before.slots[i].target;
@@ -283,9 +299,12 @@ function createController(initial, write, scan, hmi, changed, clock = Date.now, 
         start() { ready = true; publish(); },
         status(value) { renderStatus = value; publish(); },
         climate(value) { climate = value; publish(); },
+        mModeEvent(event) { mMode.event(event); },
+        mModeDisconnected() { mMode.disconnected(); },
         close() {
             stopped = true;
             finishSettle(false);
+            mMode.close();
         },
     };
 }
@@ -314,6 +333,7 @@ async function run() {
         if (strip) strip.dropImage(picture);
         record.dropImage(picture);
     });
+    const mModeTransport = createMModeTransport((event) => controller.mModeEvent(event), () => controller.mModeDisconnected());
     const controller = createController(initial, (next) => save(SETTINGS, next), installedApps, hmi, (view, sources, destinations) => {
         if (stopping) return;
         const key = JSON.stringify([view.count, view.slots, view.climate, sources, destinations]);
@@ -330,7 +350,7 @@ async function run() {
             }
         }
         clients.forEach((client) => send(client, { update: true, state: view }));
-    }, Date.now, registeredApp);
+    }, Date.now, registeredApp, mModeTransport.request);
     let confirmedHeat = {};
     function publishHeat() {
         if (!heatIcons || stopping) return;
@@ -452,6 +472,7 @@ async function run() {
     controller.start();
     startRenderer();
     climate.start();
+    mModeTransport.start();
     scanHeatIcons(undefined, () => stopping).then((planes) => {
         if (stopping) return;
         heatIcons = makeIcons(planes);
@@ -473,6 +494,7 @@ async function run() {
         controller.close();
         hmi.close();
         climate.close();
+        mModeTransport.close();
         appIcons.close();
         if (strip) strip.close();
         if (heatIcons) dropIcons(heatIcons);
