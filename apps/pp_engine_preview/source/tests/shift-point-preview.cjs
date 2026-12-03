@@ -185,7 +185,7 @@ function checkSurroundings(base, current, box) {
 
 function checkParkedPlayback(t, withMhd, spanish = false) {
     const alarm = withMhd ? 7391 : 7200;
-    const features = fixture(t, withMhd ? { thresholds: { rpm: { alarm } } } : undefined);
+    const features = fixture(t, withMhd ? { thresholds: { rpm: { alarm, alarmOff: !spanish } } } : undefined);
     const grid = new MetricGrid(1);
     t.after(() => grid.dispose());
     if (withMhd || spanish) {
@@ -205,7 +205,7 @@ function checkParkedPlayback(t, withMhd, spanish = false) {
     const layout = grid.cards;
     const targets = grid.targets.slice();
     if (withMhd) assert(targets.some((target) => target.id.startsWith('mhd:')));
-    else if (!spanish) preview('engine-parked', baseline);
+    if (!spanish) preview(withMhd ? 'engine-parked-mhd' : 'engine-parked', baseline);
 
     features.select('settings');
     features.action(TOGGLE);
@@ -233,7 +233,7 @@ function checkParkedPlayback(t, withMhd, spanish = false) {
         const image = imageById.get(words[at + 6]);
         assert(image, 'image command references production artwork');
         hashes.push(createHash('sha256').update(image.data).digest('hex'));
-        if (stage === 0 || stage === 7) {
+        if (stage === 0 || stage === 7 || (withMhd && !spanish && process.env.PP_SHIFT_PREVIEW_DIR)) {
             const canvas = rasterize(grid);
             checkSurroundings(baseline, canvas, box);
             const suffix = (withMhd ? '-mhd' : '') + (spanish ? '-es' : '');

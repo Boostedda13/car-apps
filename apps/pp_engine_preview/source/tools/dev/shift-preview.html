@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Shift Encouragement · Engine preview</title>
+  <style>
+    * { box-sizing: border-box; }
+    html { color-scheme: dark; }
+    body { margin: 0; background: #080809; color: white; font: 16px Inter, Roboto, Arial, sans-serif; }
+    main { max-width: 1600px; margin: 0 auto; padding: clamp(12px, 3vw, 48px); }
+    header { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 20px; }
+    h1 { margin: 0; font-size: clamp(21px, 3vw, 34px); }
+    label { display: inline-flex; align-items: center; gap: 10px; padding: 10px 16px; cursor: pointer; background: #18101e;
+            border: 2px solid #b34fff; border-radius: 8px; font-size: 18px; font-weight: 600; }
+    label:focus-within { outline: 3px solid #ffcf58; outline-offset: 3px; }
+    input { width: 22px; height: 22px; accent-color: #b34fff; }
+    #display { position: relative; line-height: 0; background: black; overflow: hidden; border-radius: 6px; }
+    #dashboard { width: 100%; height: auto; }
+    .frame { position: absolute; left: ${left}%; top: ${top}%; width: ${width}%; height: ${height}%; }
+    p { color: #c6c6d0; line-height: 1.4; font-size: 14px; margin: 12px 0; }
+    output { color: white; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <main>
+    <header><h1>Shift Encouragement</h1><label><input id="simulate" type="checkbox" disabled>Simulate</label></header>
+    <div id="display"><img id="dashboard" src="$dashboard" alt="PP DATA Engine page with the MHD strip and live RPM gauge at zero."></div>
+    <p><output id="status" aria-live="off">Off</output> · Standalone Engine preview</p>
+  </main>
+  <script>
+    const simulate = document.querySelector('#simulate');
+    const display = document.querySelector('#display');
+    const statusText = document.querySelector('#status');
+    const order = $order;
+    const duration = $duration;
+    let current = -1;
+    let timer, start;
+    const frames = $pictures.map((src, i) => {
+      const image = new Image();
+      image.className = 'frame';
+      image.hidden = true;
+      image.alt = 'Shift Encouragement frame ' + (i + 1);
+      image.src = src;
+      display.appendChild(image);
+      return image;
+    });
+
+    function show(index) {
+      if (current === index) return;
+      if (current >= 0) frames[current].hidden = true;
+      if (index >= 0) frames[index].hidden = false;
+      current = index;
+      statusText.value = index < 0 ? 'Off' : 'Frame ' + (index + 1) + ' of ' + frames.length;
+    }
+
+    function tick() {
+      const elapsed = performance.now() - start;
+      show(order[Math.floor(elapsed / duration) % order.length]);
+      timer = setTimeout(tick, duration - elapsed % duration);
+    }
+
+    simulate.addEventListener('change', () => {
+      clearTimeout(timer);
+      if (simulate.checked) {
+        start = performance.now();
+        tick();
+      } else {
+        show(-1);
+      }
+    });
+    Promise.all(frames.map(image => image.decode())).then(
+      () => { simulate.disabled = false; },
+      () => { statusText.value = 'Unable to load images'; }
+    );
+  </script>
+</body>
+</html>

@@ -70,6 +70,14 @@ Open `settings-switches-{en,es}-{off,on}.png` to compare the regular Settings la
 
 Compare `engine-parked.png` with `engine-frame-1.png` and `engine-frame-8.png`. The square starts at the upper-left corner of the Engine speed box and ends at the bottom of Boost. Compare the `engine-frame-1-mhd.png` preview to check its clearance below the MHD strip. The tests trace the same eight images up and down across the RPM bands. Check `shift-point-settings-en.png` and `shift-point-settings-es.png` for the toggle in both languages.
 
+To review all eight Shift Encouragement images interactively on a computer, generate the standalone Engine preview. This optional exporter uses Node 24 and Python 3 with Pillow and animated WebP support.
+
+```sh
+python3 tools/dev/shift-preview.py --out "$pp_preview_dir"
+```
+
+Open `shift-encouragement.html` and select **Simulate** to play the images forward and backward at 500 ms per image. Turning it off restores the Engine dashboard. The exporter also writes `shift-encouragement-loop.webp` for viewing the same loop directly.
+
 The deployed runtime is Node 8. Use a separate Node 8 binary when available, keeping Node 24 as the development default. Syntax-check the tracked app and companion JavaScript from the source directory.
 
 ```sh
