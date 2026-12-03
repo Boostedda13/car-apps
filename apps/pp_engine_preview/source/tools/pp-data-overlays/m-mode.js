@@ -4,7 +4,9 @@ const DEFAULT_SETTINGS = Object.freeze({ enabled: false, m1: 'sport', m2: 'sport
 const MODES = ['road', 'sport', 'track'];
 const SETTLE_MS = 300;
 const VERIFY_MS = 1200;
-const PULSE_DEBOUNCE_MS = 150;
+const READ_BUSY = 'read-busy';
+const READ_RETRY_MS = 100;
+const PANEL_PULSE_MS = 250;
 const STARTUP_WINDOW_MS = 8000;
 const MAX_DISPATCH_DELAY_MS = 2500;
 
@@ -34,7 +36,7 @@ function createMMode(onState, requestMode, { setTimeout: set = setTimeout, clear
     let setupSource = null;
     let split = false;
     let panel = [null, null, null];
-    let lastPulse = -Infinity;
+    let firstPanelAt = null;
     let standard = null;
     let startupAt = null;
     let status = 'checking';
@@ -65,6 +67,7 @@ function createMMode(onState, requestMode, { setTimeout: set = setTimeout, clear
     }
 
     function clearIntent() {
+        firstPanelAt = null;
         if (timer !== null) clear(timer);
         timer = null;
         intent = null;
@@ -86,7 +89,6 @@ function createMMode(onState, requestMode, { setTimeout: set = setTimeout, clear
         setupSource = null;
         split = false;
         panel = [null, null, null];
-        lastPulse = -Infinity;
         standard = null;
         startupAt = null;
         status = idleStatus();
@@ -102,13 +104,26 @@ function createMMode(onState, requestMode, { setTimeout: set = setTimeout, clear
         timer = handle;
     }
 
-    function completeRequest(job, success) {
+    function completeRequest(job, result) {
         inFlight = null;
         if (intent !== job) {
             if (intent && timer === null) dispatch(intent);
             return;
         }
-        if (!success) {
+        if (result === READ_BUSY) {
+            // No button request was submitted. Keep this intent in the controller so
+            // configuration changes, newer selections and lost vehicle state can cancel it.
+            job.attempts--;
+            if (job.readDeadline === null) job.readDeadline = job.due + MAX_DISPATCH_DELAY_MS;
+            const remaining = job.readDeadline - clock();
+            if (remaining > 0 && remaining <= MAX_DISPATCH_DELAY_MS) {
+                schedule(job, Math.min(READ_RETRY_MS, remaining), dispatch);
+                return;
+            }
+            result = false;
+        }
+        job.readDeadline = null;
+        if (result === false) {
             clearIntent();
             status = 'request-failed';
             publish();
@@ -132,6 +147,10 @@ function createMMode(onState, requestMode, { setTimeout: set = setTimeout, clear
             publish();
             return;
         }
+        if (job.readDeadline !== null && clock() >= job.readDeadline) {
+            completeRequest(job, false);
+            return;
+        }
         if (mode === job.target) {
             clearIntent();
             status = 'unchanged';
@@ -142,7 +161,7 @@ function createMMode(onState, requestMode, { setTimeout: set = setTimeout, clear
         inFlight = job;
         status = 'requested';
         try {
-            Promise.resolve(requestMode(job.target)).then(result => completeRequest(job, result !== false),
+            Promise.resolve(requestMode(job.target)).then(result => completeRequest(job, result),
                 () => completeRequest(job, false));
         } catch (error) {
             completeRequest(job, false);
@@ -160,7 +179,7 @@ function createMMode(onState, requestMode, { setTimeout: set = setTimeout, clear
             if (!previousWrite) status = 'unchanged';
         } else if (target === 'track') status = 'use-factory-track';
         else {
-            intent = { target, startup, attempts: 0 };
+            intent = { target, startup, attempts: 0, readDeadline: null };
             schedule(intent, SETTLE_MS, dispatch);
         }
     }
@@ -180,18 +199,30 @@ function createMMode(onState, requestMode, { setTimeout: set = setTimeout, clear
         }
     }
 
-    function panelEvent({ button, active: selected }) {
+    function panelEvent({ button, active: selected, afterNeutralAt }) {
         if (setupSource === 'absolute' || ![1, 2].includes(button) || typeof selected !== 'boolean') return;
         const other = 3 - button;
+        const firstSelection = setupSource === null && panel[button] === null && selected;
+        const knownActivation = setupSource === null && panel[button] === false && selected;
+        firstPanelAt = null;
         panel[button] = selected;
         if (selected) {
             panel[other] = false;
             setup(button, true, 'panel');
+            // An explicit inactive→active report for this button establishes its first transition,
+            // even on firmware that has never sent the other button's starting state.
+            if (knownActivation) {
+                startupAt = null;
+                plan(settings[button === 1 ? 'm1' : 'm2']);
+            } else if (firstSelection && settings.enabled && hasLiveState() && Number.isFinite(afterNeutralAt)) {
+                firstPanelAt = afterNeutralAt;
+            }
         } else if (panel[other] === false) setup(0, true, 'panel');
     }
 
     function reportMode(next) {
         if (!MODES.includes(next) || next === mode) return;
+        firstPanelAt = null;
         const previous = mode;
         mode = next;
         if (intent && next === intent.target) {
@@ -256,9 +287,16 @@ function createMMode(onState, requestMode, { setTimeout: set = setTimeout, clear
             } else if (type === 'panel') panelEvent(message);
             else if (type === 'mode') reportMode(message.mode);
             else if (type === 'cluster') reportCluster(message.standard);
-            else if (type === 'pulse' && !setupSource && clock() - lastPulse >= PULSE_DEBOUNCE_MS) {
-                // A pulse alone cannot establish which shortcut is active or whether its state is current.
-                lastPulse = clock();
+            else if (type === 'pulse') {
+                // Only the first explicit selection can need a physical press to corroborate it.
+                const at = firstPanelAt;
+                firstPanelAt = null;
+                const elapsed = clock() - at;
+                if (at !== null && message.afterNeutralAt === at && elapsed >= 0 && elapsed <= PANEL_PULSE_MS &&
+                    setupSource === 'panel' && message.button === active) {
+                    startupAt = null;
+                    plan(settings[active === 1 ? 'm1' : 'm2']);
+                }
             }
         }
         checkStartup();
@@ -292,4 +330,4 @@ function createMMode(onState, requestMode, { setTimeout: set = setTimeout, clear
     };
 }
 
-module.exports = { DEFAULT_SETTINGS, parseSettings, settingPatch, createMMode };
+module.exports = { DEFAULT_SETTINGS, parseSettings, settingPatch, createMMode, PANEL_PULSE_MS, READ_BUSY };

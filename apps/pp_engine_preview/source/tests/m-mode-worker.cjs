@@ -34,7 +34,7 @@ const buttonSchema = () => struct(field('initiator', null, { HMI_HU: 3 }),
     { n: 'reserved', t: 'ArrayF', l: 12, e: { t: 'UInt8' } },
     field('selection', null, { NEUTRAL: 0, ROAD: 1, SPORT: 2, TRACK: 4 }));
 
-function setup({ methodInstead = false, badButton = false, ambiguous = false, getter = false } = {}) {
+function setup({ methodInstead = false, badButton = false, ambiguous = false, getter = false, panelGetter = false } = {}) {
     const configs = {};
     const database = { interfaces: {}, instanceIDs: {} };
     const profile = (name, serviceId, fields) => {
@@ -53,7 +53,7 @@ function setup({ methodInstead = false, badButton = false, ambiguous = false, ge
         [SETUP]: serviceField(0x8018, struct(field('configuration', null, { NONE: 0, M1: 1, M2: 2, INVALID: 3 })), 24),
         [MODE]: serviceField(0x8005, struct(field('other'), field('requestedMode', null, { ROAD: 1, SPORT: 2, TRACK: 3 })), 5),
         [PANEL]: serviceField(0x8007, struct(field('other'), field('mode'),
-            field('spare1'), field('spare2'), field('spare3'), field('panel'))),
+            field('spare1'), field('spare2'), field('spare3'), field('panel')), panelGetter ? 7 : 0),
         [PULSE]: serviceField(0x8001, struct(field('press'), field('qualifier'))),
     });
     profile(CLUSTER, 0xb519, { [KOMB]: serviceField(0x807c, struct(field('view')), 124) });
@@ -81,7 +81,7 @@ function fixture(options = {}) {
     const events = [];
     const calls = [];
     const delays = [];
-    let now = 1000;
+    let now = options.now === undefined ? 1000 : options.now;
     let failInit = options.failInit || 0;
     const native = {
         buildProxy(config, instance) {
@@ -96,9 +96,11 @@ function fixture(options = {}) {
                 },
                 subscribeToAvailability(fn) {
                     this.availability = fn;
-                    fn(true);
+                    if (!options.probe) fn(true);
                 },
+                isAvailable() { return options.probe ? options.probe(name, this) : true; },
                 subscribe({ name: fieldName, onReceive }) {
+                    if (options.onSubscribe) options.onSubscribe(name, fieldName);
                     subscriptions.set(fieldName, onReceive);
                     if (options.initialPower && name === POWER) onReceive(STARTING);
                 },
@@ -135,27 +137,66 @@ function fixture(options = {}) {
     return { worker, rules, proxies, events, calls, delays, live, receive, advance(ms) { now += ms; } };
 }
 
+async function sp18(t, enabledButton = 1) {
+    const { createMMode } = require('../tools/pp-data-overlays/m-mode');
+    const state = createMMode(() => {}, (mode) => f.worker.command(mode));
+    const f = fixture({ now: Date.now(), emit: state.event });
+    const settings = { enabled: true, m1: enabledButton === 1 ? 'sport' : 'road',
+        m2: enabledButton === 2 ? 'sport' : 'road' };
+    state.configure(settings);
+    await f.worker.start();
+    f.receive(POWER, VEHICLE, STARTING);
+    function panel(code) {
+        // Decoded fields used from the G82 0x8007 frame 03 01 0f ff 0f <panel> ...
+        f.receive(DRIVE, PANEL, { other: 3, mode: 1, spare1: 15, spare2: 255, spare3: 15, panel: code });
+    }
+    const pulse = (press, qualifier = 1) => f.receive(DRIVE, PULSE, { press, qualifier });
+    function tick(ms) { f.advance(ms); t.mock.timers.tick(ms); }
+    return { state, f, settings, panel, pulse, tick,
+        close() { state.close(); return f.worker.close(); } };
+}
+
 function deferred() {
     let finish;
     const promise = new Promise((resolve) => { finish = resolve; });
     return { promise, finish };
 }
 
-if (process.env.PP_MODE_WORKER_FIXTURE === 'signal') {
+const childFixture = process.env.PP_MODE_WORKER_FIXTURE;
+if (['signal', 'missing-database', 'cluster-read'].includes(childFixture)) {
     const Module = require('node:module');
     const actual = Module._load;
-    const { database, generate } = setup();
+    const holdCluster = childFixture === 'cluster-read';
+    const { database, generate } = setup({ getter: holdCluster });
+    const subscriptions = {};
+    const clusterReply = deferred();
+    if (holdCluster) process.on('message', (message) => {
+        if (message.releaseCluster) clusterReply.finish({ view: 1 });
+    });
     const native = {
         buildProxy(config) {
             return {
                 init() {},
                 subscribeToAvailability(fn) { fn(true); },
                 subscribe({ name, onReceive }) {
+                    subscriptions[name] = onReceive;
                     if (name === VEHICLE) onReceive(STARTING);
-                    if (name === SETUP) onReceive({ configuration: 'M1' });
+                    if (name === SETUP && !holdCluster) onReceive({ configuration: 'M1' });
                     if (name === MODE) onReceive({ other: 0, requestedMode: 'ROAD' });
                 },
+                getValue(field) {
+                    if (field !== KOMB) throw Error('no getter sample');
+                    const panel = (code) => ({ other: 3, mode: 1, spare1: 15, spare2: 255, spare3: 15, panel: code });
+                    subscriptions[PULSE]({ press: 0, qualifier: 1 });
+                    subscriptions[PANEL](panel(0));
+                    subscriptions[PANEL](panel(5));
+                    setTimeout(() => subscriptions[PULSE]({ press: 1, qualifier: 1 }), 10);
+                    return clusterReply.promise;
+                },
                 setValue(_, payload) {
+                    if (holdCluster && payload.selection === 'SPORT') {
+                        subscriptions[MODE]({ other: 0, requestedMode: 'SPORT' });
+                    }
                     return new Promise((resolve, reject) => process.send({ fixtureButton: payload.selection },
                         (error) => error ? reject(error) : resolve()));
                 },
@@ -165,7 +206,10 @@ if (process.env.PP_MODE_WORKER_FIXTURE === 'signal') {
     };
     Module._load = function (file, parent, main) {
         if (file === './navigation-worker' && parent && parent.filename === WORKER_FILE) {
-            return { loadDatabase: async () => database, generateConfigs: generate };
+            return { loadDatabase: async () => {
+                if (childFixture === 'missing-database') throw Error('fixture database is not ready');
+                return database;
+            }, generateConfigs: generate };
         }
         if (file === '/usr/lib/someip.node') return native;
         return actual.call(Module, file, parent, main);
@@ -303,6 +347,259 @@ if (process.env.PP_MODE_WORKER_FIXTURE === 'signal') {
         } finally { await f.worker.close(); }
     });
 
+    test('a temporarily rejected notifier can supply its first baseline without restarting providers', async () => {
+        const attempts = [];
+        const f = fixture({ onSubscribe(name, field) {
+            attempts.push(field);
+            if (name === POWER && field === VEHICLE && attempts.filter((entry) => entry === field).length === 1) {
+                throw Error('startup notifier registration unavailable');
+            }
+        } });
+        try {
+            await f.worker.start();
+            const power = f.proxies.get(POWER);
+            assert.equal(power.subscriptions.has(VEHICLE), false);
+            assert.ok(!f.events.some((event) => event.ready));
+            f.advance(5000);
+            f.worker.tick();
+            await new Promise(setImmediate);
+            assert.equal(f.proxies.get(POWER), power);
+            assert.equal(power.subscriptions.has(VEHICLE), true);
+            f.live();
+            assert.ok(f.events.some((event) => event.ready));
+            f.advance(5000);
+            f.worker.tick();
+            await new Promise(setImmediate);
+            assert.equal(attempts.filter((entry) => entry === VEHICLE).length, 2);
+            assert.equal(attempts.filter((entry) => entry === SETUP).length, 1);
+            assert.deepEqual(f.calls, []);
+        } finally { await f.worker.close(); }
+    });
+
+    test('a stuck startup getter cannot keep the worker healthy or publish after retirement', async () => {
+        const entered = deferred();
+        const reply = deferred();
+        const f = fixture({ getter: true, initialPower: true, read(name, field) {
+            if (name === DRIVE && field === MODE) {
+                entered.finish();
+                return reply.promise;
+            }
+            if (field === SETUP) return { configuration: 'NONE' };
+            return {};
+        } });
+        const starting = f.worker.start();
+        try {
+            await entered.promise;
+            f.advance(7900);
+            assert.equal(f.worker.tick(), true);
+            f.advance(100);
+            assert.equal(f.worker.tick(), false);
+        } finally {
+            const closing = f.worker.close();
+            reply.finish({ other: 0, requestedMode: 'ROAD' });
+            await Promise.all([starting, closing]);
+        }
+        assert.ok(!f.events.some((event) => event.type === 'mode'));
+        assert.deepEqual(f.calls, []);
+    });
+
+    test('already-offered providers use the startup probe and newer availability wins', async () => {
+        const f = fixture({ probe(name, proxy) {
+            if (name === DRIVE) proxy.availability(false);
+            return true;
+        } });
+        try {
+            await f.worker.start();
+            f.live();
+            assert.ok(!f.events.some((event) => event.ready), 'a newer DRIVE offline report wins over an earlier probe');
+            f.proxies.get(DRIVE).availability(true);
+            f.receive(DRIVE, SETUP, { configuration: 'NONE' });
+            f.receive(DRIVE, MODE, { other: 0, requestedMode: 'ROAD' });
+            assert.ok(f.events.some((event) => event.ready), 'POWER was already offered and supplied no initial callback');
+            await f.worker.command('sport');
+            assert.deepEqual(f.calls.map(({ payload }) => payload.selection), ['SPORT', 'NEUTRAL']);
+        } finally { await f.worker.close(); }
+    });
+
+    test('a saved M1/M2 link recovers a missing startup mode without a settings toggle', async (t) => {
+        const { EventEmitter } = require('node:events');
+        const { defaults } = require('../tools/pp-data-overlays/config');
+        const { createController } = require('../tools/pp-data-overlays/service');
+        const createTransport = require('../tools/pp-data-overlays/m-mode-transport');
+        t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 1000 });
+        let modeAvailable = false;
+        const child = new EventEmitter();
+        const f = fixture({ getter: true, initialPower: true,
+            read(name, field) {
+                if (field === MODE && modeAvailable) return { other: 0, requestedMode: 'ROAD' };
+                if (field === SETUP) return { configuration: 'NONE' };
+                if (name === CLUSTER) return { view: 1 };
+                throw Error('BMW mode getter still starting');
+            },
+            emit(event) { child.emit('message', { event }); },
+            onWrite({ selection }) {
+                if (selection !== 'NEUTRAL') f.receive(DRIVE, MODE, { other: 0, requestedMode: selection });
+            },
+        });
+        child.connected = true;
+        child.disconnect = () => { child.connected = false; child.emit('close'); };
+        child.kill = () => child.disconnect();
+        child.send = ({ id, mode }, done) => {
+            done();
+            f.worker.command(mode).then(() => child.emit('message', { id, ok: true }),
+                (error) => child.emit('message', { id, error: error.message }));
+        };
+        const saved = defaults();
+        saved.mMode = { ...saved.mMode, enabled: true, m1: 'sport', m2: 'road', off: 'sport' };
+        const controller = createController(saved, () => assert.fail('recovery must not rewrite saved settings'),
+            async () => [], {}, () => {}, Date.now, undefined, (mode) => transport.request(mode));
+        const transport = createTransport(controller.mModeEvent, controller.mModeDisconnected, () => child);
+        t.after(async () => { controller.close(); transport.close(); await f.worker.close(); });
+        controller.start();
+        transport.start();
+        await f.worker.start();
+        assert.equal(controller.view().mMode.settings.enabled, true);
+        assert.equal(controller.view().mMode.mode, null);
+
+        modeAvailable = true;
+        // The unchanged BMW ROAD state may have no notifier after the missed first read.
+        for (let i = 0; i < 6 && !controller.view().mMode.mode; i++) {
+            f.advance(2000);
+            t.mock.timers.tick(2000);
+            f.worker.tick();
+            await new Promise(setImmediate);
+        }
+        assert.equal(controller.view().mMode.mode, 'road');
+        assert.equal(controller.view().mMode.active, 0);
+        assert.deepEqual(f.calls, [], 'restoring the initial setup does not request its mapping');
+
+        for (const [configuration, expected] of [['M1', 'SPORT'], ['M2', 'ROAD']]) {
+            f.receive(DRIVE, SETUP, { configuration });
+            t.mock.timers.tick(300);
+            await new Promise(setImmediate);
+            assert.deepEqual(f.calls.slice(-2).map(({ payload }) => payload.selection), [expected, 'NEUTRAL']);
+        }
+        assert.equal(f.calls.length, 4, 'each real setup change issues one press and release');
+    });
+
+    test('a verified panel button edge uses mode from its own frame without waiting for the other button', async (t) => {
+        const { createMMode } = require('../tools/pp-data-overlays/m-mode');
+        t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
+        const state = createMMode(() => {}, (mode) => f.worker.command(mode));
+        const f = fixture({ emit: state.event });
+        t.after(async () => { state.close(); await f.worker.close(); });
+        state.configure({ enabled: true });
+        await f.worker.start();
+        const panel = (mode, button) => ({ other: 0, mode, spare1: 0, spare2: 0, spare3: 0, panel: button });
+        f.receive(POWER, VEHICLE, STARTING);
+        // An already-selected M2 is the first setup report after startup.
+        f.receive(DRIVE, PANEL, panel(1, 7));
+        t.mock.timers.tick(300);
+        await new Promise(setImmediate);
+        assert.deepEqual(f.calls, []);
+
+        f.proxies.get(DRIVE).availability(false);
+        f.proxies.get(DRIVE).availability(true);
+        f.receive(DRIVE, PANEL, panel(0, 6)); // BMW reports M1 inactive, mode still unknown.
+        f.receive(DRIVE, PANEL, panel(1, 5)); // First ROAD report and verified M1 activation share a frame.
+        t.mock.timers.tick(300);
+        await new Promise(setImmediate);
+        assert.deepEqual(f.calls.map(({ payload }) => payload.selection), ['SPORT', 'NEUTRAL']);
+    });
+
+    test('first SP18 activation after a neutral panel uses the corroborated button mapping', async (t) => {
+        t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
+        for (const button of [1, 2]) {
+            const run = await sp18(t, button);
+            try {
+                run.pulse(0);
+                run.panel(0);
+                run.panel(button === 1 ? 5 : 7);
+                assert.deepEqual(run.f.calls, []);
+                run.tick(10); // Captured panel report leads the physical M-button notifier.
+                run.pulse(1);
+                run.tick(300);
+                await new Promise(setImmediate);
+                assert.deepEqual(run.f.calls.map(({ payload }) => payload.selection), ['SPORT', 'NEUTRAL']);
+                assert.equal(run.state.view().active, button);
+            } finally { await run.close(); }
+        }
+    });
+
+    test('a recovered panel getter is a baseline even with a physical pulse nearby', async (t) => {
+        const { createMMode } = require('../tools/pp-data-overlays/m-mode');
+        t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
+        const state = createMMode(() => {}, (mode) => f.worker.command(mode));
+        let panelReads = 0;
+        const panel = (code) => ({ other: 3, mode: 1, spare1: 15, spare2: 255, spare3: 15, panel: code });
+        const f = fixture({ initialPower: true, getter: true, panelGetter: true, emit: state.event,
+            read(name, field) {
+                if (name === DRIVE && field === PANEL && ++panelReads > 1) return panel(5);
+                throw Error('initial status unavailable');
+            } });
+        t.after(async () => { state.close(); await f.worker.close(); });
+        state.configure({ enabled: true });
+        await f.worker.start();
+        f.receive(DRIVE, PULSE, { press: 0, qualifier: 1 });
+        f.receive(DRIVE, PANEL, panel(0));
+        f.advance(5000);
+        t.mock.timers.tick(5000);
+        f.worker.tick();
+        await new Promise(setImmediate);
+        assert.equal(panelReads, 2);
+        f.advance(10);
+        t.mock.timers.tick(10);
+        f.receive(DRIVE, PULSE, { press: 1, qualifier: 1 });
+        t.mock.timers.tick(300);
+        await new Promise(setImmediate);
+        assert.equal(state.view().active, 1);
+        assert.deepEqual(f.calls, []);
+    });
+
+    test('a pulse cannot actuate a first panel selection with incomplete or obsolete evidence', async (t) => {
+        t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
+        const cases = {
+            'pulse without panel': (run) => { run.pulse(0); run.pulse(1); },
+            'first active report alone': (run) => { run.pulse(0); run.panel(5); run.pulse(1); },
+            'panel without a qualified press': (run) => { run.pulse(0); run.panel(0); run.panel(5); run.pulse(1, 0); },
+            'press without release': (run) => { run.panel(0); run.panel(5); run.pulse(1); },
+            'expired panel': (run) => { run.pulse(0); run.panel(0); run.panel(5); run.tick(1000); run.pulse(1); },
+            'delayed IPC delivery': (run) => {
+                run.pulse(0); run.panel(0); run.panel(5);
+                run.f.advance(10); t.mock.timers.tick(1000); run.pulse(1);
+            },
+            'repeat of an already-selected M1': (run) => {
+                run.panel(5); run.pulse(0); run.panel(0); run.panel(5); run.pulse(1);
+            },
+            'previous connection': (run) => {
+                run.pulse(0); run.panel(0); run.panel(5);
+                const drive = run.f.proxies.get(DRIVE);
+                drive.availability(false); drive.availability(true);
+                run.panel(5); run.pulse(0); run.pulse(1);
+            },
+            'intervening settings change': (run) => {
+                run.pulse(0); run.panel(0); run.panel(5);
+                run.state.configure({ ...run.settings, enabled: false });
+                run.state.configure(run.settings);
+                run.pulse(1);
+            },
+            'absolute setup takes precedence': (run) => {
+                run.pulse(0); run.panel(0);
+                run.f.receive(DRIVE, SETUP, { configuration: 'NONE' });
+                run.panel(5); run.pulse(1);
+            },
+        };
+        for (const [label, sequence] of Object.entries(cases)) {
+            const run = await sp18(t);
+            try {
+                sequence(run);
+                run.tick(600);
+                await new Promise(setImmediate);
+                assert.deepEqual(run.f.calls, [], label);
+            } finally { await run.close(); }
+        }
+    });
+
     test('the hold deadline counts press time and release is attempted even when press rejects and close drains', async () => {
         const pressed = deferred();
         const waiting = deferred();
@@ -330,6 +627,54 @@ if (process.env.PP_MODE_WORKER_FIXTURE === 'signal') {
         await close;
         assert.deepEqual(f.calls.map(({ payload }) => payload.selection), ['SPORT', 'NEUTRAL']);
         assert.ok(Array.from(f.proxies.values()).every(({ closed }) => closed));
+    });
+
+    test('a failed firmware database load exits so the parent can retry discovery', { timeout: 4500 }, async (t) => {
+        const child = fork(__filename, [], {
+            env: { ...process.env, PP_MODE_WORKER_FIXTURE: 'missing-database' },
+            stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+        });
+        t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); });
+        const unexpectedHeartbeat = new Promise((_, reject) => {
+            child.on('message', (message) => {
+                if (message.pulse) reject(Error('failed bootstrap still sends healthy heartbeats'));
+            });
+        });
+        const [code, signal] = await Promise.race([once(child, 'exit'), unexpectedHeartbeat]);
+        assert.equal(signal, null);
+        assert.notEqual(code, 0);
+    });
+
+    test('a corroborated first M1 press waits for a concurrent cluster read across real IPC', { timeout: 5000 }, async (t) => {
+        const { createMMode } = require('../tools/pp-data-overlays/m-mode');
+        const createTransport = require('../tools/pp-data-overlays/m-mode-transport');
+        const child = fork(__filename, [], {
+            env: { ...process.env, PP_MODE_WORKER_FIXTURE: 'cluster-read' }, execArgv: [], silent: true,
+        });
+        const transport = createTransport((event) => state.event(event), () => state.disconnected(), () => child);
+        const state = createMMode(() => {}, transport.request);
+        t.after(() => { state.close(); transport.close(); if (child.exitCode === null) child.kill('SIGKILL'); });
+        const writes = [];
+        let busy = false;
+        const complete = new Promise((resolve, reject) => {
+            child.once('error', reject);
+            child.once('exit', () => reject(Error('fixture exited before the release')));
+            child.on('message', (message) => {
+                if (message.error) { reject(Error(message.error)); return; }
+                if (message.result === 'read-busy') {
+                    busy = true;
+                    child.send({ releaseCluster: true });
+                }
+                if (message.fixtureButton) writes.push(message.fixtureButton);
+                if (message.fixtureButton === 'NEUTRAL') resolve();
+            });
+        });
+        state.configure({ enabled: true });
+        transport.start();
+        await complete;
+        assert.equal(busy, true);
+        assert.deepEqual(writes, ['SPORT', 'NEUTRAL']);
+        assert.equal(state.view().mode, 'sport');
     });
 
     test('SIGTERM during a pulse drains the release before the process exits', { timeout: 4500 }, async (t) => {

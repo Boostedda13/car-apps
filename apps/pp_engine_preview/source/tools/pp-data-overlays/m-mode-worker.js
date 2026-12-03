@@ -1,6 +1,7 @@
 'use strict';
 
 const { loadDatabase, generateConfigs } = require('./navigation-worker');
+const { PANEL_PULSE_MS, READ_BUSY } = require('./m-mode');
 
 const DRIVE = 'de.bmw.infotainment.misc.MDrive';
 const POWER = 'de.bmw.infrastructure.VehicleCondition';
@@ -12,6 +13,9 @@ const CALL_MS = 450;
 const PULSE_REARM_MS = 1000;
 const INIT_RETRY_MS = 750;
 const HEARTBEAT_MS = 2000;
+const BASELINE_RETRY_MS = 5000;
+const MAX_SUBSCRIPTION_RETRY_MS = 60000;
+const READ_STALL_MS = 8000;
 const WAKE_GAP_MS = 15000;
 const MAX_MESSAGES = 16;
 const PARKED_CONDITIONS = [1, 2, 3, 5];
@@ -236,13 +240,25 @@ function createModeWorker(database, native, emit, options = {}) {
     const pulseClock = options.pulseClock || monotonic;
     const endpoints = new Map();
     const snapshot = new Map();
+    const reading = new Set();
     let ready = false;
     let stopped = false;
     let starting;
     let inFlight;
     let pressReleased = false;
+    let lastPanel = null;
+    let panelPress = null;
     let lastPulse = -Infinity;
     let lastTick = clock();
+    let nextBaselineRead = lastTick + BASELINE_RETRY_MS;
+
+    // Discovery and read-only native calls can stall while the JS heartbeat still runs.
+    async function monitor(operation) {
+        const call = { started: clock() };
+        reading.add(call);
+        try { return await operation(); }
+        finally { reading.delete(call); }
+    }
 
     function send(event) {
         if (!stopped) emit(event);
@@ -264,16 +280,17 @@ function createModeWorker(database, native, emit, options = {}) {
         }
     }
 
-    function update(event, key = event.type) {
+    function update(event, key = event.type, liveEvent = event) {
         const previous = snapshot.get(key);
         if (previous && Object.keys(event).every((field) => previous[field] === event[field])) return;
         snapshot.set(key, event);
-        if (ready) send(event);
+        if (ready) send(liveEvent);
     }
 
     function clearDrive() {
         snapshot.delete('setup');
         snapshot.delete('mode');
+        lastPanel = panelPress = null;
         pressReleased = false;
         lastPulse = -Infinity;
         const endpoint = endpoints.get(DRIVE);
@@ -302,7 +319,6 @@ function createModeWorker(database, native, emit, options = {}) {
     function read(name, signal, input, initial = false) {
         if (stopped) return;
         const [first, second] = signal.read.map((decoder) => decoder(input));
-        let mode;
         if (name === 'vehicleConditionNoCrc') {
             if (!signal.valid(input) || (first !== 10 && !PARKED_CONDITIONS.includes(first))) {
                 unknownPower();
@@ -329,28 +345,62 @@ function createModeWorker(database, native, emit, options = {}) {
         } else if (!snapshot.get('vehicle') || !snapshot.get('vehicle').awake) {
             return;
         } else if (name === 'statusMConfigurationMDrive') {
-            if (first !== null && first <= 2) update({ type: 'setup', active: first, split: true });
+            if (first !== null && first <= 2) {
+                panelPress = null;
+                update({ type: 'setup', active: first, split: true });
+            }
         } else if (name === 'statusMDriveThree') {
-            mode = driverMode(first);
+            const mode = driverMode(first);
+            if (mode && (!initial || !snapshot.has('mode'))) update({ type: 'mode', mode });
         } else if (name === 'controlDisplayMSystems') {
-            mode = first !== null && first >= 1 && first <= 6 ? driverMode(Math.ceil(first / 2)) : null;
+            const mode = first !== null && first >= 1 && first <= 6 ? driverMode(Math.ceil(first / 2)) : null;
+            // The mode and M-button panel belong to the same report. Resolve the mode before its edge.
+            if (mode && (!initial || !snapshot.has('mode'))) update({ type: 'mode', mode });
+            // Zero means the panel is idle. It says nothing about which setup is active.
+            const afterNeutral = !initial && ready && lastPanel === 0 && mode !== null;
+            if (!initial || lastPanel === null) {
+                if (lastPanel !== second) panelPress = null;
+                lastPanel = second;
+            }
             if ([5, 6, 7, 8].includes(second)) {
                 const event = { type: 'panel', button: second < 7 ? 1 : 2, active: second === 5 || second === 7 };
                 const prior = snapshot.get('setup');
-                if (!prior || prior.type !== 'setup') update(event, 'setup');
+                if (!prior || (!initial && prior.type !== 'setup')) {
+                    let liveEvent = event;
+                    if (afterNeutral && event.active) {
+                        panelPress = { button: event.button, afterNeutralAt: clock() };
+                        liveEvent = Object.assign({}, event, panelPress);
+                    }
+                    // Cached state replay must never carry a previous press.
+                    update(event, 'setup', liveEvent);
+                }
             }
         } else if (name === 'statusMDriveTwo') {
+            if (first !== 0 && (initial || first !== 1 || second !== 1)) panelPress = null;
             if (first === 0) pressReleased = true;
             else if (!initial && first === 1 && second === 1 && pressReleased && clock() - lastPulse >= PULSE_REARM_MS) {
                 pressReleased = false;
                 lastPulse = clock();
-                if (ready) send({ type: 'pulse' });
+                if (ready) {
+                    const age = panelPress && lastPulse - panelPress.afterNeutralAt;
+                    send(panelPress && age >= 0 && age <= PANEL_PULSE_MS
+                        ? Object.assign({ type: 'pulse' }, panelPress) : { type: 'pulse' });
+                }
+                panelPress = null;
             }
         }
-        if (mode) update({ type: 'mode', mode });
     }
 
-    async function refresh(endpoint) {
+    function needsBaseline(name) {
+        const vehicle = snapshot.get('vehicle');
+        if (name === 'vehicleConditionNoCrc') return !vehicle;
+        if (!vehicle || !vehicle.awake) return false;
+        if (name === 'statusMConfigurationMDrive') return !snapshot.has('setup');
+        if (name === 'statusMDriveThree') return !snapshot.has('mode');
+        return name === 'controlDisplayMSystems' && (!snapshot.has('mode') || !snapshot.has('setup'));
+    }
+
+    async function refresh(endpoint, missingOnly = false) {
         if (inFlight) { endpoint.refreshPending = true; return; }
         if (stopped || !endpoint.online || !endpoint.subscribed || endpoint.refreshing) return;
         endpoint.refreshPending = false;
@@ -359,10 +409,12 @@ function createModeWorker(database, native, emit, options = {}) {
         try {
             for (const [name, signal] of Object.entries(endpoint.subscribed)) {
                 if (stopped || !endpoint.online || endpoint.connection !== connection) return;
-                if (!signal.getter || endpoint.observed.has(name)) continue;
+                if (!signal.getter || (missingOnly ? !needsBaseline(name) : endpoint.observed.has(name))) continue;
+                const revision = endpoint.observed.get(name);
                 try {
-                    const sample = await run(() => endpoint.proxy.getValue(name, CALL_MS));
-                    if (!stopped && endpoint.online && endpoint.connection === connection && !endpoint.observed.has(name)) {
+                    const sample = await monitor(() => run(() => endpoint.proxy.getValue(name, CALL_MS)));
+                    if (!stopped && endpoint.online && endpoint.connection === connection &&
+                        endpoint.observed.get(name) === revision && (!missingOnly || needsBaseline(name))) {
                         read(name, signal, sample, true);
                     }
                 } catch (error) { /* A live notifier can still supply this read-only field. */ }
@@ -376,18 +428,52 @@ function createModeWorker(database, native, emit, options = {}) {
         }
     }
 
+    async function subscribeFields(endpoint) {
+        if (stopped || endpoint.subscribing) return;
+        endpoint.subscribing = true;
+        const { name, proxy, signals } = endpoint;
+        const subscribed = endpoint.subscribed || {};
+        try {
+            for (const [field, signal] of Object.entries(signals)) {
+                if (stopped || endpoints.get(name) !== endpoint) return;
+                if (subscribed[field]) continue;
+                try {
+                    await monitor(() => run(() => proxy.subscribe({ name: field, onReceive(value) {
+                        if (stopped || !endpoint.online || endpoints.get(name) !== endpoint) return;
+                        endpoint.observed.set(field, (endpoint.observed.get(field) || 0) + 1);
+                        read(field, signal, value);
+                    } })));
+                    subscribed[field] = signal;
+                } catch (error) { /* Retry only failed subscriptions on an offered provider. */ }
+            }
+            const known = Object.keys(subscribed);
+            const hasSetup = known.some((field) => ['statusMConfigurationMDrive', 'controlDisplayMSystems', 'statusMDriveTwo'].includes(field));
+            const hasMode = known.some((field) => ['controlDisplayMSystems', 'statusMDriveThree'].includes(field));
+            endpoint.subscribed = subscribed;
+            endpoint.operational = name === DRIVE
+                ? endpoint.command !== null && typeof proxy[endpoint.command.operation] === 'function' && hasSetup && hasMode
+                : known.length > 0;
+            endpoint.subscribeAt = known.length === Object.keys(signals).length ? Infinity : clock() + endpoint.backoff;
+            endpoint.backoff = Math.min(MAX_SUBSCRIPTION_RETRY_MS, endpoint.backoff * 2);
+            report();
+        } finally { endpoint.subscribing = false; }
+    }
+
     async function attach(name, spec, config) {
         if (!config || Number(config.serviceId) !== SERVICES[name].id || !config.version ||
             Number(config.version.major) !== 1 || idOf((config.instances || {})[spec.instance]) !== 1) return;
         const signals = signalsOf(name, config, spec);
         if (!Object.keys(signals).length) return;
-        const proxy = await run(() => native.buildProxy(config, spec.instance));
-        const endpoint = { proxy, online: false, operational: false, connection: 0,
-            command: commandFor(config, spec), observed: new Set() };
+        const proxy = await monitor(() => run(() => native.buildProxy(config, spec.instance)));
+        const endpoint = { name, proxy, signals, online: false, operational: false, connection: 0,
+            subscribeAt: Infinity, backoff: BASELINE_RETRY_MS,
+            command: commandFor(config, spec), observed: new Map() };
         endpoints.set(name, endpoint);
         if (stopped) return;
-        const subscribed = {};
+        let availabilityReported = false;
         const changeAvailability = (available) => {
+            if (endpoints.get(name) !== endpoint || typeof available !== 'boolean') return;
+            availabilityReported = true;
             const online = available === true && !stopped;
             if (online === endpoint.online) return;
             endpoint.online = online;
@@ -401,28 +487,15 @@ function createModeWorker(database, native, emit, options = {}) {
             report();
             if (online) refresh(endpoint);
         };
-        await run(() => proxy.init());
+        await monitor(() => run(() => proxy.init()));
         if (typeof proxy.subscribeToAvailability !== 'function') return;
-        await run(() => proxy.subscribeToAvailability(changeAvailability));
-        for (const [field, signal] of Object.entries(signals)) {
-            if (stopped) return;
-            try {
-                await run(() => proxy.subscribe({ name: field, onReceive(value) {
-                    if (stopped || !endpoint.online) return;
-                    endpoint.observed.add(field);
-                    read(field, signal, value);
-                } }));
-                subscribed[field] = signal;
-            } catch (error) { /* One unsupported field must not prevent another profile from working. */ }
+        await monitor(() => run(() => proxy.subscribeToAvailability(changeAvailability)));
+        // Some bindings notify only future changes. Read an already-offered provider on attachment.
+        if (!availabilityReported && typeof proxy.isAvailable === 'function') {
+            const offered = await monitor(() => run(() => proxy.isAvailable())).catch(() => undefined);
+            if (!availabilityReported) changeAvailability(offered);
         }
-        const known = Object.keys(subscribed);
-        const hasSetup = known.some((field) => ['statusMConfigurationMDrive', 'controlDisplayMSystems', 'statusMDriveTwo'].includes(field));
-        const hasMode = known.some((field) => ['controlDisplayMSystems', 'statusMDriveThree'].includes(field));
-        endpoint.subscribed = subscribed;
-        endpoint.operational = name === DRIVE
-            ? endpoint.command !== null && typeof proxy[endpoint.command.operation] === 'function' && hasSetup && hasMode
-            : known.length > 0;
-        report();
+        await subscribeFields(endpoint);
         await refresh(endpoint);
     }
 
@@ -433,18 +506,22 @@ function createModeWorker(database, native, emit, options = {}) {
             if (!spec) continue;
             let config;
             try {
-                const generated = await generate(database, { [name]: spec.rule });
+                const generated = await monitor(() => generate(database, { [name]: spec.rule }));
                 config = generated && generated[name];
-            } catch (error) { continue; }
+            } catch (error) {
+                if (name !== CLUSTER) throw error;
+                continue;
+            }
             for (let attempt = 0; attempt < 2 && !stopped; attempt++) {
                 try { await attach(name, spec, config); break; }
                 catch (error) {
                     const failed = endpoints.get(name);
                     endpoints.delete(name);
                     if (failed && typeof failed.proxy.shutdown === 'function') {
-                        await run(() => failed.proxy.shutdown()).catch(() => {});
+                        await monitor(() => run(() => failed.proxy.shutdown())).catch(() => {});
                     }
                     if (!stopped && attempt === 0) await wait(INIT_RETRY_MS);
+                    else if (!stopped && name !== CLUSTER) throw error;
                 }
             }
         }
@@ -496,9 +573,10 @@ function createModeWorker(database, native, emit, options = {}) {
         },
         command(mode) {
             if (!has(REQUEST_CODES, mode)) return Promise.reject(new Error('Unsupported BMW M Mode request'));
-            if (stopped || inFlight || Array.from(endpoints.values()).some((endpoint) => endpoint.refreshing)) {
+            if (stopped || inFlight) {
                 return Promise.reject(new Error('BMW M Mode worker is busy or stopped'));
             }
+            if (Array.from(endpoints.values()).some((endpoint) => endpoint.refreshing)) return Promise.resolve(READ_BUSY);
             const request = pressButton(mode);
             inFlight = request;
             const clear = () => {
@@ -513,8 +591,21 @@ function createModeWorker(database, native, emit, options = {}) {
         },
         tick() {
             const now = clock();
+            for (const call of reading) {
+                if (now - call.started >= READ_STALL_MS || now < call.started) return false;
+            }
             if (now - lastTick > WAKE_GAP_MS) unknownPower();
             lastTick = now;
+            if (!stopped && !inFlight && now >= nextBaselineRead) {
+                nextBaselineRead = now + BASELINE_RETRY_MS;
+                for (const endpoint of endpoints.values()) {
+                    if (!endpoint.online || endpoint.subscribing || endpoint.refreshing) continue;
+                    if (now >= endpoint.subscribeAt) {
+                        subscribeFields(endpoint).then(() => refresh(endpoint, true));
+                    } else if (endpoint.operational) refresh(endpoint, true);
+                }
+            }
+            return true;
         },
         async close() {
             stopped = true;
@@ -557,8 +648,13 @@ function main() {
         drain();
     }
 
+    const started = Date.now();
     const heartbeat = setInterval(() => {
-        if (runtime) runtime.tick();
+        if (runtime ? !runtime.tick() : Date.now() - started >= READ_STALL_MS) {
+            console.warn('PP DATA M Mode: firmware discovery or read stalled');
+            finish(1);
+            return;
+        }
         if (!overflow) send({ pulse: true });
     }, HEARTBEAT_MS);
 
@@ -569,26 +665,27 @@ function main() {
     }).catch((error) => {
         console.warn('PP DATA M Mode:', error.message);
         send({ event: { type: 'availability', ready: false } });
+        finish(1);
     });
 
     process.on('message', (message) => {
         if (!message || !Number.isSafeInteger(message.id) || closing) return;
         const id = message.id;
         if (!runtime || overflow) { send({ id, error: 'BMW M Mode is unavailable' }); return; }
-        runtime.command(message.mode).then(() => send({ id, ok: true }), (error) =>
+        runtime.command(message.mode).then((result) => send(result === READ_BUSY ? { id, result } : { id, ok: true }), (error) =>
             send({ id, error: String(error.message).slice(0, 180) }));
     });
-    function finish() {
+    function finish(code = 0) {
         if (closing) return;
         closing = true;
         clearInterval(heartbeat);
         queue.length = 0;
         const close = runtime ? runtime.close() : load;
-        close.then(() => process.exit(0), () => process.exit(1));
+        close.then(() => process.exit(code), () => process.exit(1));
     }
-    process.once('disconnect', finish);
-    process.once('SIGTERM', finish);
-    process.once('SIGINT', finish);
+    process.once('disconnect', () => finish());
+    process.once('SIGTERM', () => finish());
+    process.once('SIGINT', () => finish());
 }
 
 if (require.main === module) main();

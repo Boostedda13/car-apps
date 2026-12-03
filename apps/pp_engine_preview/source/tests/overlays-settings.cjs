@@ -4,17 +4,31 @@ const assert = require('assert');
 const { EventEmitter } = require('events');
 const fs = require('fs');
 const path = require('path');
+const test = require('node:test');
 const Overlays = require('../package/data/overlays');
 const { PAGES } = require('../package/data/catalog');
+const { translator } = require('../package/data/language');
 const { Canvas } = require('../package/renderer/kit/canvas');
 const { ContentGrid } = require('../package/renderer/pages');
 const { bindControls, MAX_CONTROLS } = require('../package/renderer/tab-controls');
-const { play } = require('../package/renderer/kit/record');
+const { play, dropImage } = require('../package/renderer/kit/record');
+const { OVERLAY_COLORS } = require('../package/renderer/theme');
+const { PP_DATA_ICON, loadIcon } = require('../tools/pp-data-overlays/app-icons');
+const { SCREENS } = require('../tools/pp-data-overlays/config');
+const { encodePreview } = require('../tools/pp-data-overlays/service');
 
 const socket = new EventEmitter();
 const requests = [];
 socket.setEncoding = () => {};
-socket.write = (line) => requests.push(JSON.parse(line));
+let ppPreview;
+socket.write = (line) => {
+    const request = JSON.parse(line);
+    if (request.op === 'previews') {
+        for (const id of request.ids) {
+            deliver({ preview: { seq: request.seq, id, image: id === 'pp_engine_preview' ? ppPreview : null } });
+        }
+    } else requests.push(request);
+};
 socket.destroy = () => { socket.destroyed = true; };
 const overlays = new Overlays(() => socket);
 const grid = new ContentGrid(1);
@@ -22,9 +36,9 @@ const deliver = (message) => socket.emit('data', JSON.stringify(message) + '\n')
 
 function state(count) {
     return {
-        count, render: 'ready', navigation: 'ready',
-        slots: ['PP DATA', 'Navigation', 'Phone', 'All apps'].map((title) =>
-            ({ title, iconName: title === 'PP DATA' ? 'Media' : '' })),
+        count, render: 'ready', navigation: 'ready', iconPreviews: true,
+        slots: [{ title: 'PP DATA', previewId: 'pp_engine_preview' }, { title: 'Navigation', symbol: 'navigation' },
+            { title: 'Phone', symbol: 'phone' }, { title: 'All apps', symbol: 'apps' }],
         climate: {
             'driver.heat': { level: 2, max: 3 },
             'passenger.heat': { level: 0, max: 3 },
@@ -39,7 +53,9 @@ function state(count) {
 }
 
 function render(language = 'en', name) {
-    grid.update({ page: 'settings', pages: PAGES, language, content: { overlays: overlays.view() } });
+    const view = overlays.view();
+    const editing = view.shift && view.shift.editing ? 'edit:overlay:shift:' + view.shift.editing : null;
+    grid.update({ page: 'settings', pages: PAGES, language, editing, controlFocus: editing, content: { overlays: view } });
     const targets = grid.targets;
     assert(targets.length - PAGES.length <= MAX_CONTROLS, 'the current picker exceeds the native knob focus slots');
     const seen = new Set();
@@ -64,49 +80,174 @@ function tap(id) {
     overlays.action('overlay:' + id);
 }
 
-function selectByKnob(id) {
-    assert(render().has('overlay:' + id), 'missing knob target ' + id);
-    const items = grid.targets.filter(({ id, knobOnly }) => !id.startsWith('page:') && !knobOnly).sort((a, b) => a.y - b.y || a.x - b.x);
-    const buttons = items.map((_, index) => Object.assign(new EventEmitter(), { getId: () => index, setProperty() {} }));
+function nativeButtons(dialAvailable) {
+    const buttons = Array.from({ length: MAX_CONTROLS }, (_, index) =>
+        Object.assign(new EventEmitter(), { getId: () => index, setProperty() {} }));
     const rhmi = new EventEmitter();
     rhmi.getByName = (name) => name.startsWith('CONTROL_') ? buttons[Number(name.slice(8))] : undefined;
-    const focused = [];
+    let focused;
     const controls = bindControls(rhmi, [], {
-        canNavigate: () => true, focus: (key) => focused.push(key), select: ({ id }) => overlays.action(id),
+        canNavigate: () => true, focus: (key) => { focused = key; }, select: ({ id }) => overlays.action(id),
     });
-    controls.update(grid.targets, 'settings:overlays', false);
-    const button = buttons[items.findIndex((item) => item.id === 'overlay:' + id)];
+    controls.update(grid.targets, 'settings:overlays', dialAvailable);
+    const byId = new Map();
+    for (const button of buttons) {
+        focused = null;
+        button.emit('focus', { value: true });
+        if (focused) {
+            assert(!byId.has(focused), 'duplicate native focus slot: ' + focused);
+            byId.set(focused, button);
+        }
+    }
+    return { byId, rhmi };
+}
+
+function checkKnobGroups() {
+    for (const dialAvailable of [false, true]) {
+        const { byId } = nativeButtons(dialAvailable);
+        const ids = [...byId.keys()];
+        const expected = grid.targets.filter((box) => !box.id.startsWith('page:') &&
+            (dialAvailable ? !box.adjustment : !box.knobOnly)).map(({ id }) => id);
+        assert.deepStrictEqual(new Set(ids), new Set(expected), 'every enabled target has one native focus slot');
+        const groups = ids.map((id) => id.includes(':shift:') ? 2 : id.startsWith('overlay:m-mode:') ? 1 : 0);
+        assert.deepStrictEqual([...new Set(groups)], [0, 1, 2]);
+        assert.deepStrictEqual(groups, [...groups].sort(), 'rotation finishes each card before entering the next');
+    }
+}
+
+function selectByKnob(id) {
+    assert(render().has('overlay:' + id), 'missing knob target ' + id);
     const before = requests.length;
+    const { byId, rhmi } = nativeButtons(false);
+    const button = byId.get('overlay:' + id);
+    assert(button, 'no native button for ' + id);
     button.emit('focus', { value: true });
-    assert.strictEqual(focused[focused.length - 1], 'overlay:' + id);
     assert.strictEqual(requests.length, before);
     button.emit('action');
     rhmi.emit('userEvent', { eventType: 'ACTION', sourceId: button.getId() });
     assert.strictEqual(requests.length, before + 1);
 }
 
-function checkOverview(language, expected, removed) {
-    const canvasText = grid.recording.text;
+function measureLayout(language, preview) {
+    const recording = grid.recording;
+    const canvasText = recording.text;
+    const outline = recording.strokeRoundRect;
     const labels = [];
-    grid.recording.text = function (label, ...args) {
-        labels.push(label);
-        return canvasText.call(this, label, ...args);
+    const cards = [];
+    recording.text = function (label, x, y, size, color, options = {}) {
+        const before = this.n;
+        const width = canvasText.call(this, label, x, y, size, color, options);
+        const left = options.align === 'right' ? x - width : options.align === 'center' ? x - width / 2 : x;
+        let top = y, bottom = y;
+        // The production text command stores one x/y/width/height/UV quad per visible glyph.
+        for (let i = before + 4; i < this.n; i += 8) {
+            top = Math.min(top, this.f[i + 1]);
+            bottom = Math.max(bottom, this.f[i + 1] + this.f[i + 3]);
+        }
+        labels.push({ label, left, right: left + width, y, top, bottom });
+        return width;
+    };
+    recording.strokeRoundRect = function (x, y, w, h, radius, line, color) {
+        if (h > 100 && Object.values(OVERLAY_COLORS.sections).includes(color)) cards.push({ x, y, w, h, color });
+        return outline.call(this, x, y, w, h, radius, line, color);
     };
     try {
         grid.last = '';
-        render(language);
-        for (const label of expected) assert(labels.includes(label), 'missing active section or control: ' + label);
-        for (const label of removed) assert(!labels.includes(label), 'obsolete overlay card: ' + label);
+        render(language, preview);
+        return { labels, cards: cards.sort((a, b) => a.x - b.x) };
     } finally {
-        grid.recording.text = canvasText;
+        recording.text = canvasText;
+        recording.strokeRoundRect = outline;
     }
 }
 
-try {
+function checkOverview(language, expected, removed, preview) {
+    const { labels, cards } = measureLayout(language, preview);
+    const text = labels.map(({ label }) => label);
+    const sentences = text.join(' ');
+    for (const label of expected) assert(sentences.includes(label), 'missing section text: ' + label);
+    for (const label of removed) assert(!text.includes(label), 'obsolete overlay card: ' + label);
+    const accent = OVERLAY_COLORS.sections;
+    assert.deepStrictEqual(cards.map(({ color }) => color), [accent.Shortcuts, accent.mMode, accent.shiftLights],
+        'overview columns read left to right');
+    for (const [index, card] of cards.entries()) {
+        assert.strictEqual(card.y, cards[0].y, 'column headers must align');
+        assert.strictEqual(card.h, cards[0].h, 'column bottoms must align in every state');
+        assert(Math.abs(card.w - cards[0].w) <= 1, 'the three columns must have equal widths');
+        if (index) assert(card.x > cards[index - 1].x + cards[index - 1].w, 'columns need a visible gutter');
+    }
+    const insideCard = (left, right, y, bottom, card) => left >= card.x && right <= card.x + card.w &&
+        y >= card.y && bottom <= card.y + card.h;
+    for (const label of labels.filter(({ y }) => y >= cards[0].y)) {
+        assert(cards.some((card) => insideCard(label.left, label.right, label.top, label.bottom, card)),
+            'text crosses an overview card edge: ' + label.label);
+    }
+    const modeText = labels.filter((label) => insideCard(label.left, label.right, label.top, label.bottom, cards[1]));
+    for (const [i, label] of modeText.entries()) {
+        for (const other of modeText.slice(i + 1)) {
+            assert(label.right <= other.left || other.right <= label.left || label.bottom <= other.top || other.bottom <= label.top,
+                `overlapping M Mode labels in ${language}: "${label.label}" and "${other.label}"`);
+        }
+    }
+    for (const target of grid.targets.filter(({ y }) => y >= cards[0].y)) {
+        const index = target.id.includes(':shift:') ? 2 : target.id.startsWith('overlay:m-mode:') ? 1 : 0;
+        assert(insideCard(target.x, target.x + target.w, target.y, target.y + target.h, cards[index]),
+            'control outside its own overview card: ' + target.id);
+    }
+    const t = translator(language);
+    const pairs = [
+        ['Shortcut count', 'overlay:count:0'], ['Link to M1 / M2', 'overlay:m-mode:enabled:toggle'],
+        ['Start in SPORT', 'overlay:m-mode:bootSport:toggle'], ['M1 on', 'overlay:m-mode:m1:road'],
+        ['M1 / M2 on', 'overlay:m-mode:m1:road'], ['M2 on', 'overlay:m-mode:m2:road'],
+        ['M1 / M2 off', 'overlay:m-mode:off:road'], ['Shift lights', 'overlay:shift:on:toggle'],
+        ['Lights start at', 'edit:overlay:shift:start'],
+        ['All flash at', 'edit:overlay:shift:flash'], ['Head-up display', 'overlay:shift:hud:toggle'],
+    ];
+    for (const [source, id] of pairs) {
+        const target = grid.targets.find((item) => item.id === id);
+        if (!target) continue;
+        const label = labels.find((item) => item.label === t(source) && item.y >= target.y && item.y <= target.y + target.h);
+        if (!label && (source === 'M1 on' || source === 'M1 / M2 on')) continue;
+        assert(label, 'control and label need to share a row: ' + source);
+        const gap = target.x - label.right;
+        assert(gap >= 0 && gap <= 80, `${source} in ${language}: gap to ${id} was ${gap.toFixed(1)} px`);
+    }
+    const columns = ['road', 'sport', 'track'].map((mode) => ['m1', 'm2', 'off'].map((key) => `overlay:m-mode:${key}:${mode}`));
+    columns.push(['overlay:m-mode:enabled:toggle', 'overlay:m-mode:bootSport:toggle']);
+    columns.push(['edit:overlay:shift:start', 'edit:overlay:shift:flash']);
+    for (const sign of ['-', '+']) columns.push(['start', 'flash'].map((key) => `overlay:shift:${key}:${sign}`));
+    for (const ids of columns) {
+        const controls = grid.targets.filter((box) => ids.includes(box.id));
+        for (const box of controls.slice(1)) {
+            assert.strictEqual(box.x, controls[0].x, 'controls in the same column must align: ' + box.id);
+            assert.strictEqual(box.w, controls[0].w, 'controls in the same column must share a width: ' + box.id);
+        }
+    }
+}
+
+function checkPicker(language, name) {
+    const { cards } = measureLayout(language, name);
+    assert(cards.every(({ color }) => color === OVERLAY_COLORS.sections.Shortcuts),
+        'shortcut editing has exclusive use of the overview area');
+    const slots = grid.targets.filter(({ id }) => id.startsWith('overlay:slot:'));
+    const choices = grid.targets.filter(({ id }) => id.startsWith('overlay:select:'));
+    assert.strictEqual(slots.length, 4, 'all slot assignments remain accessible beside the picker');
+    assert(choices.length > 0);
+    const endOfSlots = Math.max(...slots.map(({ x, w }) => x + w));
+    assert(choices.every(({ x }) => x > endOfSlots), 'destination choices occupy the adjacent editing area');
+}
+
+test('Overlays overview, native focus and shortcut pickers in English and Spanish', async (t) => {
+    t.after(() => overlays.leave());
+    const picture = await loadIcon(PP_DATA_ICON);
+    assert(picture, 'missing bundled PP artwork');
+    ppPreview = encodePreview(picture);
+    dropImage(picture);
     overlays.enter();
     render();
     deliver({ state: state(0) });
     assert(!render().has('overlay:slot:0'));
+    checkOverview('en', ['Choose a shortcut count to show slots.'], []);
     tap('count:4');
     assert.deepStrictEqual(requests.pop(), { op: 'count', count: 4 });
     deliver({ update: true, state: state(4) });
@@ -125,6 +266,27 @@ try {
         'SPORT puede cambiar la asistencia al conductor. Selecciona TRACK en el Modo M de BMW.'],
         ['Climatización', 'Calor del asiento del conductor', 'Calor del asiento del pasajero', 'Calefacción del volante',
             'Shift lights', 'Lights start at', 'All flash at', 'Head-up display', 'Cluster renderer', 'Signal source']);
+    checkKnobGroups();
+    for (const capability of ['shared', 'split']) {
+        const active = capability === 'shared' ? 'M1 / M2 active' : 'M2 active';
+        for (const [status, message] of [['requested', 'Waiting for M Mode confirmation'], ['request-failed', 'M Mode request failed'],
+            ['use-factory-track', 'Select TRACK in BMW M Mode']]) {
+            const longStatus = state(4);
+            Object.assign(longStatus.mMode, { capability, active: 2, mode: 'track', status });
+            deliver({ state: longStatus });
+            for (const language of ['en', 'es']) {
+                const t = translator(language);
+                const context = [t(active), 'TRACK', t(message)].join(' · ');
+                checkOverview(language, [context, t('SPORT can change driver assistance.'), t('Select TRACK in BMW M Mode.')], []);
+            }
+        }
+    }
+    deliver({ state: state(4) });
+    const draft = overlays.startShiftEdit('overlay:shift:start');
+    assert(overlays.rotateShiftEdit(draft, 1));
+    checkOverview('en', ['4600 rpm', 'Turn to adjust · Press to save · Left to cancel'], [], 'settings-edit-en');
+    checkOverview('es', ['4600 rpm', 'Gira para ajustar · Pulsa para guardar · Izquierda para cancelar'], [], 'settings-edit-es');
+    overlays.finishShiftEdit(draft, false);
 
     const shiftChanged = state(4);
     for (const [id, key, value] of [
@@ -145,7 +307,8 @@ try {
     deliver({ state: shiftChanged });
     assert(!render().has('overlay:shift:start:-'));
     assert(!render().has('overlay:shift:flash:+'));
-    checkOverview('en', ['Not installed', 'Requires Cluster renderer 0.3.6 or newer.'], []);
+    checkOverview('en', ['2000 rpm', '10000 rpm', 'Not installed', 'Requires Cluster renderer 0.3.6 or newer.'], [], 'settings-missing-en');
+    checkOverview('es', ['2000 rpm', '10000 rpm', 'Sin instalar', 'Requiere Cluster renderer 0.3.6 o posterior.'], [], 'settings-missing-es');
     shiftChanged.shift.own = true;
     shiftChanged.shift.layer = 'factory';
     deliver({ state: shiftChanged });
@@ -220,28 +383,33 @@ try {
     assert.strictEqual(requests.length, 0);
     const factoryOverview = state(4);
     factoryOverview.shift.own = true;
+    factoryOverview.mMode.settings.enabled = true;
     deliver({ state: factoryOverview });
-    render('en', 'settings-factory-en');
+    checkOverview('en', ['Factory shift lights'], ['Head-up display'], 'settings-factory-en');
+    checkOverview('es', ['Luces de cambio de fábrica'], ['Pantalla frontal'], 'settings-factory-es');
     const customOverview = state(4);
     Object.assign(customOverview.mMode, { capability: 'unavailable', active: null, mode: null, status: 'unavailable' });
     customOverview.shift.settings.on = true;
     customOverview.shift.renderer = 'connected';
     deliver({ state: customOverview });
-    render('en', 'settings-en');
-    render('es', 'settings-es');
+    assert(overlays.view().previews.get('pp_engine_preview'), 'preview displays the production PP DATA artwork');
+    checkOverview('en', [], [], 'settings-en');
+    checkOverview('es', [], [], 'settings-es');
     tap('slot:0');
     assert.deepStrictEqual(requests.pop(), { op: 'targets' });
     assert(![...render()].some((id) => id.startsWith('overlay:m-mode:') || id.includes('overlay:shift:')));
-    const bmw = ['Media', 'Navigation', 'Phone', 'All apps', 'Home', 'Climate'].map((title, i) =>
-        ({ title, state: 20 + i, applet: 4 }));
+    const bmw = SCREENS.map(({ title, state, applet, icon }) => ({ title, state, applet, symbol: icon }));
     const apps = ['PP DATA', 'Reverse Camera', 'Diagnostics', 'Torque Display', 'Spotify', 'Weather', 'Trip Monitor'].map((title, i) =>
-        ({ title, id: 'app_' + i, state: 42, offset: 0 }));
+        ({ title, id: i === 0 ? 'pp_engine_preview' : 'app_' + i, state: 42, offset: 0 }));
     deliver({ targets: { bmw, apps } });
-    render('en', 'picker-en');
-    render('es', 'picker-es');
+    checkPicker('en', 'picker-en');
+    checkPicker('es', 'picker-es');
     tap('page:next');
     assert.strictEqual(overlays.view().items.length, 1);
     tap('page:previous');
+    const withOverride = state(4);
+    Object.assign(withOverride.slots[0], { iconName: 'Media', previewId: '', symbol: 'music' });
+    deliver({ update: true, state: withOverride });
     tap('default-icon');
     assert.deepStrictEqual(requests.pop(), { op: 'icon', i: 0, icon: null });
     const changed = state(4);
@@ -269,7 +437,7 @@ try {
     deliver({ state: changed });
     assert(!render().has('overlay:clear-slot'));
     tap('select:6');
-    assert.deepStrictEqual(requests.pop(), { op: 'slot', i: 0, target: { app: 'app_0', state: 42, offset: 0 } });
+    assert.deepStrictEqual(requests.pop(), { op: 'slot', i: 0, target: { app: 'pp_engine_preview', state: 42, offset: 0 } });
     deliver({ state: state(4) });
     tap('reset-ask');
     tap('all-slots');
@@ -286,8 +454,4 @@ try {
     tap('back');
     assert(socket.destroyed);
     assert(!overlays.open);
-} finally {
-    overlays.leave();
-}
-
-console.log('Overlay overview and inline pickers passed in English and Spanish.');
+});

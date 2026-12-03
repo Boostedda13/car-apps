@@ -84,7 +84,7 @@ function bindControls(rhmi, pages, options) {
         update(targets, nextContext, editAvailable) {
             const items = targets.filter(({ id, adjustment, knobOnly }) => !id.startsWith('page:') &&
                 (editAvailable ? !adjustment : !knobOnly));
-            items.sort((a, b) => a.y - b.y || a.x - b.x);
+            items.sort((a, b) => (a.knobGroup || 0) - (b.knobGroup || 0) || a.y - b.y || a.x - b.x);
             const changed = context !== nextContext;
             const next = items.map(({ id }) => id).join('\n');
             if (!changed && next === mapped) {

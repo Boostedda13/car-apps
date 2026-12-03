@@ -2,9 +2,11 @@
 
 const { fork } = require('child_process');
 const path = require('path');
+const { READ_BUSY } = require('./m-mode');
 
 const TIMEOUT_MS = 12000;
 const RETRY_MS = 5000;
+const MAX_RETRY_MS = 60000;
 const SHUTDOWN_MS = 3000;
 
 function spawnWorker() {
@@ -17,6 +19,7 @@ function createMModeTransport(onEvent, onLost, spawn = spawnWorker) {
     let worker;
     let pending;
     let restart;
+    let retryDelay = RETRY_MS;
     let watch;
     let id = 0;
 
@@ -30,7 +33,9 @@ function createMModeTransport(onEvent, onLost, spawn = spawnWorker) {
     }
 
     function retry() {
-        if (running && !restart) restart = setTimeout(() => { restart = null; connect(); }, RETRY_MS);
+        if (!running || restart) return;
+        restart = setTimeout(() => { restart = null; connect(); }, retryDelay);
+        retryDelay = Math.min(retryDelay * 2, MAX_RETRY_MS);
     }
 
     function retire(current, error, graceful = false) {
@@ -56,9 +61,13 @@ function createMModeTransport(onEvent, onLost, spawn = spawnWorker) {
         child.on('message', (message) => {
             if (worker !== current || current.retiring || !running || !message) return;
             current.lastHeard = Date.now();
-            if (message.event) onEvent(message.event);
+            if (message.event) {
+                if (message.event.type === 'availability' && message.event.ready === true) retryDelay = RETRY_MS;
+                onEvent(message.event);
+            }
             if (!pending || message.id !== pending.id) return;
-            if (message.ok === true) finish(null, true);
+            if (message.result === READ_BUSY) finish(null, READ_BUSY);
+            else if (message.ok === true) finish(null, true);
             else finish(new Error(typeof message.error === 'string' ? message.error : 'M Mode request failed'));
         });
         child.on('error', (error) => retire(current, error));
@@ -77,6 +86,7 @@ function createMModeTransport(onEvent, onLost, spawn = spawnWorker) {
         start() {
             if (running || worker) return;
             running = true;
+            retryDelay = RETRY_MS;
             watch = setInterval(() => {
                 if (worker && !worker.retiring && Date.now() - worker.lastHeard > TIMEOUT_MS) {
                     retire(worker, new Error('M Mode worker stopped responding'));

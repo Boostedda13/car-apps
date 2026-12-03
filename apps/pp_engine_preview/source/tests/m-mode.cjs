@@ -354,3 +354,55 @@ test('startup window expires and delayed timers discard writes following a long 
     assert.deepEqual(state.writes, ['sport']);
     assert.equal(state.pending.size, 0);
 });
+
+test('a read-busy reply cannot write an obsolete mapping after state or settings change', async () => {
+    const cancel = [
+        ['disabled', (state) => state.configure({ enabled: false })],
+        ['changed mapping', (state) => state.configure({ enabled: true, m1: 'road' })],
+        ['new M2 selection', (state) => state.setup(2)],
+        ['vehicle standby', (state) => state.awake(false)],
+        ['provider lost', (state) => state.ready(false)],
+        ['manual selection', (state) => state.mode('track')],
+    ];
+    for (const [reason, change] of cancel) {
+        const submitted = [];
+        let reading = true;
+        const state = fixture((target) => {
+            if (reading) return 'read-busy';
+            submitted.push(target);
+            return true;
+        });
+        state.configure({ enabled: true, m2: 'road' });
+        state.ready(); state.awake(true); state.mode('road'); state.setup(0);
+        state.setup(1);
+        await state.tick(300);
+        assert.deepEqual(state.writes, ['sport']);
+        change(state);
+        reading = false;
+        await state.tick(3000);
+        assert.deepEqual(submitted, [], reason);
+        assert.equal(state.pending.size, 0, reason);
+        state.close();
+    }
+});
+
+test('a continuously busy native reader expires without a late write', async () => {
+    let reading = true;
+    const submitted = [];
+    const state = fixture((target) => {
+        if (reading) return 'read-busy';
+        submitted.push(target);
+        return true;
+    });
+    state.configure({ enabled: true });
+    state.ready(); state.awake(true); state.mode('road'); state.setup(0);
+    state.setup(1);
+    await state.tick(2800); // 300 ms to settle plus the 2.5 s read-busy window.
+    assert.equal(state.view().status, 'request-failed');
+    assert.equal(state.pending.size, 0);
+    assert.ok(state.writes.length > 1 && state.writes.length <= 26, 'retries stay bounded');
+    reading = false;
+    await state.tick(5000);
+    assert.deepEqual(submitted, []);
+    state.close();
+});

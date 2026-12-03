@@ -1,6 +1,6 @@
 # PP DATA handoff
 
-**PP DATA 0.2.29** requires **Overlays 0.1.13**. Settings → Overlays now groups shortcuts, M Mode, and shift lights. Heater status stays on the climate bar. The shift-light controls cover the cluster, optional HUD, and both RPM thresholds. On the head unit, check target availability, factory M light detection, and retention of saved settings after restart. The four-bar heater fix, enlarged PP artwork, and M Mode integration also await their on-car checks.
+**PP DATA 0.2.30** requires **Overlays 0.1.14**. Settings → Overlays lays out Shortcuts, M Mode, and Shift lights in three equal-width cards. In the 0.1.13 cold-start replay, the first M Mode read failed and the unchanged factory mode never generated another notification. Overlays 0.1.14 retries missing readings and restarts discovery if the firmware database fails to load. On panel-based firmware it processes the current mode before the M-button transition in the same report. Restoring an already-active M setup sends no command. On SP18, the first explicit activation can be confirmed by an earlier inactive report for that button, or by a newly displayed M1/M2 selection followed by its physical button signal. Check the saved M1/M2 link after a vehicle wake on the target head unit. The shift lights, four-bar heater fix, and enlarged PP artwork also await their on-car checks.
 
 Use [the runbook](WORKFLOW.md) to set up a clean workspace, preview the UI, build, and publish. [Next-session prompt](NEXT-SESSION.md)
 
