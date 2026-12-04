@@ -22,10 +22,12 @@ class Diagnostics {
         this.retryAt = 0;
         this.next = 0;
         this.status = 'Not queried';
+        this.preferredRuns = 0;
     }
 
     reset() {
         this.generation++;
+        this.preferredRuns = 0;
         if (this.link) {
             this.link.cancel();
             this.link.wake();
@@ -84,27 +86,47 @@ class Diagnostics {
 
     hasRequested(request) { return this.records.has(key(request)); }
 
-    tick(requests, now, preferred = []) {
+    tick(requests, now, preferred = [], rpmFallback) {
         if (this.pending || now < this.retryAt || now < this.next || !requests.length) return;
-        for (const request of preferred) {
+        const candidates = rpmFallback ? [rpmFallback].concat(preferred) : preferred;
+        let priority;
+        let oldest = Infinity;
+        for (const request of candidates) {
             if (!request) continue;
             const record = this.records.get(key(request));
-            const dueAfterSuccess = record && record.at >= record.startedAt && now >= record.startedAt + request.interval;
-            if (!record || record.next <= now || dueAfterSuccess) {
-                this.poll(request, this.generation, now);
-                return;
+            let due = record ? record.next : 0;
+            if (record && record.reply && record.at >= record.startedAt && due !== Infinity) {
+                due = Math.min(due, record.startedAt + (request.successInterval || request.interval));
+            }
+            if (due <= now && due < oldest) {
+                priority = request;
+                oldest = due;
+                if (!rpmFallback) break; // Ordinary Engine mode retains its gear/boost order.
             }
         }
-        // Prefer the longest overdue request so slow pages remain fair to every field.
+        // With RPM, gear and boost competing, reserve every fourth opportunity
+        // for another due field and serve the oldest due preferred request first.
+        const reserve = rpmFallback && this.preferredRuns >= 3;
+        if (priority && !reserve) {
+            this.preferredRuns = rpmFallback ? this.preferredRuns + 1 : 0;
+            this.poll(priority, this.generation, now);
+            return;
+        }
         let due;
         let earliest = Infinity;
         for (const request of requests) {
-            const record = this.records.get(key(request));
+            const id = key(request);
+            if (reserve && candidates.some((candidate) => candidate && key(candidate) === id)) continue;
+            const record = this.records.get(id);
             const at = record ? record.next : 0;
             if (at <= now && at < earliest) { earliest = at; due = request; }
         }
-        if (!due) return;
-        this.poll(due, this.generation, now);
+        if (due) {
+            this.preferredRuns = 0;
+            this.poll(due, this.generation, now);
+        } else if (priority) {
+            this.poll(priority, this.generation, now);
+        }
     }
 
     async poll(request, generation, now) {
@@ -126,8 +148,8 @@ class Diagnostics {
                 : await this.link.physical(ecu, 0x01, [identifier], 1000,
                     (data) => (data[0] === 0x41 && data[1] === identifier) || (data[0] === 0x7f && data[1] === 1));
             if (generation !== this.generation) return;
-            // A failed new read cannot confirm a parked selector, even if the
-            // Engine gauge still has a recent successful value to display.
+            // A failed read invalidates its current-visit sample. The gauge
+            // can still display the last successful value within its own cache window.
             record.replyGeneration = undefined;
             if (!reply) {
                 this.status = 'Waiting for ECU';
@@ -161,14 +183,19 @@ class Diagnostics {
 
     reply(request, now, maxAge, since) {
         const record = this.records.get(key(request));
-        if (since !== undefined && (!record || record.replyGeneration !== this.generation ||
-            !(record.replyStartedAt >= since && now >= record.at))) return undefined;
+        if (since !== undefined) {
+            if (!record || record.replyGeneration !== this.generation ||
+                !(record.replyStartedAt >= since && record.at >= record.replyStartedAt && now >= record.at) ||
+                now - record.replyStartedAt > maxAge) return undefined;
+            return record.reply;
+        }
         return record && now - record.at < maxAge ? record.reply : undefined;
     }
 
-    obdValue(pid, now, maxAge = 15000) {
+    obdValue(pid, now, maxAge = 15000, since) {
         const definition = OBD['OBD ' + pid.toString(16).toUpperCase().padStart(2, '0')];
-        const reply = this.reply(obd(pid), now, maxAge);
+        const reply = this.reply(obd(pid), now, maxAge, since);
+        if (!reply || reply[0] !== 0x41 || reply[1] !== pid) return undefined;
         const values = definition && decode(definition, reply, ENUMS);
         return values && values[0] ? values[0].value : undefined;
     }

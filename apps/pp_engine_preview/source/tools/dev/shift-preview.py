@@ -1,4 +1,4 @@
-"""Build the standalone Shift Encouragement demo from the parked Engine renderer fixture."""
+"""Build the standalone Shift Encouragement demo from the stationary, zero-RPM Simulate fixture."""
 
 import argparse
 import base64
@@ -67,8 +67,8 @@ def main():
             env={**os.environ, "PP_SHIFT_PREVIEW_DIR": str(work)},
             check=True,
         )
-        dashboard = load_image(work / "engine-parked-mhd.png", "RGB")
-        frames = [load_image(work / f"engine-frame-{i}-mhd.png", "RGBA") for i in range(1, 9)]
+        dashboard = load_image(work / "engine-simulate-parked-mhd.png", "RGB")
+        frames = [load_image(work / f"engine-simulate-frame-{i}-mhd.png", "RGBA") for i in range(1, 9)]
         html = work / "shift-encouragement.html"
         webp = work / "shift-encouragement-loop.webp"
         write_html(html, dashboard, frames)

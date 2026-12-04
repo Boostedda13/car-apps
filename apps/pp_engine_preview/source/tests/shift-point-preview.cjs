@@ -9,9 +9,10 @@ const path = require('node:path');
 const test = require('node:test');
 const { gunzipSync } = require('node:zlib');
 const { Features } = require('../package/data/features');
-const { readings } = require('../src/telemetry');
+const { Telemetry, readings } = require('../src/telemetry');
 const { APP, SCREEN, EngineDashboard, MetricGrid } = require('../package/renderer/dashboard');
 const { Canvas } = require('../package/renderer/kit/canvas');
+const { FRAME_FILES } = require('../package/renderer/shift-artwork');
 const { imageById, play } = require('../package/renderer/kit/record');
 const { RenderClient } = require('../package/renderer/kit/renderd');
 const { bindControls, MAX_CONTROLS } = require('../package/renderer/tab-controls');
@@ -201,80 +202,142 @@ function checkSurroundings(base, current, box) {
     assert(changed, 'art appears over the Engine gauges');
 }
 
-function checkParkedPlayback(t, withMhd, spanish = false) {
-    const alarm = withMhd ? 7391 : 7200;
-    const features = fixture(t, withMhd ? { thresholds: { rpm: { alarm, alarmOff: !spanish } } } : undefined);
-    const grid = new MetricGrid(1);
-    t.after(() => grid.dispose());
-    if (withMhd || spanish) {
-        features.select('settings');
-        if (withMhd) features.action('settings:mhd');
-        if (spanish) features.action('settings:spanish');
-        features.select('engine');
-    }
-    function update(now) {
-        const parked = { since: START, at: now, stopped: true, park: true };
-        const frame = features.update(readings(PARKED, 'engine'), PARKED, now, parked);
-        grid.update(frame.engine, frame.pages, frame.language);
-        return frame.engine;
-    }
-    update(START);
-    const baseline = rasterize(grid);
-    const layout = grid.cards;
-    const targets = grid.targets.slice();
-    if (withMhd) assert(targets.some((target) => target.id.startsWith('mhd:')));
-    if (!spanish) preview(withMhd ? 'engine-parked-mhd' : 'engine-parked', baseline);
+const ART_DIRECTORY = path.resolve(__dirname, '../package/renderer/shift-artwork');
 
+function assignedArtwork() {
+    const installed = fs.readdirSync(ART_DIRECTORY).filter((name) => name.endsWith('.rgba.gz')).sort();
+    assert.equal(installed.length, 8);
+    assert.deepEqual([...FRAME_FILES].sort(), installed, 'each packaged picture is assigned to exactly one stage');
+    const art = FRAME_FILES.map((filename) => gunzipSync(fs.readFileSync(path.join(ART_DIRECTORY, filename))));
+    assert.equal(new Set(art.map((pixels) => createHash('sha256').update(pixels).digest('hex'))).size, 8);
+    return art;
+}
+
+function assertPicture(grid, pixels) {
+    assert.equal((grid.recording.imageAt || []).length, 1);
+    const command = grid.recording.imageAt[0];
+    const words = grid.recording.words();
+    const picture = imageById.get(words[command + 6]);
+    assert(picture && Buffer.from(picture.data).equals(pixels), 'renderer submitted the assigned bundled picture');
+}
+
+function checkMeasuredRpm(t, withMhd, spanish) {
+    const alarm = withMhd ? 7391 : 7200;
+    const features = fixture(t, { language: spanish ? 'es' : 'en', mhdStrip: withMhd,
+        thresholds: withMhd ? { rpm: { alarm, alarmOff: !spanish } } : {} });
+    const art = assignedArtwork();
+    const grid = new MetricGrid(1);
+    const plain = new MetricGrid(1);
+    t.after(() => { grid.dispose(); plain.dispose(); });
     features.select('settings');
     features.action(TOGGLE);
     features.select('engine');
-    const hashes = [];
-    for (let stage = 0; stage < 8; stage++) {
-        const engine = update(START + 500 * stage);
-        assert.equal(engine.shiftEncouragement.frame, stage);
-        const expectedRpm = 6000 + (alarm - 6000) * stage / 7;
-        assert(Math.abs(engine.shiftEncouragement.rpm - expectedRpm) < 1e-8, 'art follows the Engine speed Alarm range');
-        assert.equal(engine.rpm, '0 rpm', 'simulated RPM stays out of the live Engine reading');
-        assert.strictEqual(grid.cards, layout, 'playback does not rebuild the dashboard layout');
-        assert.deepEqual(grid.targets, targets, 'art leaves touch and focus targets intact');
-        assert.equal((grid.recording.imageAt || []).length, 1, 'the renderer records a single production artwork image');
-        const at = grid.recording.imageAt[0];
-        const words = grid.recording.words();
-        const floats = new Float32Array(words.buffer, words.byteOffset, words.length);
-        const [x, y, w, h] = floats.slice(at + 1, at + 5);
-        const box = { x, y, w, h };
-        const expected = (withMhd || spanish) ? { x: 40, y: 202, w: 420, h: 420 } : { x: 40, y: 154, w: 468, h: 468 };
-        assert.deepEqual(box, expected);
-        for (const target of targets.filter((item) => item.id.startsWith('mhd:'))) {
-            assert.ok(target.y + target.h <= box.y, target.id + ' stays above the picture');
-        }
-        const image = imageById.get(words[at + 6]);
-        assert(image, 'image command references production artwork');
-        hashes.push(createHash('sha256').update(image.data).digest('hex'));
-        if (stage === 0 || stage === 7 || (withMhd && !spanish && process.env.PP_SHIFT_PREVIEW_DIR)) {
+    let now = START;
+    const suffix = (withMhd ? '-mhd' : '') + (spanish ? '-es' : '');
+    function sample(rpm, elapsed = 135, measured = rpm) {
+        now += elapsed;
+        const raw = { ...PARKED, rpm: rpm * 4, speed: 64 * 64, stage: 'D', torque: 2111 };
+        const state = { since: START, at: now, rpm: measured, stationary: false };
+        const frame = features.update(readings(raw, 'engine'), raw, now, state);
+        assert.equal(frame.engine.rpm, rpm + ' rpm');
+        assert.equal(frame.engine.speed, '64 km/h');
+        grid.update(frame.engine, frame.pages, frame.language);
+        return frame;
+    }
+
+    sample(5999);
+    assert.equal((grid.recording.imageAt || []).length, 0);
+    preview('engine-live-below-band' + suffix, rasterize(grid));
+    const layout = grid.cards;
+    const targets = grid.targets.slice();
+    const box = withMhd || spanish ? { x: 40, y: 202, w: 420, h: 420 } : { x: 40, y: 154, w: 468, h: 468 };
+    for (const target of targets.filter((item) => item.id.startsWith('mhd:'))) assert(target.y + target.h <= box.y);
+    function check(rpm, index, elapsed, name) {
+        const frame = sample(rpm, elapsed);
+        assert.deepEqual(frame.engine.shiftEncouragement, { frame: index, rpm });
+        assertPicture(grid, art[index]);
+        assert.strictEqual(grid.cards, layout);
+        assert.deepEqual(grid.targets, targets);
+        if (name) {
+            const at = grid.recording.imageAt[0];
+            const words = grid.recording.words();
+            const coords = new Float32Array(words.buffer, words.byteOffset, words.length);
+            assert.deepEqual(Array.from(coords.subarray(at + 1, at + 5)), [box.x, box.y, box.w, box.h]);
+            plain.update({ ...frame.engine, shiftEncouragement: null }, frame.pages, frame.language);
             const canvas = rasterize(grid);
-            checkSurroundings(baseline, canvas, box);
-            const suffix = (withMhd ? '-mhd' : '') + (spanish ? '-es' : '');
-            preview('engine-frame-' + (stage + 1) + suffix, canvas);
+            checkSurroundings(rasterize(plain), canvas, box);
+            preview('engine-live-' + name + suffix, canvas);
         }
     }
-    assert.equal(new Set(hashes).size, 8, 'each simulated stage draws different artwork');
-    for (let stage = 7; stage >= 0; stage--) {
-        const engine = update(START + 7500 - 500 * stage);
-        assert.equal(engine.shiftEncouragement.frame, stage);
-        const at = grid.recording.imageAt[0];
-        const image = imageById.get(grid.recording.words()[at + 6]);
-        assert.equal(createHash('sha256').update(image.data).digest('hex'), hashes[stage]);
+    // Use whole measured RPMs at or just above each lower boundary, with irregular sample times.
+    const bands = art.map((_, i) => Math.ceil(6000 + i * (alarm - 6000) / 7));
+    for (const [index, rpm] of bands.entries()) {
+        check(rpm, index, 80 + 15 * index, rpm === 6000 ? '6000' : rpm === alarm ? 'alarm' : null);
     }
-    update(START + 7600);
-    assert(Buffer.from(rasterize(grid).d).equals(Buffer.from(baseline.d)), 'the original Engine pixels return after playback');
+    for (let i = 7; i >= 0; i--) check(bands[i], i, 71);
+    check(6900, withMhd ? 4 : 5, 1, '6900');
+    check(6900, withMhd ? 4 : 5, 60000); // A fresh sample of the same RPM stays in the same band.
+    check(alarm + 100, 7, 100);
+    sample(alarm, 100, null);
+    assert.equal((grid.recording.imageAt || []).length, 0, 'no fresh measurement clears a previously displayed picture');
+    sample(5999);
+    assert.equal((grid.recording.imageAt || []).length, 0);
 }
 
-test('parked playback draws eight distinct pictures over the original English Engine grid', (t) => checkParkedPlayback(t, false));
-test('parked playback shifts down below the English MHD controls', (t) => checkParkedPlayback(t, true));
-test('parked playback follows the Spanish Engine card in both strip configurations', (t) => {
-    checkParkedPlayback(t, false, true);
-    checkParkedPlayback(t, true, true);
+for (const withMhd of [false, true]) {
+    for (const spanish of [false, true]) {
+        const layout = (spanish ? 'Spanish' : 'English') + (withMhd ? ' with MHD' : ' without MHD');
+        test('measured RPM selects the same artwork on rising and falling Engine readings in ' + layout,
+            (t) => checkMeasuredRpm(t, withMhd, spanish));
+    }
+}
+
+test('the Engine renderer selects picture six from a typed crankshaft sample of 6900 RPM in motion', async (t) => {
+    t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: START });
+    const proxy = {
+        statusEngineSpeed2: { getValue: () => ({ actualValueRPMEngineCrankshaft: 27600 }) },
+        statusCarSpeed2: { getValue: () => ({ speedVehicleCentreOfGravity: 4096 }) },
+    };
+    const features = fixture(t, { shiftPointEncouragement: true });
+    const grid = new MetricGrid(1);
+    let frame;
+    const telemetry = new Telemetry(async () => proxy, (raw, now) => {
+        frame = features.update(readings(raw), raw, now, telemetry.shiftPreviewState(true, now));
+        grid.update(frame.engine, frame.pages, frame.language);
+    });
+    t.after(() => { telemetry.hide(); grid.dispose(); });
+    telemetry.show('engine');
+    await new Promise(setImmediate);
+    t.mock.timers.tick(100);
+    assert.equal(frame.engine.rpm, '6900 rpm');
+    assert.equal(frame.engine.speed, '64 km/h');
+    assert.deepEqual(frame.engine.shiftEncouragement, { frame: 5, rpm: 6900 });
+    assertPicture(grid, assignedArtwork()[5]);
+});
+
+test('stationary Simulate supplies the zero-RPM MHD dashboard and eight frames for the standalone preview', (t) => {
+    const features = fixture(t, { mhdStrip: true });
+    const grid = new MetricGrid(1);
+    t.after(() => grid.dispose());
+    function paint(step) {
+        const now = START + step * 500;
+        const state = { since: START, at: now, rpm: 0, stationary: true };
+        const frame = features.update(readings(PARKED), PARKED, now, state);
+        assert.equal(frame.engine.rpm, '0 rpm');
+        grid.update(frame.engine, frame.pages, frame.language);
+        return frame.engine;
+    }
+    assert.equal(paint(0).shiftEncouragement, undefined);
+    if (process.env.PP_SHIFT_PREVIEW_DIR) preview('engine-simulate-parked-mhd', rasterize(grid));
+    features.select('settings');
+    features.action(SIMULATE);
+    features.select('engine');
+    const art = assignedArtwork();
+    for (const [index, expected] of art.entries()) {
+        assert.deepEqual(paint(index).shiftEncouragement, { frame: index });
+        assertPicture(grid, expected);
+        if (process.env.PP_SHIFT_PREVIEW_DIR) preview('engine-simulate-frame-' + (index + 1) + '-mhd', rasterize(grid));
+    }
 });
 
 test('in-app Simulate loops over live Engine readings, clears outside Engine, and explains blocked playback', (t) => {
@@ -284,15 +347,12 @@ test('in-app Simulate loops over live Engine readings, clears outside Engine, an
     const text = t.mock.method(grid.recording, 'text');
     const raw = { ...PARKED, rpm: 3400, stage: 'D', torque: 2111 };
     const order = [0, 1, 2, 3, 4, 5, 6, 7, 6, 5, 4, 3, 2, 1];
-    const art = order.slice(0, 8).map((index) => {
-        const file = path.join(__dirname, '../package/renderer/shift-artwork', (index + 1) + '.rgba.gz');
-        return gunzipSync(fs.readFileSync(file));
-    });
+    const art = assignedArtwork();
     let since = START;
     function paint(at, stationary) {
         const speed = stationary === null ? undefined : stationary ? 0 : 640;
         const live = { ...raw, speed };
-        const state = { since, at, stationary, stopped: false, park: false };
+        const state = { since, at, stationary, rpm: live.rpm / 4 };
         const frame = features.update(readings(live, features.page), live, at, state);
         text.mock.resetCalls();
         dashboard.update(frame);
@@ -309,10 +369,7 @@ test('in-app Simulate loops over live Engine readings, clears outside Engine, an
         assert.equal(engine.rpm, '850 rpm');
         assert.equal(engine.speed, '0 km/h');
         assert.equal(engine.torque, '32 Nm');
-        assert.equal(grid.recording.imageAt.length, 1);
-        const command = grid.recording.imageAt[0];
-        const uploaded = imageById.get(grid.recording.words()[command + 6]);
-        assert(Buffer.from(uploaded.data).equals(art[index]), 'Engine draws bundled picture ' + (index + 1));
+        assertPicture(grid, art[index]);
     }
 
     paint(START, true);
@@ -373,7 +430,7 @@ test('a missing simulation image shows a localized notice and the next bundled i
     const text = t.mock.method(grid.recording, 'text');
     const readFile = fs.readFileSync;
     t.mock.method(fs, 'readFileSync', function (file, ...args) {
-        if (file === path.resolve(__dirname, '../package/renderer/shift-artwork/1.rgba.gz')) {
+        if (file === path.join(ART_DIRECTORY, FRAME_FILES[0])) {
             throw Object.assign(new Error('missing test fixture image'), { code: 'ENOENT' });
         }
         return readFile.call(this, file, ...args);
@@ -384,25 +441,25 @@ test('a missing simulation image shows a localized notice and the next bundled i
         features.select('settings');
         features.action(SIMULATE);
         features.select('engine');
-        function paint(at, live, parked) {
+        function paint(at, live) {
             text.mock.resetCalls();
-            const state = { since: START, at, stationary: true, stopped: parked, park: parked };
+            const state = { since: START, at, stationary: live.speed === 0, rpm: live.rpm / 4 };
             dashboard.update(features.update(readings(live), live, at, state));
         }
         const notice = language === 'es' ? 'Imagen de simulación no disponible' : 'Simulation image unavailable';
-        paint(START, base, false);
+        paint(START, base);
         assert.equal((grid.recording.imageAt || []).length, 0);
         assert(text.mock.calls.some((call) => call.arguments[0] === notice));
-        paint(START + 500, base, false);
+        paint(START + 500, base);
         assert.equal(grid.recording.imageAt.length, 1);
         assert(!text.mock.calls.some((call) => call.arguments[0] === notice));
         features.select('settings');
         features.action(SIMULATE);
         features.action(TOGGLE);
         features.select('engine');
-        paint(START + 1000, PARKED, true);
+        paint(START + 1000, { ...base, rpm: 6000 * 4, speed: 64 * 64, stage: 'D' });
         assert.equal((grid.recording.imageAt || []).length, 0);
-        assert(!text.mock.calls.some((call) => call.arguments[0] === notice), 'normal parked playback stays silent');
+        assert(!text.mock.calls.some((call) => call.arguments[0] === notice), 'normal measured-RPM artwork stays silent');
     }
     assert(warnings.mock.calls.some((call) => String(call.arguments[0]).includes('missing test fixture image')));
 });

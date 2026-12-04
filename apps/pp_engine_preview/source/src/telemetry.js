@@ -8,28 +8,15 @@ const ENGINE_REFRESH_MS = 100;
 const STALE_MS = 5000;
 const ENGINE_BOOST_SAMPLE_MAX_AGE_MS = 1000;
 const RETRY_MS = 15000;
-const FAULT_SAMPLE_MAX_AGE_MS = 2000;
-const PARK_SELECTOR_MAX_AGE_MS = 5000;
+const VEHICLE_SAMPLE_MAX_AGE_MS = 2000;
 
 function numberIn(value, lower, upper) {
     return Number.isFinite(value) && value >= lower && value <= upper;
 }
 
-function currentFaultValue(sample, now) {
-    return sample && now >= sample.at && now - sample.at <= FAULT_SAMPLE_MAX_AGE_MS && numberIn(sample.value, 0, 65534)
+function freshVehicleValue(sample, now) {
+    return sample && now >= sample.at && now - sample.at <= VEHICLE_SAMPLE_MAX_AGE_MS && numberIn(sample.value, 0, 65534)
         ? sample.value : undefined;
-}
-
-function selectorPark(value) {
-    if (!value || typeof value !== 'object') return false;
-    const stage = value.statusActualStageDrive;
-    const gear = value.statusActualGearDrive;
-    // The wire gear value 2 means Neutral or Park. Only the selector disambiguates it.
-    const ambiguousGear = gear === 'N_OR_P' || gear === 2 || gear === '2';
-    if (stage === 1 || stage === 'P') return gear == null || gear === 'P' || ambiguousGear;
-    if (stage != null) return false;
-    if (gear === 'P') return true;
-    return ambiguousGear ? null : false;
 }
 
 function pressureUnit(raw) {
@@ -130,20 +117,18 @@ class Telemetry {
             return null;
         }
         const visit = session.shiftPreview || (session.shiftPreview = { since: now });
-        const selector = visit.selector;
-        const park = selector && now >= selector.at && now - selector.at <= PARK_SELECTOR_MAX_AGE_MS
-            ? selector.park : null;
-        const speed = currentFaultValue(visit.speed, now);
+        const rawRpm = freshVehicleValue(visit.rpm, now);
+        const rpm = Number.isInteger(rawRpm) ? rawRpm / 4 : null;
+        const speed = freshVehicleValue(visit.speed, now);
         const stationary = Number.isInteger(speed) ? speed === 0 : null;
-        const stopped = stationary === true && currentFaultValue(visit.rpm, now) === 0;
-        return { since: visit.since, at: now, park, stationary, stopped };
+        return { since: visit.since, at: now, rpm, stationary };
     }
 
     faultBlockReason(now = Date.now()) {
         const session = this.session;
         if (!session || session.page !== 'faults') return { text: 'Open the Fault Codes tab', tone: 'warning' };
-        const speed = currentFaultValue(session.raw.speed, now);
-        const rpm = currentFaultValue(session.raw.rpm, now);
+        const speed = freshVehicleValue(session.raw.speed, now);
+        const rpm = freshVehicleValue(session.raw.rpm, now);
         if (speed === undefined || rpm === undefined) return { text: 'Waiting for live speed and RPM before clearing', tone: 'warning' };
         if (speed / 64 >= 1) return { text: 'Stop the vehicle to clear faults', tone: 'error' };
         if (rpm / 4 >= 50) return { text: 'Switch the engine off to clear faults', tone: 'error' };
@@ -194,12 +179,6 @@ class Telemetry {
                     if (!property || typeof property.subscribe !== 'function') return;
                     try {
                         await property.subscribe((value) => {
-                            // The stock selector is notifier-only. An old dashboard gear label
-                            // cannot confirm Park on a new visit to the Engine page.
-                            const active = this.session && this.session.shiftPreview;
-                            if (active && name === 'statusGearboxDrive') {
-                                active.selector = { park: selectorPark(value), at: Date.now() };
-                            }
                             if (!value) return;
                             const columns = source.attributes[name];
                             for (const key of Object.keys(columns)) link.events[key] = value[columns[key]];
@@ -213,16 +192,21 @@ class Telemetry {
             }
             if (this.session !== session || session.page !== page) return;
             await Promise.all(attributes.map(async (name) => {
-                const property = link.proxy[name];
-                if (!property || typeof property.getValue !== 'function') return;
                 const shiftPreview = session.shiftPreview;
+                const columns = source.attributes[name];
                 // A cold proxy may take seconds to connect. Date the actual vehicle
                 // request and accept its reply only in the visit that issued it.
                 const requestedAt = shiftPreview ? Date.now() : 0;
                 try {
+                    const property = link.proxy[name];
+                    if (!property || typeof property.getValue !== 'function') {
+                        if (shiftPreview) {
+                            for (const key of Object.keys(columns)) delete shiftPreview[key];
+                        }
+                        return;
+                    }
                     const result = await property.getValue();
                     if (this.session !== session || session.page !== page) return;
-                    const columns = source.attributes[name];
                     const at = page === 'faults' ? now : Date.now();
                     for (const key of Object.keys(columns)) {
                         session.raw[key] = { value: result && result[columns[key]], at };
@@ -234,10 +218,10 @@ class Telemetry {
                 } catch (error) {
                     // A single missing getter does not prevent other attributes from updating.
                     if (page === 'faults' && this.session === session && session.page === page) {
-                        for (const key of Object.keys(source.attributes[name])) delete session.raw[key];
+                        for (const key of Object.keys(columns)) delete session.raw[key];
                     }
                     if (shiftPreview && shiftPreview === session.shiftPreview) {
-                        for (const key of Object.keys(source.attributes[name])) delete shiftPreview[key];
+                        for (const key of Object.keys(columns)) delete shiftPreview[key];
                     }
                 }
             }));

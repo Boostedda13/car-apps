@@ -6,10 +6,10 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const { Features } = require('../package/data/features');
-const { EGS_GEAR, GEARBOX_ID } = require('../package/data/catalog');
-const { key } = require('../package/data/diagnostics');
+const { Diagnostics, obd } = require('../package/data/diagnostics');
+const { EGS_GEAR, ENGINE_BOOST_READS } = require('../package/data/catalog');
 const { frameAtRpm } = require('../package/data/shift-encouragement');
-const { Telemetry, readings } = require('../src/telemetry');
+const { readings } = require('../src/telemetry');
 
 test('upgrading an existing PP DATA settings file preserves every saved value through toggles and relaunches', (t) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pp-encouragement-settings-'));
@@ -45,9 +45,8 @@ test('upgrading an existing PP DATA settings file preserves every saved value th
         const relaunched = load();
         assert.deepEqual({ fuelScale: relaunched.flow.k, ...relaunched.display.saved() }, expected);
         relaunched.diagnostics.tick = () => {};
-        const parked = { since: 10000, stopped: true, park: true };
-        assert.equal(!!engineFrame(relaunched, 10000, parked).shiftEncouragement, enabled);
-        const final = engineFrame(relaunched, 13500, parked).shiftEncouragement;
+        const driving = { since: 10000, rpm: previous.thresholds.rpm.alarm };
+        const final = engineFrame(relaunched, 10000, driving).shiftEncouragement;
         if (enabled) assert.deepEqual(final, { frame: 7, rpm: previous.thresholds.rpm.alarm });
         else assert.equal(final, undefined);
         assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), expected, 'playback does not change saved limits');
@@ -66,79 +65,54 @@ function foreground(t, saved) {
     return features;
 }
 
-function engineFrame(features, now, state, rpm = 0) {
-    const raw = { stage: 'P', speed: 0, rpm };
+function engineFrame(features, now, state, raw = { stage: 'D', speed: 2560, rpm: 0 }) {
     return features.update(readings(raw, features.page), raw, now, state && { ...state, at: now }).engine;
 }
 
-test('each eligible Engine visit sweeps up and down through the same eight RPM bands', (t) => {
-    const features = foreground(t);
-    const since = 10000;
-    const parked = { since, stopped: true, park: true };
-    assert.equal(engineFrame(features, since, null).shiftEncouragement, undefined);
-    for (let index = 0; index < 8; index++) {
-        const now = since + 200 + index * 500;
-        const low = engineFrame(features, now, parked);
-        assert.equal(low.shiftEncouragement.frame, index);
-        if (index === 0 || index === 7) assert.equal(low.shiftEncouragement.rpm, index === 0 ? 6000 : 7200);
-        // Deliberately inconsistent gauge fixtures separate the live gauge drawing from the timed cue.
-        for (const rawRpm of [4000, 28000, 1900]) {
-            const varied = engineFrame(features, now, parked, rawRpm);
-            assert.deepEqual(varied.shiftEncouragement, low.shiftEncouragement);
-            assert.equal(varied.rpm, readings({ rpm: rawRpm }).rpm);
-        }
-        assert.equal(engineFrame(features, now + 499, parked).shiftEncouragement.frame, index);
+test('normal pictures immediately follow measured RPM in either direction at any vehicle speed or gear', (t) => {
+    const features = foreground(t, { thresholds: { rpm: { alarm: 7400, alarmOff: true } } });
+    const samples = [
+        [0, null], [5999.75, null], [6000, 0], [6200, 1], [6400, 2], [6600, 3],
+        [6800, 4], [7000, 5], [7200, 6], [7399.75, 6], [7400, 7], [8000, 7],
+        [7199.75, 5], [6000, 0], [4000, null], [7400, 7], [null, null], [6100, 0],
+    ];
+    for (const [i, [rpm, picture]] of samples.entries()) {
+        const now = 10000 + i * 100;
+        const state = { since: 10000, stationary: i % 2 === 0, rpm };
+        const raw = { stage: i % 2 ? 'R' : 'P', speed: i % 2 ? 6400 : 0, rpm: (rpm || 6850) * 4 };
+        const frame = engineFrame(features, now, state, raw);
+        assert.equal(frame.rpm, readings(raw).rpm);
+        assert.deepEqual(frame.shiftEncouragement, picture === null ? undefined : { frame: picture, rpm });
     }
-    for (let elapsed = 4000; elapsed <= 7500; elapsed += 100) {
-        const down = engineFrame(features, since + 200 + elapsed, parked).shiftEncouragement;
-        const rpm = 6000 + 1200 * (7500 - elapsed) / 3500;
-        assert.equal(down.frame, frameAtRpm(rpm, 7200));
+    for (const now of [20000, 26000, 50000]) {
+        assert.equal(engineFrame(features, now, { since: 10000, rpm: 6700 }).shiftEncouragement.frame, 3,
+            'the same measured RPM stays on the same picture as the clock advances');
     }
-    assert.equal(engineFrame(features, since + 7701, parked).shiftEncouragement, undefined);
-    assert.equal(engineFrame(features, since + 12000, parked).shiftEncouragement, undefined);
-    features.action('page:fuel');
-    assert.equal(engineFrame(features, since + 12100, parked), undefined);
-    features.action('page:engine');
-    assert.equal(engineFrame(features, since + 12200, { ...parked, since: since + 12200 }).shiftEncouragement.frame, 0);
+    assert.equal(engineFrame(features, 50100, null).shiftEncouragement, undefined);
+    features.select('settings');
+    features.action('settings:shift-point-encouragement');
+    features.select('engine');
+    assert.equal(engineFrame(features, 50200, { since: 50200, rpm: 8000 }).shiftEncouragement, undefined);
 });
 
-test('the saved Engine speed Alarm defines seven equal intervals and the exact eighth cue', (t) => {
-    const since = 10000;
-    const parked = { since, stopped: true, park: true };
-    const cases = [
-        [{ thresholds: { rpm: { warn: 6400, alarm: 7313 } } }, 7313],
-        [{ thresholds: { rpm: { alarm: 6879, alarmOff: true } } }, 6879],
-        [{ thresholds: { rpm: { alarm: 6001 } } }, 6001],
-        [{ thresholds: { rpm: { alarm: 6000.0003 } } }, 6000.0003],
+test('normal pictures use the retained numeric Alarm or the existing Engine default for both switch positions', (t) => {
+    for (const [saved, expected] of [
+        [{ thresholds: { rpm: { alarm: 7213 } } }, 7213],
+        [{ thresholds: { rpm: { alarm: 6001, alarmOff: true } } }, 6001],
         [{ scales: { rpm: 7500 }, thresholds: { rpm: { alarm: 8103, alarmOff: true } } }, 8103],
+        [{}, 7200],
         [{ scales: { rpm: 9000 } }, 8100],
         [{ scales: { rpm: 9000 }, thresholds: { rpm: { warn: 8471 } } }, 8471],
         [{ scales: { rpm: 9000 }, thresholds: { rpm: { warn: 8471, warnOff: true } } }, 8100],
-    ];
-    for (const [saved, alarm] of cases) {
+    ]) {
         const features = foreground(t, saved);
-        for (let i = 0; i < 7; i++) {
-            const at = since + 500 * i;
-            const cue = engineFrame(features, at, parked).shiftEncouragement;
-            assert.equal(cue.frame, i);
-            const next = engineFrame(features, at + 499, parked).shiftEncouragement;
-            assert.equal(next.frame, i);
-            assert.ok(Math.abs(cue.rpm - (6000 + (alarm - 6000) * i / 7)) < 1e-8);
-            assert.ok(next.rpm > cue.rpm && next.rpm < alarm);
+        for (const [rpm, frame] of [[6000, 0], [expected, 7], [expected + 100, 7]]) {
+            assert.deepEqual(engineFrame(features, 10000, { since: 10000, rpm }).shiftEncouragement, { frame, rpm });
         }
-        assert.deepEqual(engineFrame(features, since + 3500, parked).shiftEncouragement, { frame: 7, rpm: alarm });
-        assert.deepEqual(engineFrame(features, since + 3999, parked).shiftEncouragement, { frame: 7, rpm: alarm });
-        assert.deepEqual(engineFrame(features, since + 4000, parked).shiftEncouragement, { frame: 7, rpm: alarm });
-        for (let elapsed = 4001; elapsed <= 7500; elapsed += 499) {
-            const down = engineFrame(features, since + elapsed, parked).shiftEncouragement;
-            assert.equal(down.frame, frameAtRpm(down.rpm, alarm));
-        }
-        assert.equal(engineFrame(features, since + 7501, parked).shiftEncouragement, undefined);
     }
-
     for (const alarm of [0, 5999, 6000]) {
-        const features = foreground(t, { thresholds: { rpm: { alarm, alarmOff: true } } });
-        for (const ms of [0, 500, 3500]) assert.equal(engineFrame(features, since + ms, parked).shiftEncouragement, undefined);
+        const features = foreground(t, { thresholds: { rpm: { alarm } } });
+        assert.equal(engineFrame(features, 10000, { since: 10000, rpm: 7200 }).shiftEncouragement, undefined);
     }
 });
 
@@ -157,169 +131,131 @@ test('RPM alone selects the artwork at, below and above every boundary regardles
     assert.equal(frameAtRpm(NaN, alarm), null);
 });
 
-test('loss of a parked prerequisite interrupts the sweep and requires a new Engine visit', (t) => {
-    const features = foreground(t);
-    const parked = { since: 10000, stopped: true, park: true };
-    for (const unsafe of [null, { ...parked, stopped: false }, { ...parked, park: false }, { ...parked, park: null }]) {
-        assert.equal(engineFrame(features, 10000, parked).shiftEncouragement.frame, 0);
-        assert.equal(engineFrame(features, 10500, parked).shiftEncouragement.frame, 1);
-        assert.equal(engineFrame(features, 10600, unsafe).shiftEncouragement, undefined);
-        assert.equal(engineFrame(features, 11000, parked).shiftEncouragement, undefined);
-        features.action('page:settings');
-        features.action('page:engine');
+test('fresh current-visit OBD engine RPM backs up CDS without reusing the longer gauge cache', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: 10000 });
+    const features = foreground(t, { thresholds: { rpm: { alarm: 7400 } } });
+    const diag = features.diagnostics;
+    let reply = [0x41, 0x0c, 0x6a, 0x40]; // 6,800 RPM
+    diag.link = { silent: () => false, physical: async () => reply, cancel() {}, wake() {} };
+    const poll = () => diag.poll(obd(0x0c, 5000), diag.generation, Date.now());
+    let since = Date.now();
+    const cue = (rpm = null) => engineFrame(features, Date.now(), { since, rpm }).shiftEncouragement;
+    await poll();
+    assert.deepEqual(cue(), { frame: 4, rpm: 6800 });
+    assert.equal(cue(0), undefined, 'a measured zero overrides the recent OBD response');
+    assert.deepEqual(cue(7400), { frame: 7, rpm: 7400 });
+    t.mock.timers.tick(2000);
+    assert.deepEqual(cue(), { frame: 4, rpm: 6800 });
+    t.mock.timers.tick(1);
+    assert.equal(diag.obdValue(0x0c, Date.now()), 6800, 'the ordinary gauge cache still has a value');
+    assert.equal(cue(), undefined, 'stale gauge data clears the artwork');
+    await poll();
+    features.select('fuel');
+    features.select('engine');
+    since = Date.now();
+    assert.equal(cue(), undefined, 'a same-millisecond re-entry requires a new reply');
+
+    for (const unavailable of [null, [0x7f, 0x01, 0x22], [0x41, 0x0c, 0x60],
+        [0x41, 0x0d, 0x6a, 0x40], [0x41, 0x0c, 0xff, 0xff]]) {
+        reply = [0x41, 0x0c, 0x6a, 0x40];
+        await poll();
+        assert.equal(cue().rpm, 6800);
+        reply = unavailable;
+        await poll();
+        assert.equal(cue(), undefined);
     }
-});
 
-test('telemetry requires independent fresh zero speed, zero RPM and a current Park report', async (t) => {
-    t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 10000 });
-    let rpm;
-    let speed;
-    let selector;
-    let enabled = true;
-    let malformed;
-    const proxy = {
-        statusEngineSpeed2: { getValue: () => malformed === 'rpm' ? 0 : { actualValueRPMEngineCrankshaft: rpm } },
-        statusCarSpeed2: { getValue: () => malformed === 'speed' ? 0 : { speedVehicleCentreOfGravity: speed } },
-        statusGearboxDrive: { subscribe: (callback) => { selector = callback; } },
-    };
-    const telemetry = new Telemetry(async () => proxy, (_, now) => telemetry.shiftPreviewState(enabled, now));
-    const current = (now = Date.now()) => telemetry.shiftPreviewState(enabled, now);
-    const sample = async (ms = 100) => { t.mock.timers.tick(ms); await new Promise(setImmediate); return current(); };
-    t.after(() => telemetry.hide());
-    telemetry.show('engine');
-    await new Promise(setImmediate);
-    assert.equal(current().stopped, false);
-    assert.equal(current().park, null);
-    selector({ statusActualStageDrive: 'P' });
-    assert.equal(current().park, true);
-
-    for (const [speedSample, rpmSample, eligible] of [
-        [0, undefined, false], [undefined, 0, false], [1, 0, false], [0, 1, false],
-        [0, 28000, false], [0, 4000, false], [65535, 0, false], [0, 65535, false], [0, 0, true],
-    ]) {
-        speed = speedSample; rpm = rpmSample;
-        assert.equal((await sample()).stopped, eligible);
-    }
-    for (malformed of ['speed', 'rpm']) {
-        assert.equal((await sample()).stopped, false, 'a scalar zero is not a structured vehicle reading');
-    }
-    malformed = undefined;
-    assert.equal((await sample()).stopped, true);
-    assert.equal(current(Date.now() + 2001).stopped, false);
-    assert.equal(current(Date.now() - 1).stopped, false, 'a future-dated sample is unavailable');
-    for (const stage of ['D', 'R', 'N', 4]) {
-        selector({ statusActualStageDrive: stage });
-        assert.equal(current().park, false);
-    }
-    const features = foreground(t);
-    const now = Date.now();
-    for (const [request, reply] of [
-        [GEARBOX_ID, [0x62, 0xf1, 0x50, 0x0f, 0x25, 0xd0]], [EGS_GEAR, [0x62, 0xda, 0x2e, 0, 0]],
-    ]) features.diagnostics.records.set(key(request), { reply, replyStartedAt: now, replyGeneration: features.diagnostics.generation, at: now });
-    for (const report of [
-        { statusActualStageDrive: 'P', statusActualGearDrive: 'G3' },
-        { statusActualStageDrive: 1, statusActualGearDrive: 5 },
-        { statusActualStageDrive: 255 }, { statusActualGearDrive: 255 }, null,
-    ]) {
-        selector(report);
-        assert.equal(current().park, false);
-        assert.equal(current(now + 5000).park, false);
-        assert.equal(engineFrame(features, now, current()).shiftEncouragement, undefined,
-            'a conflicting or malformed selector vetoes a simultaneous EGS Park');
-    }
-    selector({ statusActualGearDrive: 'N_OR_P' });
-    assert.equal(current().park, null);
-    for (const gear of ['N_OR_P', 2]) {
-        selector({ statusActualStageDrive: 'P', statusActualGearDrive: gear });
-        assert.equal(current().park, true);
-    }
-    selector({ statusActualStageDrive: 1 });
-    assert.equal(current().park, true);
-    assert.equal(current(Date.now() + 5001).park, null);
-
-    telemetry.show('fuel');
-    assert.equal(current(), null);
-    telemetry.show('engine');
-    assert.equal(current().park, null, 'the last visit’s gear is not current evidence');
-    assert.equal(current().stopped, false);
-    enabled = false;
-    assert.equal(current(), null);
-    telemetry.hide();
-    assert.equal(current(), null);
-});
-
-test('only a current known automatic gearbox can confirm Park when the selector is ambiguous', (t) => {
-    const features = foreground(t);
-    const now = 20000;
-    const since = now - 6000;
-    const snapshot = { since, stopped: true, park: null };
-    const report = (request, bytes, started, received) =>
-        features.diagnostics.records.set(key(request), {
-            reply: Buffer.from(bytes), replyStartedAt: started, replyGeneration: features.diagnostics.generation, at: received,
-        });
-    const identify = (variant) => report(GEARBOX_ID, [0x62, 0xf1, 0x50, ...variant], since, since);
-    const selector = (position, started = now, received = now) =>
-        report(EGS_GEAR, [0x62, 0xda, 0x2e, 0, position], started, received);
-    const cue = (state = snapshot, time = now) => engineFrame(features, time, state).shiftEncouragement;
-
-    selector(0);
-    assert.equal(cue(), undefined, 'gearbox identity is missing');
-    identify([0xff, 0xff, 0xff]);
-    assert.equal(cue(), undefined);
-    identify([0x0f, 0x25, 0xd0]);
-    selector(0, since - 1, now);
-    assert.equal(cue(), undefined, 'the request began before this Engine visit');
-    selector(0, now - 4100, now - 4000);
-    assert.equal(cue(), undefined, 'the gear sample has expired');
-    selector(0, now, now + 1);
-    assert.equal(cue(), undefined, 'a future-dated reply cannot confirm Park');
-    report(EGS_GEAR, [0x62, 0xda, 0x2e, 0], now, now);
-    assert.equal(cue(), undefined);
-    report(EGS_GEAR, [0x62, 0xda, 0x2e, 3, 0], now, now);
-    assert.equal(cue({ ...snapshot, park: true }), undefined, 'DA2E reports a forward gear despite its Park position');
-    selector(3);
-    assert.equal(cue({ ...snapshot, park: true }), undefined, 'the live sources disagree');
-    selector(0);
-    assert.equal(cue({ ...snapshot, park: false }), undefined);
-    assert.equal(cue().frame, 0);
-    features.action('page:fuel');
-    features.action('page:engine');
-    assert.equal(cue({ ...snapshot, since: now }), undefined, 'an old response cannot authorize re-entry at the same timestamp');
-    selector(0);
-    assert.equal(cue({ ...snapshot, since: now }).frame, 0);
-    selector(2);
-    assert.equal(cue({ ...snapshot, park: true }, now + 600), undefined, 'a change to Neutral cancels playback');
-    selector(0);
-    assert.equal(cue(snapshot, now + 700), undefined);
-});
-
-test('a zero-speed reply issued before leaving Engine cannot arm the next visit', async (t) => {
-    t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 10000 });
-    let releaseSpeed;
-    let selector;
-    const proxy = {
-        statusEngineSpeed2: { getValue: () => ({ actualValueRPMEngineCrankshaft: 0 }) },
-        statusCarSpeed2: { getValue: () => new Promise((resolve) => { releaseSpeed = resolve; }) },
-        statusGearboxDrive: { subscribe: (callback) => { selector = callback; } },
-    };
-    const state = () => telemetry.shiftPreviewState(true, Date.now());
-    const telemetry = new Telemetry(async () => proxy, state);
-    t.after(() => telemetry.hide());
-    telemetry.show('engine');
-    await new Promise(setImmediate);
-    const previousVisitReply = releaseSpeed;
-
-    telemetry.show('settings');
-    telemetry.show('engine');
-    selector({ statusActualStageDrive: 'P' });
-    previousVisitReply({ speedVehicleCentreOfGravity: 0 });
-    await new Promise(setImmediate);
-    assert.equal(state().park, true);
-    assert.equal(state().stopped, false);
+    let finish;
+    diag.link.physical = () => new Promise((resolve) => { finish = resolve; });
+    const delayed = poll();
+    t.mock.timers.tick(2001);
+    finish([0x41, 0x0c, 0x6a, 0x40]);
+    await delayed;
+    assert.equal(cue(), undefined, 'freshness starts when the read is issued');
+    const beforeVisit = poll();
     t.mock.timers.tick(100);
-    await new Promise(setImmediate);
-    assert.notEqual(releaseSpeed, previousVisitReply);
-    releaseSpeed({ speedVehicleCentreOfGravity: 0 });
-    await new Promise(setImmediate);
-    assert.equal(state().stopped, true);
+    since = Date.now();
+    finish([0x41, 0x0c, 0x6a, 0x40]);
+    await beforeVisit;
+    assert.equal(cue(), undefined, 'a late reply issued before focus cannot qualify the new visit');
+});
+
+test('only missing foreground CDS RPM adds a preferred diagnostic read, after giving CDS its first chance', (t) => {
+    const features = foreground(t);
+    let preferredRpm;
+    features.diagnostics.tick = (requests, now, preferred, rpmRequest) => { preferredRpm = rpmRequest; };
+    const draw = (now, rpm) => engineFrame(features, now, { since: 10000, rpm });
+    draw(10499, null);
+    assert.equal(preferredRpm, null);
+    draw(10500, null);
+    assert.equal(preferredRpm.id, 0x0c);
+    assert.equal(preferredRpm.optional, true);
+    for (const valid of [0, 750, 6800]) {
+        draw(12000, valid);
+        assert.equal(preferredRpm, null);
+    }
+    engineFrame(features, 12000, null);
+    assert.equal(preferredRpm, null);
+    features.select('settings');
+    features.action('settings:simulate');
+    features.select('engine');
+    draw(12000, null);
+    assert.equal(preferredRpm, null);
+    features.select('settings');
+    features.action('settings:simulate');
+    features.action('settings:shift-point-encouragement');
+    features.select('engine');
+    draw(12000, null);
+    assert.equal(preferredRpm, null);
+    const low = foreground(t, { thresholds: { rpm: { alarm: 5900 } } });
+    low.diagnostics.tick = features.diagnostics.tick;
+    engineFrame(low, 12000, { since: 10000, rpm: null });
+    assert.equal(preferredRpm, null);
+});
+
+test('OBD-only Engine updates keep fresh RPM, gear, boost and other fields on the shared diagnostic queue', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: 10000 });
+    const features = foreground(t);
+    let fallback;
+    features.diagnostics.tick = (requests, now, preferred, rpmRequest) => { fallback = rpmRequest; };
+    engineFrame(features, 10500, { since: 10000, rpm: null });
+    const requests = features.requests(Date.now());
+    const diag = new Diagnostics();
+    const calls = new Map();
+    let rpmReply = [0x41, 0x0c, 0x70, 0x00];
+    function note(id) {
+        const times = calls.get(id) || [];
+        times.push(Date.now());
+        calls.set(id, times);
+    }
+    diag.link = {
+        silent: () => false,
+        read: async (ecu, id) => { note(id); return [0x62, id >> 8, id & 255, 0, 0]; },
+        physical: async (ecu, service, [id]) => { note(id); return id === 0x0c ? rpmReply : [0x41, id, 0]; },
+    };
+    const preferred = [EGS_GEAR, ENGINE_BOOST_READS[2]];
+    async function pollFor(ms) {
+        for (let elapsed = 0; elapsed < ms; elapsed += 100) {
+            diag.tick(requests, Date.now(), preferred, fallback);
+            await new Promise(setImmediate);
+            t.mock.timers.tick(100);
+        }
+    }
+    await pollFor(60000);
+    const times = calls.get(0x0c);
+    assert.ok(times.length > 20);
+    for (let i = 1; i < times.length; i++) assert.ok(times[i] - times[i - 1] <= 2000);
+    for (const request of requests.concat(preferred)) assert.ok(calls.get(request.id).length >= 2);
+    const ordered = [...calls.values()].flat().sort((a, b) => a - b);
+    for (let i = 1; i < ordered.length; i++) assert.ok(ordered[i] - ordered[i - 1] >= 500);
+
+    rpmReply = [0x7f, 0x01, 0x21];
+    const beforeFailures = times.length;
+    await pollFor(16000);
+    const retries = times.slice(beforeFailures);
+    assert.ok(retries.length >= 2);
+    for (let i = 1; i < retries.length; i++) assert.ok(retries[i] - retries[i - 1] >= 5000);
+    rpmReply = [0x7f, 0x01, 0x31];
+    await pollFor(20000);
+    assert.equal(times.length, beforeFailures + retries.length + 1, 'unsupported RPM does not get polled again');
 });

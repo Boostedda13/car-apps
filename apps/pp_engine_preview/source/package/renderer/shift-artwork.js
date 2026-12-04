@@ -6,7 +6,11 @@ const { gunzipSync } = require('zlib');
 const { makeImage, dropImage } = require('./kit/record');
 
 const SIZE = 384;
-const FRAME_COUNT = 8;
+// In order from 6,000 RPM to the saved Engine speed Alarm.
+const FRAME_FILES = [
+    '1.rgba.gz', '2.rgba.gz', '3.rgba.gz', '4.rgba.gz',
+    '5.rgba.gz', '6.rgba.gz', '7.rgba.gz', '8.rgba.gz',
+];
 
 function createShiftArtwork() {
     let current = -1;
@@ -25,10 +29,10 @@ function createShiftArtwork() {
         frame(index, client) {
             if (index === current) return picture;
             close(client);
-            if (!Number.isInteger(index) || index < 0 || index >= FRAME_COUNT) return null;
+            if (!Number.isInteger(index) || index < 0 || index >= FRAME_FILES.length) return null;
             current = index;
             try {
-                const filename = path.join(__dirname, 'shift-artwork', (index + 1) + '.rgba.gz');
+                const filename = path.join(__dirname, 'shift-artwork', FRAME_FILES[index]);
                 const pixels = gunzipSync(fs.readFileSync(filename));
                 picture = makeImage(SIZE, SIZE, pixels);
             } catch (error) {
@@ -40,4 +44,4 @@ function createShiftArtwork() {
     };
 }
 
-module.exports = { createShiftArtwork };
+module.exports = { createShiftArtwork, FRAME_FILES };

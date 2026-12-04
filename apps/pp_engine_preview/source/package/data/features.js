@@ -9,7 +9,7 @@ const Flow = require('./kit/flow');
 const { readGear, decode: decodeEgs, TCC } = require('./egs/egs');
 const Faults = require('./faults');
 const DisplaySettings = require('./display-settings');
-const { ShiftEncouragement, START_RPM } = require('./shift-encouragement');
+const { ShiftEncouragement, START_RPM, frameAtRpm } = require('./shift-encouragement');
 const Overlays = require('./overlays');
 const { Mhd } = require('./mhd');
 const { displayUnit, toDisplay, formatBoost } = require('./units');
@@ -24,6 +24,7 @@ const EGS_POSITIONS = ['P', 'R', 'N', 'D', 'M'];
 const SELECTOR_STAGES = { 1: 'P', 2: 'R', 3: 'N', 4: 'D', P: 'P', R: 'R', N: 'N', D: 'D' };
 const OPTIONAL_GEARBOX_ID = Object.assign({ optional: true }, GEARBOX_ID);
 const OPTIONAL_EGS_GEAR = Object.assign({ optional: true }, EGS_GEAR);
+const SHIFT_RPM_REQUEST = Object.assign(obd(0x0c, 5000), { optional: true, successInterval: 1500 });
 const finite = Number.isFinite;
 const DISPLAY_TOGGLES = { spanish: 'language', mhd: 'mhdStrip', 'shift-point-encouragement': 'shiftPointEncouragement' };
 const n = (value, unit, digits) => finite(value) ? value.toFixed(digits || 0) + (unit ? ' ' + unit : '') : '—';
@@ -441,15 +442,25 @@ class Features {
         return engine;
     }
 
+    shiftArtwork(state, alarm) {
+        if (this.simulate) return this.shiftEncouragement.simulation(state);
+        if (!(alarm > START_RPM)) return null;
+        // The ordinary gauge may hold an older OBD value. Use only a current-visit
+        // PID 0C response when the foreground crankshaft reading is unavailable.
+        const rpm = state.rpm == null && finite(state.since) ?
+            this.diagnostics.obdValue(0x0c, state.at, 2000, state.since) : state.rpm;
+        if (!finite(rpm) || rpm > 65534 / 4) return null;
+        const frame = frameAtRpm(rpm, alarm);
+        return frame === null ? null : { frame, rpm };
+    }
+
     update(values, raw, now, shiftState) {
-        const alarm = this.page === 'engine' && !this.simulate && this.display.shiftPointEncouragement
-            ? this.display.thresholdValue('rpm', 'alarm') : null;
-        const preview = alarm > START_RPM ? shiftState : null;
         const motion = this.page === 'engine' ? this.motion(raw, now) : undefined;
-        // A parked selector may only notify on change. While waiting for Park, use
-        // the Engine page's existing read-only gear query on supported ZF variants.
-        const needSelector = preview && preview.stopped && preview.park === null && !this.shiftEncouragement.finished;
-        const gearRequest = motion ? this.engineGearRequest(needSelector ? undefined : liveGear(raw, motion.speed), now) : undefined;
+        const alarm = motion && shiftState && !this.simulate && this.display.shiftPointEncouragement ?
+            this.display.thresholdValue('rpm', 'alarm') : null;
+        const rpmRequest = alarm > START_RPM && shiftState.rpm == null && shiftState.at - shiftState.since >= 500 ?
+            SHIFT_RPM_REQUEST : null;
+        const gearRequest = motion ? this.engineGearRequest(liveGear(raw, motion.speed), now) : undefined;
         let boostRequest;
         if (motion) {
             if (values.boostBar > 0) this.liveBoostSeen = true;
@@ -458,22 +469,15 @@ class Features {
                 if (sample) boostRequest = sample.request;
             }
         }
-        if (!this.mhd.pending) this.diagnostics.tick(this.requests(now), now, [gearRequest, boostRequest]);
+        if (!this.mhd.pending) this.diagnostics.tick(this.requests(now), now, [gearRequest, boostRequest], rpmRequest);
         const sae = values.sae;
         this.display.sae = sae;
         const frame = { page: this.page, pages: PAGES, language: this.display.language };
         if (this.page === 'engine') {
             frame.engine = this.enginePage(values, raw, now, motion);
             if (this.display.mhdStrip) frame.engine.mhd = this.mhd.view();
-            let egsPark;
-            if (preview && !this.shiftEncouragement.finished && EGS_VARIANTS[this.gearbox(now, Infinity)]) {
-                const reply = this.diagnostics.reply(EGS_GEAR, preview.at, 4000, preview.since);
-                const [gear, position] = readGear(reply);
-                if (position !== undefined) egsPark = EGS_POSITIONS[position] === 'P' && EGS_GEARS[gear] === 'P';
-            }
             if (this.simulate && shiftState) frame.engine.simulating = true;
-            const sweep = this.simulate ? this.shiftEncouragement.simulation(shiftState) :
-                this.shiftEncouragement.update(preview, egsPark, alarm);
+            const sweep = this.shiftArtwork(shiftState, alarm);
             if (sweep) frame.engine.shiftEncouragement = sweep;
             else if (frame.engine.simulating) {
                 frame.engine.simulationStatus = shiftState.stationary === false ?

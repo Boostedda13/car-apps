@@ -191,38 +191,40 @@ test('the foreground PP DATA render loop reconnects Overlays after a transient s
     }
 });
 
-test('the Engine sweep clears on focus or visibility loss and re-enters at the first frame', async (t) => {
+test('live Engine art follows actual RPM in either direction and clears on focus or visibility loss', async (t) => {
     const { app, screen } = await fixture(false);
     let now = 10000;
     let since = null;
-    let fresh = false;
+    let rpm = null;
     let frame;
     app.features.display.shiftPointEncouragement = true;
+    app.features.display.thresholds.rpm = { alarm: 7400 };
     app.features.diagnostics.tick = () => {};
     app.telemetry = {
         show() {},
-        hide() { since = null; fresh = false; },
+        hide() { since = rpm = null; },
         shiftPreviewState(enabled) {
             if (!enabled) { this.hide(); return null; }
             if (since === null) since = now;
-            return { at: now, since, stopped: fresh, park: fresh ? true : null };
+            return { at: now, since, rpm, stationary: false };
         },
     };
     app.dashboard.update = (view) => { frame = view.engine.shiftEncouragement; return true; };
-    const paint = async (ms) => { now += ms; await app.paint({ rpm: 0, speed: 0 }, now); };
+    const paint = async (ms = 100) => { now += ms; await app.paint({ rpm: 28900, speed: 640, stage: 'D' }, now); };
     t.after(() => app.dashboard.hide());
     screen.emit('visible', { visible: true });
 
     for (const [target, event, key] of [
         [screen, 'focus', 'focus'], [screen, 'visible', 'visible'], [app, 'changeVisibility', 'visible'],
     ]) {
-        await paint(100);
-        assert.equal(frame, undefined);
-        fresh = true;
-        await paint(100);
-        assert.equal(frame.frame, 0);
-        await paint(1500);
-        assert.equal(frame.frame, 3);
+        await paint();
+        assert.equal(frame, undefined, 'on return, the cached gauge alone cannot select an image');
+        for (const [sample, expected] of [[5999.75, undefined], [6000, 0], [7000, 5],
+            [7400, 7], [7900, 7], [6400, 2], [5999, undefined], [6599.75, 2]]) {
+            rpm = sample;
+            await paint();
+            assert.equal(frame && frame.frame, expected);
+        }
         target.emit(event, { [key]: false });
         await paint(100);
         assert.equal(frame, undefined, 'even an in-flight paint during focus grace cannot restore a frame');
@@ -230,9 +232,12 @@ test('the Engine sweep clears on focus or visibility loss and re-enters at the f
     }
     await paint(100);
     assert.equal(frame, undefined);
-    fresh = true;
-    await paint(100);
-    assert.equal(frame.frame, 0);
+    rpm = 7400;
+    await paint();
+    assert.equal(frame.frame, 7, 'the first fresh reading selects the current RPM band immediately');
+    app.dashboard.client.ready = false;
+    await paint();
+    assert.equal(frame, undefined);
 });
 
 test('Simulate alone collects foreground Engine speed, clears on focus loss, and restarts with fresh zero speed', async (t) => {
@@ -251,7 +256,7 @@ test('Simulate alone collects foreground Engine speed, clears on focus loss, and
             gates.push(!!enabled);
             if (!enabled) { this.hide(); return null; }
             if (since === null) since = now;
-            return { since, at: now, stationary, stopped: false, park: false };
+            return { since, at: now, stationary, rpm: 800 };
         },
     };
     app.dashboard.update = (frame) => { view = frame; return true; };

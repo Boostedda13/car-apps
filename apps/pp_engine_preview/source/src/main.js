@@ -375,9 +375,9 @@ class EnginePage extends OnlineApp {
         let view = { page: 'engine', pages: [], engine: values };
         if (this.features) {
             try {
-                const showSweep = this.features.page === 'engine' &&
+                const shiftEnabled = this.features.page === 'engine' &&
                     (this.features.display.shiftPointEncouragement || this.features.simulate);
-                const shiftState = showSweep ? this.telemetry.shiftPreviewState(
+                const shiftState = shiftEnabled ? this.telemetry.shiftPreviewState(
                     this.isActive() && !this.focusTimer && renderer && renderer.ready && renderer.visible, Date.now()) : null;
                 view = this.features.update(values, raw, now, shiftState);
             } catch (error) {

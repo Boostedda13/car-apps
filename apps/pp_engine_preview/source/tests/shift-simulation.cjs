@@ -30,7 +30,7 @@ function toggle(features) {
 const since = 10000;
 function paint(features, ms, stationary, raw = { rpm: 3304, stage: 'D', speed: 0 }) {
     const at = since + ms;
-    const state = { at, since, stationary, stopped: false, park: false };
+    const state = { at, since, stationary, rpm: raw.rpm / 4 };
     return features.update(readings(raw, features.page), raw, at, state);
 }
 
@@ -83,13 +83,13 @@ test('stationary simulation cycles through all eight pictures every 500 ms witho
 test('movement, speed loss and focus or tab changes interrupt simulation and rearm it at picture one', (t) => {
     const { features } = fixture(t, { shiftPointEncouragement: true });
     toggle(features);
-    const raw = { speed: 0, rpm: 0, stage: 'P' };
-    const parked = { at: since, since, park: true, stopped: true };
+    const raw = { speed: 0, rpm: 28800, stage: 'D' };
+    const measured = { since, rpm: 7200 };
     const draw = (ms, stationary) => features.update(readings(raw), raw, since + ms,
-        { ...parked, at: since + ms, stationary }).engine;
+        { ...measured, at: since + ms, stationary }).engine;
     const waiting = draw(0, null);
     assert.equal(waiting.simulationStatus, 'Waiting for vehicle speed');
-    assert.equal(waiting.shiftEncouragement, undefined, 'the normal parked cue cannot take over during simulation');
+    assert.equal(waiting.shiftEncouragement, undefined, 'the normal high-RPM cue cannot take over during simulation');
     assert.equal(draw(150, true).shiftEncouragement.frame, 0);
     assert.equal(draw(1650, true).shiftEncouragement.frame, 3);
     const moving = draw(1700, false);
@@ -113,18 +113,18 @@ test('movement, speed loss and focus or tab changes interrupt simulation and rea
     assert.equal(draw(8800, true).shiftEncouragement.frame, 0);
 
     toggle(features);
-    assert.equal(paint(features, 9000, true).engine.shiftEncouragement, undefined, 'idle in Drive cannot start the normal cue');
+    assert.equal(paint(features, 9000, true).engine.shiftEncouragement, undefined, 'idle is below the normal cue’s first threshold');
     const normal = draw(9200, true);
-    assert.deepEqual(normal.shiftEncouragement, { frame: 0, rpm: 6000 });
+    assert.deepEqual(normal.shiftEncouragement, { frame: 7, rpm: 7200 });
     assert.equal(normal.simulating, undefined);
 });
 
-test('simulation keeps the ordinary Engine gear lookup when the saved parked animation is also enabled', (t) => {
+test('simulation keeps the ordinary Engine gear lookup when the saved RPM artwork is also enabled', (t) => {
     const { features } = fixture(t, { shiftPointEncouragement: true });
     toggle(features);
     const observed = [];
     const raw = { speed: 0, rpm: 0, stage: 'P' };
-    const source = { since, at: since, stopped: true, park: null, stationary: true };
+    const source = { since, at: since, rpm: 0, stationary: true };
     features.engineGearRequest = (gear) => { observed.push(gear); };
     const frame = features.update(readings(raw), raw, since, source);
     assert.deepEqual(frame.engine.shiftEncouragement, { frame: 0 });

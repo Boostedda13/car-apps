@@ -45,7 +45,7 @@ Node 24 runs the tests, including the mock-timer API. Use the same page actions 
 | Touch routing, seat compositing, and artwork | `node --test tests/seat-climate.cjs tests/seat-climate-worker.cjs tests/overlay-strip-recovery.cjs tests/shortcut-icons.cjs` |
 | Shift lights and cluster/HUD rendering | `node --test tests/shift-lights*.cjs` |
 | Regular Settings switch appearance | `node --test tests/settings-toggle-appearance.cjs` |
-| Parked Shift Encouragement and stationary Simulate | `node --test tests/shift-encouragement.cjs tests/shift-simulation.cjs tests/shift-point-preview.cjs` |
+| Measured-RPM Shift Encouragement and stationary Simulate | `node --test tests/shift-encouragement.cjs tests/shift-simulation.cjs tests/shift-point-preview.cjs` |
 | App preferences, update records, and recovery client | `node --test tests/settings-recovery*.cjs tests/queued-settings-recovery.cjs` |
 | M Mode and worker lifecycle | `node --test tests/m-mode*.cjs tests/overlay-worker-lifecycle.cjs` |
 | Store layout, app archive, and companion | `python3 -B tests/test_store_package.py` |
@@ -60,7 +60,7 @@ ls "$pp_preview_dir"
 
 Open `settings-en.png` and `settings-es.png` for the three-card overview. The `settings-factory-*` images show a saved M1/M2 link on a car with factory shift lights. The `settings-edit-*` and `settings-missing-*` images show RPM editing and an unavailable Cluster renderer. The `picker-*` images show shortcut selection. Each preview is 2880 × 960. For a specific feature state, reuse the same `ContentGrid` and `play(grid.recording.words(), new Canvas(2880, 960))` in a local fixture. The seat and shortcut tests separately composite the actual strip renderer onto fixture backgrounds. Keep screenshots, fixture values, mock services, and firmware samples out of the Store repo and installable archives.
 
-Render the regular Settings switches, stationary Simulate loop, and parked Engine animation in the same temporary output directory.
+Render the regular Settings switches, measured-RPM artwork, and stationary Simulate loop in the same temporary output directory.
 
 ```sh
 PP_SHIFT_PREVIEW_DIR="$pp_preview_dir" node --test tests/settings-toggle-appearance.cjs tests/shift-point-preview.cjs
@@ -68,7 +68,7 @@ PP_SHIFT_PREVIEW_DIR="$pp_preview_dir" node --test tests/settings-toggle-appeara
 
 Open `settings-switches-{en,es}-{off,on}.png` to compare the regular Settings layout in each language. Check the first-row Shift Encouragement and Simulate controls, the fourth-row Display units value directly above Overlays, and the warning and alarm controls. Compare `settings-simulate-on.png` (Shift Encouragement Off, Simulate On) with `engine-simulate-idle.png` (850 RPM, zero speed).
 
-Compare `engine-parked.png` with `engine-frame-1.png` and `engine-frame-8.png`. The square starts at the upper-left corner of the Engine speed box and ends at the bottom of Boost. Compare the `engine-frame-1-mhd.png` preview to check its clearance below the MHD strip. The tests trace the same eight images up and down across the RPM bands. Check `shift-point-settings-en.png` and `shift-point-settings-es.png` for the toggle in both languages.
+Compare `engine-live-below-band.png` (5,999 RPM, no artwork), `engine-live-6000.png` (picture 1), `engine-live-6900.png` (picture 6 with a 7,200 RPM alarm), and `engine-live-alarm.png` (picture 8). These Engine fixtures use Drive and 64 km/h. The `-mhd`, `-es`, and `-mhd-es` variants cover the MHD strip and Spanish layout. The MHD fixtures use a 7,391 RPM alarm, so 6,900 RPM selects picture 5. The artwork starts at the upper-left corner of the Engine speed box and ends at the bottom of Boost. Check `shift-point-settings-en.png` and `shift-point-settings-es.png` for both languages.
 
 To review all eight Shift Encouragement images interactively on a computer, generate the standalone Engine preview. This optional exporter uses Node 24 and Python 3 with Pillow and animated WebP support.
 
@@ -87,6 +87,30 @@ git ls-files -z -- src package tools/pp-data-overlays |
 ```
 
 A syntax pass does not check runtime API support. Avoid features absent in Node 8 in deployed code, including optional chaining, nullish coalescing, `Object.fromEntries`, `Array.at`, and `fs.rmSync`. The tests and developer utilities can use Node 24.
+
+## Reassign or replace Shift Encouragement pictures
+
+To swap pictures between RPM bands, reorder the eight filenames in `FRAME_FILES`. The first entry is the picture at 6,000 RPM and the eighth is the picture at and above the saved alarm. For example, swap the first two entries to `'2.rgba.gz', '1.rgba.gz'` and leave the other six in place. Simulate uses this same order. [Frame mapping](../package/renderer/shift-artwork.js)
+
+To replace the art itself, start with a 384 × 384 PNG outside the source and Store checkouts. From the development source directory, run this example with Python 3 and Pillow. It replaces `1.rgba.gz` with gzipped, 8-bit RGBA pixels and keeps the PNG out of the installed app.
+
+```sh
+python3 - /path/to/picture.png package/renderer/shift-artwork/1.rgba.gz <<'PYTHON'
+import gzip
+import sys
+from PIL import Image
+
+with Image.open(sys.argv[1]) as picture:
+    if picture.size != (384, 384):
+        raise SystemExit("Expected a 384 × 384 image")
+    pixels = picture.convert("RGBA").tobytes()
+with open(sys.argv[2], "wb") as target:
+    with gzip.GzipFile(filename="", mode="wb", fileobj=target, mtime=0) as compressed:
+        compressed.write(pixels)
+PYTHON
+```
+
+Run the measured-RPM and Simulate renderer previews above to check the new order or artwork before packaging.
 
 ## Build and validate a candidate
 
@@ -150,7 +174,7 @@ In the car, add `Boostedda13/PP-ID8-APPS` manually as a GitHub source on **Branc
 - Confirm installed versions and source. Test the upgrade path with existing app and overlay settings. Before updating, record a non-default RPM alarm and its Off state, another gauge setting, and the selected units. Check them after the first launch and after reopening PP DATA. If the Store queues replacement on reboot, repeat these checks after the requested restart.
 - Open regular Settings in both languages. Toggle Shift Encouragement by touch and knob, then move focus away. Check that its label, thumb, and fill still show the selected state. On the fourth row, tap Display units to change Metric to SAE, then press the knob on that row to switch back. Check the displayed measurements after each change. Verify the MHD and Español rows, warning and alarm switches, and the separate Overlays button are reachable.
 - With the vehicle stationary and the engine idling, leave Shift Encouragement off and select Simulate beside it with the knob or by touch. Open Engine and check that the eight images repeat forward and backward, holding each for 500 ms. Check the Engine speed header for “Waiting for vehicle speed” when speed is unavailable and “Simulation paused while moving” during motion. A fresh zero should restart at the first picture. Turn Simulate off and confirm the loop stops. Enable it again, restart the app process, and check that Simulate starts off while the saved main switch retains its position.
-- With Simulate off, the ignition on, engine off, and vehicle parked, enable Shift Encouragement in Settings and open Engine. Confirm the head unit reports Park, zero RPM, and zero speed. With a saved Engine speed Alarm above 6,000 RPM, check that artwork covers the upper-left Engine speed and Boost labels, reverses through the same pictures and clears after about 7.5 seconds. Enable the MHD strip and confirm the picture moves down with the Engine speed box while the controls remain visible and usable. Leave and reopen Engine to replay. Switch the alarm off and confirm its saved threshold still sets the final frame. Confirm that stale or unavailable vehicle readings leave the gauges visible.
+- With Simulate off, enable Shift Encouragement and verify that Engine shows plain gauges below 6,000 RPM. When a measured-RPM trace is available on the target unit, check that 6,000 RPM selects picture 1 and the saved alarm selects picture 8, including with that alarm switched off. Check that holding, crossing, and recrossing a threshold shows the corresponding picture for the measured RPM. Confirm that a stale reading clears the image and that the MHD strip still clears the top of the artwork.
 - Open Engine and confirm live values, live boost versus peak, gear, and tab-specific updates. Try the knob, numeric edit, Back, five-second focus expiry, MHD controls when enabled, and language switching.
 - Tap outside the dashboard and near either heat icon. Test actual Home and Climate Menu navigation, temperature visibility and touch, camera return, and leaving and reopening PP DATA. Cycle each four-level seat from Off through four. At four of four, look for four separate bars across their full height. Tap once more and check that the bars and dividers clear at Off. If a line persists, record its position and the installed versions.
 - Try changing the shortcut count and selecting a new app through its icon picker. Confirm the app opens from the lower strip and the saved shortcut works after leaving PP DATA. Verify companion startup and Settings reconnect after a restart.
