@@ -188,6 +188,9 @@ test('only missing foreground CDS RPM adds a preferred diagnostic read, after gi
     draw(10499, null);
     assert.equal(preferredRpm, null);
     draw(10500, null);
+    assert.equal(preferredRpm, null, 'a cold Engine visit keeps its two initial pressure reads');
+    t.mock.method(features.diagnostics, 'hasRequested', () => true);
+    draw(10500, null);
     assert.equal(preferredRpm.id, 0x0c);
     assert.equal(preferredRpm.optional, true);
     for (const valid of [0, 750, 6800]) {
@@ -218,6 +221,7 @@ test('OBD-only Engine updates keep fresh RPM, gear, boost and other fields on th
     const features = foreground(t);
     let fallback;
     features.diagnostics.tick = (requests, now, preferred, rpmRequest) => { fallback = rpmRequest; };
+    t.mock.method(features.diagnostics, 'hasRequested', () => true);
     engineFrame(features, 10500, { since: 10000, rpm: null });
     const requests = features.requests(Date.now());
     const diag = new Diagnostics();

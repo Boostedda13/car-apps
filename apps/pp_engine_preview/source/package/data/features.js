@@ -458,8 +458,8 @@ class Features {
         const motion = this.page === 'engine' ? this.motion(raw, now) : undefined;
         const alarm = motion && shiftState && !this.simulate && this.display.shiftPointEncouragement ?
             this.display.thresholdValue('rpm', 'alarm') : null;
-        const rpmRequest = alarm > START_RPM && shiftState.rpm == null && shiftState.at - shiftState.since >= 500 ?
-            SHIFT_RPM_REQUEST : null;
+        const rpmRequest = alarm > START_RPM && shiftState.rpm == null && shiftState.at - shiftState.since >= 500 &&
+            this.diagnostics.hasRequested(ENGINE_READS[1]) ? SHIFT_RPM_REQUEST : null;
         const gearRequest = motion ? this.engineGearRequest(liveGear(raw, motion.speed), now) : undefined;
         let boostRequest;
         if (motion) {
