@@ -163,12 +163,20 @@ function deferred() {
 }
 
 const childFixture = process.env.PP_MODE_WORKER_FIXTURE;
-if (['signal', 'missing-database', 'cluster-read'].includes(childFixture)) {
+if (['signal', 'burst', 'missing-database', 'cluster-read'].includes(childFixture)) {
     const Module = require('node:module');
     const actual = Module._load;
     const holdCluster = childFixture === 'cluster-read';
     const { database, generate } = setup({ getter: holdCluster });
     const subscriptions = {};
+    if (childFixture === 'signal') process.on('message', ({ fixtureSetup }) => {
+        if (fixtureSetup === 'M2') subscriptions[SETUP]({ configuration: fixtureSetup });
+    });
+    if (childFixture === 'burst') process.on('message', ({ fixtureBurst, fixtureSetup }) => {
+        if (fixtureBurst) {
+            for (let i = 0; i < 64; i++) subscriptions[SETUP]({ configuration: i % 2 ? 'M1' : 'NONE' });
+        } else if (fixtureSetup) subscriptions[SETUP]({ configuration: fixtureSetup });
+    });
     const clusterReply = deferred();
     if (holdCluster) process.on('message', (message) => {
         if (message.releaseCluster) clusterReply.finish({ view: 1 });
@@ -322,6 +330,22 @@ if (['signal', 'missing-database', 'cluster-read'].includes(childFixture)) {
         } finally { await f.worker.close(); }
     });
 
+    test('a newer M selection during the deferred native call sends no button', async () => {
+        const f = fixture();
+        try {
+            await f.worker.start();
+            f.live();
+            const retired = f.worker.command('sport');
+            f.receive(DRIVE, SETUP, { configuration: 'M2' });
+            assert.equal(await retired, 'read-busy');
+            assert.deepEqual(f.calls, []);
+
+            const current = f.worker.command('sport');
+            await current;
+            assert.deepEqual(f.calls.map(({ payload }) => payload.selection), ['SPORT', 'NEUTRAL']);
+        } finally { await f.worker.close(); }
+    });
+
     test('preexisting status and failed initialization recover, panel establishes on and off separately', async () => {
         const f = fixture({ getter: true, failInit: 1, initialPower: true, read(name, fieldName) {
             if (name === DRIVE && fieldName === MODE) return { other: 0, requestedMode: 'ROAD' };
@@ -401,6 +425,34 @@ if (['signal', 'missing-database', 'cluster-read'].includes(childFixture)) {
         }
         assert.ok(!f.events.some((event) => event.type === 'mode'));
         assert.deepEqual(f.calls, []);
+    });
+
+    test('a pre-press absolute setup getter cannot replace newer live panel evidence', async () => {
+        const entered = deferred();
+        const reply = deferred();
+        let reads = 0;
+        const f = fixture({ getter: true, initialPower: true, read(name, signal) {
+            if (name === DRIVE && signal === SETUP) {
+                if (++reads === 1) { entered.finish(); return reply.promise; }
+                return { configuration: 'M2' };
+            }
+            throw Error('no initial reading');
+        } });
+        const start = f.worker.start();
+        try {
+            await entered.promise;
+            for (const panel of [0, 5, 7]) f.receive(DRIVE, PANEL,
+                { other: 3, mode: 1, spare1: 15, spare2: 255, spare3: 15, panel });
+            reply.finish({ configuration: 'NONE' });
+            await start;
+            assert.deepEqual(f.events.filter((event) => event.type === 'setup'), []);
+            assert.equal(f.events.filter((event) => event.type === 'panel').at(-1).button, 2);
+            f.advance(5000);
+            f.worker.tick();
+            await new Promise(setImmediate);
+            assert.deepEqual(f.events.filter((event) => event.type === 'setup'), [{ type: 'setup', active: 2, split: true }]);
+            assert.equal(reads, 2);
+        } finally { reply.finish({}); await start; await f.worker.close(); }
     });
 
     test('already-offered providers use the startup probe and newer availability wins', async () => {
@@ -602,6 +654,44 @@ if (['signal', 'missing-database', 'cluster-read'].includes(childFixture)) {
         assert.deepEqual(f.calls, []);
     });
 
+    test('a brief SP18 selection can be identified before or after its qualified physical press', async (t) => {
+        t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
+        const sequences = {
+            'pulse then panel': (r) => { r.panel(0); r.pulse(0); r.pulse(1); r.tick(10); r.panel(7); },
+            'pulse and release then panel': (r) => { r.panel(0); r.pulse(0); r.pulse(1); r.pulse(0); r.tick(10); r.panel(7); },
+            'panel briefly open then idle then pulse': (r) => { r.pulse(0); r.panel(0); r.panel(7); r.panel(0); r.tick(25); r.pulse(1); },
+            'two released edges within one second': (r) => {
+                r.pulse(0); r.pulse(1); r.tick(120);
+                r.pulse(0); r.panel(0); r.panel(7); r.tick(10); r.pulse(1);
+            },
+        };
+        for (const [label, sequence] of Object.entries(sequences)) {
+            const r = await sp18(t, 2);
+            try {
+                sequence(r);
+                r.tick(300);
+                await new Promise(setImmediate);
+                assert.deepEqual(r.f.calls.map(({ payload }) => payload.selection), ['SPORT', 'NEUTRAL'], label);
+            } finally { await r.close(); }
+        }
+    });
+
+    test('a held SP18 signal cannot become a new press when the old debounce expires', async () => {
+        const f = fixture();
+        try {
+            await f.worker.start();
+            f.live();
+            const pulse = (press) => f.receive(DRIVE, PULSE, { press, qualifier: 1 });
+            pulse(0); pulse(1);
+            f.advance(100);
+            pulse(0); pulse(1);
+            const count = f.events.length;
+            f.advance(1100);
+            pulse(1);
+            assert.equal(f.events.length, count);
+        } finally { await f.worker.close(); }
+    });
+
     test('a pulse cannot actuate a first panel selection with incomplete or obsolete evidence', async (t) => {
         t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
         const cases = {
@@ -610,6 +700,18 @@ if (['signal', 'missing-database', 'cluster-read'].includes(childFixture)) {
             'panel without a qualified press': (run) => { run.pulse(0); run.panel(0); run.panel(5); run.pulse(1, 0); },
             'press without release': (run) => { run.panel(0); run.panel(5); run.pulse(1); },
             'expired panel': (run) => { run.pulse(0); run.panel(0); run.panel(5); run.tick(1000); run.pulse(1); },
+            'expired leading press': (r) => { r.panel(0); r.pulse(0); r.pulse(1); r.tick(251); r.panel(5); },
+            'unqualified leading press': (r) => { r.panel(0); r.pulse(0); r.pulse(1, 0); r.panel(5); },
+            'leading press across settings change': (r) => {
+                r.panel(0); r.pulse(0); r.pulse(1);
+                r.state.configure({ ...r.settings, enabled: false }); r.state.configure(r.settings);
+                r.panel(5);
+            },
+            'leading press across manual mode change': (r) => {
+                r.panel(0); r.pulse(0); r.pulse(1);
+                r.f.receive(DRIVE, MODE, { other: 0, requestedMode: 'TRACK' });
+                r.panel(5);
+            },
             'delayed IPC delivery': (run) => {
                 run.pulse(0); run.panel(0); run.panel(5);
                 run.f.advance(10); t.mock.timers.tick(1000); run.pulse(1);
@@ -675,6 +777,66 @@ if (['signal', 'missing-database', 'cluster-read'].includes(childFixture)) {
         assert.ok(Array.from(f.proxies.values()).every(({ closed }) => closed));
     });
 
+    test('a burst restores one current baseline on the same worker while a submitted button releases', { timeout: 5500 }, async (t) => {
+        const { createMMode } = require('../tools/pp-data-overlays/m-mode');
+        const createTransport = require('../tools/pp-data-overlays/m-mode-transport');
+        const child = fork(__filename, [], {
+            env: { ...process.env, PP_MODE_WORKER_FIXTURE: 'burst' }, execArgv: [], silent: true,
+        });
+        const started = deferred(), restored = deferred(), heartbeat = deferred(), complete = deferred();
+        const writes = [];
+        const recoveredEvents = [];
+        let resets = 0;
+        const transport = createTransport((event) => {
+            state.event(event);
+            if (event.type === 'availability' && !event.ready && writes.length) resets++;
+            if (resets) recoveredEvents.push(event.type);
+            if (state.view().active === 1 && state.view().mode === 'road') (resets ? restored : started).finish();
+        }, () => state.disconnected(), () => child);
+        const state = createMMode(() => {}, transport.request);
+        t.after(() => { state.close(); transport.close(); if (child.exitCode === null) child.kill('SIGKILL'); });
+        child.on('message', ({ fixtureButton, pulse }) => {
+            if (fixtureButton) {
+                writes.push(fixtureButton);
+                if (writes.length === 1) child.send({ fixtureBurst: true });
+                if (writes.length === 4) complete.finish();
+            }
+            if (pulse && resets && writes.includes('NEUTRAL')) heartbeat.finish();
+        });
+        state.configure({ enabled: true });
+        transport.start();
+        await started.promise;
+        child.send({ fixtureSetup: 'M2' });
+        await restored.promise;
+        await heartbeat.promise;
+        assert.equal(resets, 1);
+        assert.deepEqual(recoveredEvents, ['availability', 'availability', 'vehicle', 'mode', 'setup']);
+        assert.deepEqual(writes, ['SPORT', 'NEUTRAL'], 'replaying a selected M1 is never a new press');
+        child.send({ fixtureSetup: 'M2' });
+        await complete.promise;
+        assert.deepEqual(writes, ['SPORT', 'NEUTRAL', 'SPORT', 'NEUTRAL']);
+    });
+
+    test('panel baseline replay keeps a selected button and can restore two confirmed inactive buttons', async (t) => {
+        t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
+        const run = await sp18(t);
+        try {
+            run.panel(5); // M1 already selected at startup.
+            run.panel(8); // M2 reports inactive, M1 is still selected.
+            run.state.disconnected();
+            run.f.worker.replay();
+            assert.equal(run.state.view().active, 1);
+            run.tick(1000);
+            run.panel(6);
+            run.state.disconnected();
+            run.f.worker.replay();
+            assert.equal(run.state.view().active, 0);
+            run.tick(1000);
+            await new Promise(setImmediate);
+            assert.deepEqual(run.f.calls, [], 'restoring either baseline never issues a button request');
+        } finally { await run.close(); }
+    });
+
     test('a failed firmware database load exits so the parent can retry discovery', { timeout: 4500 }, async (t) => {
         const child = fork(__filename, [], {
             env: { ...process.env, PP_MODE_WORKER_FIXTURE: 'missing-database' },
@@ -723,7 +885,7 @@ if (['signal', 'missing-database', 'cluster-read'].includes(childFixture)) {
         assert.equal(state.view().mode, 'sport');
     });
 
-    test('SIGTERM during a pulse drains the release before the process exits', { timeout: 4500 }, async (t) => {
+    test('IPC rejects a press overtaken by M2 and drains a current press on SIGTERM', { timeout: 4500 }, async (t) => {
         const child = fork(__filename, [], {
             env: Object.assign({}, process.env, { PP_MODE_WORKER_FIXTURE: 'signal' }),
             execArgv: [],
@@ -732,6 +894,7 @@ if (['signal', 'missing-database', 'cluster-read'].includes(childFixture)) {
         t.after(() => child.kill('SIGKILL'));
         const writes = [];
         const ready = deferred();
+        const response = deferred();
         const first = deferred();
         const failed = new Promise((resolve, reject) => {
             child.on('error', reject);
@@ -740,7 +903,10 @@ if (['signal', 'missing-database', 'cluster-read'].includes(childFixture)) {
         const finished = once(child, 'close');
         const earlyExit = finished.then(([code, signal]) => { throw new Error('Mode fixture closed early: ' + (signal || code)); });
         const status = new Set();
-        child.on('message', ({ event, fixtureButton }) => {
+        let latestRevision;
+        child.on('message', ({ event, revision, id, result, fixtureButton }) => {
+            if (event) latestRevision = revision;
+            if (id === 1) response.finish(result);
             if (event && ['mode', 'setup'].includes(event.type)) {
                 status.add(event.type);
                 if (status.size === 2) ready.finish();
@@ -749,7 +915,13 @@ if (['signal', 'missing-database', 'cluster-read'].includes(childFixture)) {
             if (fixtureButton === 'SPORT') first.finish();
         });
         await Promise.race([ready.promise, earlyExit, failed]);
-        child.send({ id: 1, mode: 'sport' });
+        const beforeSwitch = latestRevision;
+        child.send({ fixtureSetup: 'M2' });
+        child.send({ id: 1, mode: 'sport', revision: beforeSwitch });
+        assert.equal(await Promise.race([response.promise, earlyExit, failed]), 'read-busy');
+        assert.deepEqual(writes, [], 'the retired M1 selection must not press SPORT on M2');
+        assert.ok(latestRevision > beforeSwitch);
+        child.send({ id: 2, mode: 'sport', revision: latestRevision });
         await Promise.race([first.promise, earlyExit, failed]);
         child.kill('SIGTERM');
         assert.deepEqual(await finished, [0, null]);

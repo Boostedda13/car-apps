@@ -28,15 +28,16 @@ test('M Mode IPC permits one ROAD or SPORT request and ignores stale replies', a
     try {
         assert.equal(transport.request('track'), false);
         const request = transport.request('sport');
-        assert.deepEqual(worker.messages, [{ id: 1, mode: 'sport' }]);
+        assert.deepEqual(worker.messages, [{ id: 1, mode: 'sport', revision: 0 }]);
         assert.equal(transport.request('road'), false);
         worker.emit('message', { id: 2, ok: true });
         assert.equal(transport.request('road'), false);
-        worker.emit('message', { event: { type: 'mode', mode: 'sport' } });
+        worker.emit('message', { event: { type: 'mode', mode: 'sport' }, revision: 9 });
         worker.emit('message', { id: 1, ok: true });
         assert.equal(await request, true);
         assert.deepEqual(events, [{ type: 'mode', mode: 'sport' }]);
         const stopping = transport.request('road');
+        assert.deepEqual(worker.messages.at(-1), { id: 2, mode: 'road', revision: 9 });
         transport.close();
         await assert.rejects(stopping, /monitoring stopped/);
         assert.equal(worker.connected, false);
@@ -74,6 +75,26 @@ test('a retired M Mode worker cannot publish events or overlap its replacement',
     } finally {
         transport.close();
         workers.at(-1).closed();
+    }
+});
+
+test('a queued M selection cannot revive an expired worker before the watchdog runs', (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: 20000 });
+    for (const time of [33001, 10000]) {
+        t.mock.timers.setTime(20000);
+        const worker = new Worker();
+        let losses = 0;
+        const events = [];
+        const transport = createMModeTransport((event) => events.push(event), () => losses++, () => worker);
+        transport.start();
+        try {
+            t.mock.timers.setTime(time);
+            worker.emit('message', { event: { type: 'setup', active: 1, split: true }, revision: 5 });
+            assert.deepEqual(events, []);
+            assert.equal(losses, 1);
+            assert.equal(transport.request('sport'), false);
+            assert.deepEqual(worker.messages, []);
+        } finally { transport.close(); worker.closed(); }
     }
 });
 
@@ -129,7 +150,8 @@ test('M1 reaches the mode worker and the companion waits for factory confirmatio
         () => controller.mModeDisconnected(), () => worker);
     const controller = createController(defaults(), async () => {}, async () => [], {}, () => {},
         Date.now, undefined, transport.request);
-    const event = (data) => worker.emit('message', { event: data });
+    let revision = 0;
+    const event = (data) => worker.emit('message', { event: data, revision: ++revision });
     transport.start();
     controller.start();
     try {
@@ -141,7 +163,7 @@ test('M1 reaches the mode worker and the companion waits for factory confirmatio
         event({ type: 'setup', active: 0, split: true });
         event({ type: 'setup', active: 1, split: true });
         t.mock.timers.tick(300);
-        assert.deepEqual(worker.messages, [{ id: 1, mode: 'sport' }]);
+        assert.deepEqual(worker.messages, [{ id: 1, mode: 'sport', revision: 5 }]);
         worker.emit('message', { id: 1, ok: true });
         await Promise.resolve();
         assert.equal(controller.view().mMode.status, 'requested');
@@ -151,6 +173,6 @@ test('M1 reaches the mode worker and the companion waits for factory confirmatio
         event({ type: 'setup', active: 2, split: true });
         t.mock.timers.tick(300);
         assert.equal(controller.view().mMode.status, 'use-factory-track');
-        assert.deepEqual(worker.messages, [{ id: 1, mode: 'sport' }]);
+        assert.deepEqual(worker.messages, [{ id: 1, mode: 'sport', revision: 5 }]);
     } finally { controller.close(); transport.close(); worker.closed(); }
 });

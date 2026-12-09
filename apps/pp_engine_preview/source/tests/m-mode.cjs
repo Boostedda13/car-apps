@@ -310,6 +310,127 @@ test('startup Sport is independent and uses one fresh standard-view sample after
     assert.deepEqual(state.writes, ['sport']);
 });
 
+test('the latest M setup survives delayed feedback for a superseded ROAD press', async () => {
+    for (const feedback of ['before release', 'after release', 'never', 'manual TRACK', 'factory TRACK selection']) {
+        let release;
+        const state = fixture((mode) => mode === 'road' ? new Promise(resolve => { release = resolve; }) : true);
+        state.configure({ enabled: true, m1: 'sport', off: 'road', m2: 'track' });
+        state.ready(); state.awake(true); state.mode('sport'); state.setup(1);
+        state.setup(0);
+        await state.tick(300);
+        if (feedback === 'after release') { release(true); await state.tick(0); }
+        state.setup(1); // The screen is still in SPORT while the old ROAD request settles.
+        await state.tick(300);
+        if (feedback === 'manual TRACK') state.mode('track');
+        if (feedback === 'factory TRACK selection') state.setup(2);
+        if (feedback !== 'never') state.mode('road');
+        if (feedback !== 'after release') release(true);
+        await state.tick(0);
+        await state.tick(300);
+        const corrective = feedback === 'after release' || feedback === 'before release';
+        assert.deepEqual(state.writes, corrective ? ['road', 'sport'] : ['road'], feedback);
+        if (corrective) state.mode('sport');
+        await state.tick(6000);
+        assert.equal(state.pending.size, 0);
+        assert.deepEqual(state.writes, corrective ? ['road', 'sport'] : ['road'], feedback);
+    }
+});
+
+test('switching directly to another setup with the same pending SPORT mapping reuses its confirmation', async () => {
+    const state = fixture();
+    state.configure({ enabled: true, m1: 'sport', m2: 'sport' });
+    state.ready(); state.awake(true); state.mode('road'); state.setup(0);
+    state.setup(1);
+    await state.tick(300);
+    state.setup(2);
+    await state.tick(400);
+    assert.equal(state.view().active, 2);
+    assert.deepEqual(state.writes, ['sport']);
+    state.mode('sport');
+    await state.tick(5000);
+    assert.deepEqual(state.writes, ['sport']);
+});
+
+test('an absolute selection preserves a verified matching panel transition and cancels conflicting baselines', async () => {
+    for (const absolute of [1, 2, 0]) {
+        const state = fixture();
+        state.configure({ enabled: true });
+        state.ready(); state.awake(true); state.mode('road');
+        state.event({ type: 'panel', button: 1, active: false });
+        state.event({ type: 'panel', button: 1, active: true });
+        await state.tick(50);
+        state.setup(absolute);
+        await state.tick(250);
+        assert.equal(state.view().active, absolute);
+        assert.deepEqual(state.writes, absolute === 1 ? ['sport'] : []);
+        state.close();
+    }
+});
+
+test('a physical pulse before the first panel selection must survive in the same enabled session', async () => {
+    for (const interruption of ['none', 'configure', 'sleep', 'late', 'mode', 'uncorrelated']) {
+        const state = fixture();
+        state.configure({ enabled: true });
+        state.ready(); state.awake(true); state.mode('road');
+        const when = 0;
+        if (interruption !== 'uncorrelated') state.event({ type: 'pulse', beforePanelAt: when });
+        if (interruption === 'configure') { state.configure({ enabled: false }); state.configure({ enabled: true }); }
+        if (interruption === 'sleep') { state.awake(false); state.awake(true); state.mode('road'); }
+        if (interruption === 'mode') { state.mode('track'); state.mode('road'); }
+        await state.tick(interruption === 'late' ? 251 : 20);
+        state.event({ type: 'panel', button: 1, active: true, beforePanelAt: when, afterNeutralAt: when });
+        state.event({ type: 'pulse', button: 1, afterNeutralAt: when });
+        await state.tick(300);
+        assert.deepEqual(state.writes, interruption === 'none' ? ['sport'] : [], interruption);
+        state.close();
+    }
+});
+
+test('a definitely unsent superseded press never authorizes a manual mode change', async () => {
+    for (const reportFirst of [true, false]) {
+        let release;
+        const state = fixture(() => new Promise(resolve => { release = resolve; }));
+        state.configure({ enabled: true, m1: 'sport', m2: 'road' });
+        state.ready(); state.awake(true); state.mode('road'); state.setup(0);
+        state.setup(1);
+        await state.tick(300);
+        state.setup(2);
+        if (reportFirst) state.mode('sport');
+        release('read-busy');
+        await state.tick(0);
+        if (!reportFirst) state.mode('sport');
+        await state.tick(5000);
+        assert.deepEqual(state.writes, ['sport']);
+        assert.equal(state.view().mode, 'sport');
+    }
+});
+
+test('alternating setups await one release and keep only one live timer for the latest selection', async () => {
+    let release;
+    const state = fixture(() => new Promise(resolve => { release = resolve; }));
+    state.configure({ enabled: true, m1: 'sport', m2: 'road' });
+    state.ready(); state.awake(true); state.mode('road'); state.setup(0);
+    state.setup(1);
+    await state.tick(300);
+    for (let i = 0; i < 11; i++) {
+        state.setup(i % 2 ? 1 : 2);
+        await state.tick(10);
+        assert.equal(state.pending.size, 1);
+    }
+    release(true);
+    await state.tick(0);
+    assert.equal(state.pending.size, 1);
+    state.mode('sport');
+    assert.equal(state.pending.size, 1);
+    await state.tick(300);
+    assert.deepEqual(state.writes, ['sport', 'road']);
+    state.mode('road');
+    release(true);
+    await state.tick(3000);
+    assert.equal(state.pending.size, 0);
+    assert.deepEqual(state.writes, ['sport', 'road']);
+});
+
 test('leaving standard view or activating an M setup cancels a pending startup write', async () => {
     const state = fixture();
     state.configure({ enabled: true, bootSport: true, m1: 'track' });
@@ -353,6 +474,26 @@ test('startup window expires and delayed timers discard writes following a long 
     await state.tick(0);
     assert.deepEqual(state.writes, ['sport']);
     assert.equal(state.pending.size, 0);
+});
+
+test('a late release after a clock jump cannot rearm verification or a superseding press', async () => {
+    for (const superseded of [false, true]) {
+        for (const jump of [60000, -60000]) {
+            let release;
+            const state = fixture(() => new Promise(resolve => { release = resolve; }));
+            state.configure({ enabled: true, m1: 'sport', m2: 'road' });
+            state.ready(); state.awake(true); state.mode('road'); state.setup(0);
+            state.setup(1);
+            await state.tick(300);
+            if (superseded) { state.setup(2); state.mode('sport'); }
+            state.stall(jump);
+            release(true);
+            await state.tick(0);
+            assert.equal(state.pending.size, 0);
+            await state.tick(5000);
+            assert.deepEqual(state.writes, ['sport']);
+        }
+    }
 });
 
 test('a read-busy reply cannot write an obsolete mapping after state or settings change', async () => {

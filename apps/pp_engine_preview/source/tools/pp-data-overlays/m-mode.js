@@ -37,6 +37,7 @@ function createMMode(onState, requestMode, { setTimeout: set = setTimeout, clear
     let split = false;
     let panel = [null, null, null];
     let firstPanelAt = null;
+    let neutralPulseAt = null;
     let standard = null;
     let startupAt = null;
     let status = 'checking';
@@ -68,6 +69,7 @@ function createMMode(onState, requestMode, { setTimeout: set = setTimeout, clear
 
     function clearIntent() {
         firstPanelAt = null;
+        neutralPulseAt = null;
         if (timer !== null) clear(timer);
         timer = null;
         intent = null;
@@ -95,6 +97,7 @@ function createMMode(onState, requestMode, { setTimeout: set = setTimeout, clear
     }
 
     function schedule(job, delay, run) {
+        if (timer !== null) clear(timer);
         job.due = clock() + delay;
         const handle = set(() => {
             if (intent !== job || timer !== handle) return;
@@ -104,10 +107,48 @@ function createMMode(onState, requestMode, { setTimeout: set = setTimeout, clear
         timer = handle;
     }
 
+    function feedbackRemaining(job) {
+        const remaining = job ? job.confirmBy - clock() : 0;
+        return remaining > 0 && remaining <= MAX_DISPATCH_DELAY_MS ? remaining : 0;
+    }
+
+    function finishIntent(nextStatus) {
+        clearIntent();
+        status = nextStatus;
+        publish();
+    }
+
+    function completeSuperseded(job, result) {
+        if (!intent) return;
+        if (intent.previous !== job) {
+            if (timer === null) dispatch(intent);
+            return;
+        }
+        // An early display change might be manual. Attribute it to the old press only
+        // after the worker confirms submission and while its confirmation window is open.
+        const submitted = result !== false && result !== READ_BUSY;
+        if (!feedbackRemaining(job) || (intent.observedPrevious && !submitted)) {
+            finishIntent(idleStatus());
+            return;
+        }
+        if (result === false && intent.target === job.target) {
+            finishIntent('request-failed');
+            return;
+        }
+        if (result === READ_BUSY && intent.target === job.target) intent.attempts--;
+        if (!submitted || intent.observedPrevious) intent.previous = null;
+        schedule(intent, Math.max(SETTLE_MS, feedbackRemaining(intent.previous)), dispatch);
+    }
+
     function completeRequest(job, result) {
         inFlight = null;
+        job.confirmBy = clock() + Math.min(feedbackRemaining(job), VERIFY_MS);
         if (intent !== job) {
-            if (intent && timer === null) dispatch(intent);
+            completeSuperseded(job, result);
+            return;
+        }
+        if (result !== false && !feedbackRemaining(job)) {
+            finishIntent(idleStatus());
             return;
         }
         if (result === READ_BUSY) {
@@ -124,27 +165,26 @@ function createMMode(onState, requestMode, { setTimeout: set = setTimeout, clear
         }
         job.readDeadline = null;
         if (result === false) {
-            clearIntent();
-            status = 'request-failed';
-            publish();
+            finishIntent('request-failed');
             return;
         }
-        schedule(job, VERIFY_MS, job.attempts < 2 ? dispatch : () => {
-            clearIntent();
-            status = 'request-failed';
-            publish();
-        });
+        schedule(job, VERIFY_MS, dispatch);
     }
 
     function dispatch(job) {
-        if (closed || intent !== job || inFlight) return;
+        if (closed || intent !== job) return;
+        if (job.previous && job.previous === inFlight) {
+            // The superseded request outlasted its confirmation window.
+            finishIntent(idleStatus());
+            return;
+        }
+        job.previous = null;
+        if (inFlight) return;
         const missedDeadline = Math.abs(clock() - job.due) > MAX_DISPATCH_DELAY_MS;
         const enabled = job.startup === null ? settings.enabled : settings.bootSport && standard === true &&
             startupWindowOpen(job.startup);
         if (!hasLiveState() || !enabled || missedDeadline) {
-            clearIntent();
-            status = idleStatus();
-            publish();
+            finishIntent(idleStatus());
             return;
         }
         if (job.readDeadline !== null && clock() >= job.readDeadline) {
@@ -152,12 +192,15 @@ function createMMode(onState, requestMode, { setTimeout: set = setTimeout, clear
             return;
         }
         if (mode === job.target) {
-            clearIntent();
-            status = 'unchanged';
-            publish();
+            finishIntent('unchanged');
+            return;
+        }
+        if (job.attempts >= 2) {
+            finishIntent('request-failed');
             return;
         }
         job.attempts++;
+        job.confirmBy = clock() + MAX_DISPATCH_DELAY_MS;
         inFlight = job;
         status = 'requested';
         try {
@@ -170,23 +213,30 @@ function createMMode(onState, requestMode, { setTimeout: set = setTimeout, clear
     }
 
     function plan(target, startup = null) {
-        const previousWrite = inFlight || (intent && intent.attempts > 0);
+        if (intent && intent.target === target && intent.startup === startup) return;
+        const previous = intent && (intent.previous || (intent.attempts > 0 && intent));
+        const remaining = feedbackRemaining(previous);
         clearIntent();
         status = idleStatus();
         if (!hasLiveState() || (startup === null ? !settings.enabled : !settings.bootSport)) return;
-        if (target === mode) {
-            // A superseded request can still produce feedback. Don't treat the old mode as confirmation.
-            if (!previousWrite) status = 'unchanged';
-        } else if (target === 'track') status = 'use-factory-track';
+        if (target === 'track') status = mode === target ? 'unchanged' : 'use-factory-track';
+        else if (target === mode && !remaining) status = 'unchanged';
         else {
-            intent = { target, startup, attempts: 0, readDeadline: null };
-            schedule(intent, SETTLE_MS, dispatch);
+            // Let the last submitted button press settle before interpreting its feedback.
+            // A later setup mapping can already match the screen while that press is in flight.
+            intent = { target, startup, attempts: remaining && previous.target === target ? previous.attempts : 0,
+                previous: remaining ? previous : null, readDeadline: null };
+            schedule(intent, Math.max(SETTLE_MS, remaining), dispatch);
         }
     }
 
     function setup(next, separate, source) {
         if (!separate && next === 2) next = 1;
-        if (active === null || setupSource !== source || split !== separate) {
+        if (setupSource === 'panel' && source === 'absolute' && active === next && split === separate) {
+            // The authoritative source corroborates the already observed selection.
+            setupSource = source;
+            firstPanelAt = neutralPulseAt = null;
+        } else if (active === null || setupSource !== source || split !== separate) {
             clearIntent();
             active = next;
             split = separate;
@@ -199,11 +249,13 @@ function createMMode(onState, requestMode, { setTimeout: set = setTimeout, clear
         }
     }
 
-    function panelEvent({ button, active: selected, afterNeutralAt }) {
+    function panelEvent({ button, active: selected, afterNeutralAt, beforePanelAt }) {
         if (setupSource === 'absolute' || ![1, 2].includes(button) || typeof selected !== 'boolean') return;
         const other = 3 - button;
         const firstSelection = setupSource === null && panel[button] === null && selected;
         const knownActivation = setupSource === null && panel[button] === false && selected;
+        const corroborated = beforePanelAt === undefined || (neutralPulseAt !== null && beforePanelAt === neutralPulseAt);
+        neutralPulseAt = null;
         firstPanelAt = null;
         panel[button] = selected;
         if (selected) {
@@ -214,7 +266,7 @@ function createMMode(onState, requestMode, { setTimeout: set = setTimeout, clear
             if (knownActivation) {
                 startupAt = null;
                 plan(settings[button === 1 ? 'm1' : 'm2']);
-            } else if (firstSelection && settings.enabled && hasLiveState() && Number.isFinite(afterNeutralAt)) {
+            } else if (firstSelection && corroborated && settings.enabled && hasLiveState() && Number.isFinite(afterNeutralAt)) {
                 firstPanelAt = afterNeutralAt;
             }
         } else if (panel[other] === false) setup(0, true, 'panel');
@@ -224,10 +276,18 @@ function createMMode(onState, requestMode, { setTimeout: set = setTimeout, clear
         if (!MODES.includes(next) || next === mode) return;
         firstPanelAt = null;
         const previous = mode;
+        if (previous !== null) neutralPulseAt = null;
         mode = next;
         if (intent && next === intent.target) {
             status = intent.attempts ? 'ready' : 'unchanged';
             clearIntent();
+        } else if (intent && intent.previous && next === intent.previous.target && feedbackRemaining(intent.previous)) {
+            // Recheck the latest selection after feedback matching our superseded press.
+            if (inFlight === intent.previous) intent.observedPrevious = true;
+            else {
+                intent.previous = null;
+                schedule(intent, SETTLE_MS, dispatch);
+            }
         } else if (intent && previous !== null) {
             clearIntent();
             status = idleStatus();
@@ -288,6 +348,10 @@ function createMMode(onState, requestMode, { setTimeout: set = setTimeout, clear
             else if (type === 'mode') reportMode(message.mode);
             else if (type === 'cluster') reportCluster(message.standard);
             else if (type === 'pulse') {
+                const before = message.beforePanelAt;
+                const age = clock() - before;
+                neutralPulseAt = setupSource === null && settings.enabled && awake === true && Number.isFinite(before) &&
+                    age >= 0 && age <= PANEL_PULSE_MS ? before : null;
                 // Only the first explicit selection can need a physical press to corroborate it.
                 const at = firstPanelAt;
                 firstPanelAt = null;

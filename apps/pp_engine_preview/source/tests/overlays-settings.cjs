@@ -370,6 +370,15 @@ test('Overlays overview, native focus and shortcut pickers in English and Spanis
         modeChanged.mMode.settings.m1 = next;
         deliver({ state: modeChanged });
         assert.strictEqual(overlays.view().mMode.settings.m1, next);
+        const oldM2 = modeChanged.mMode.settings.m2;
+        const nextM2 = oldM2 === 'sport' ? 'road' : 'sport';
+        const choose = capability === 'checking' ? tap : selectByKnob;
+        choose('m-mode:m2:' + nextM2);
+        assert.deepStrictEqual(requests.pop(), { op: 'm-mode', key: 'm2', value: nextM2 });
+        assert.strictEqual(overlays.view().mMode.settings.m2, oldM2);
+        modeChanged.mMode.settings.m2 = nextM2;
+        deliver({ state: modeChanged });
+        assert.strictEqual(overlays.view().mMode.settings.m2, nextM2);
     }
     const oldTool = state(4);
     delete oldTool.mMode;

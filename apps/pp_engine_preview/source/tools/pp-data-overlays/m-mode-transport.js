@@ -51,17 +51,27 @@ function createMModeTransport(onEvent, onLost, spawn = spawnWorker) {
         } else current.child.kill('SIGKILL');
     }
 
+    function responsive(current, now) {
+        if (now >= current.lastHeard && now - current.lastHeard <= TIMEOUT_MS) return true;
+        retire(current, new Error('M Mode worker stopped responding'), true);
+        return false;
+    }
+
     function connect() {
         if (!running || worker) return;
         let child;
         try { child = spawn(); }
         catch (error) { onLost(); retry(); return; }
-        const current = { child, lastHeard: Date.now(), retiring: false };
+        const current = { child, revision: 0, lastHeard: Date.now(), retiring: false };
         worker = current;
         child.on('message', (message) => {
             if (worker !== current || current.retiring || !running || !message) return;
-            current.lastHeard = Date.now();
+            // A queued pre-sleep selection can arrive before the watchdog's first tick after wake.
+            const now = Date.now();
+            if (!responsive(current, now)) return;
+            current.lastHeard = now;
             if (message.event) {
+                if (Number.isSafeInteger(message.revision)) current.revision = message.revision;
                 if (message.event.type === 'availability' && message.event.ready === true) retryDelay = RETRY_MS;
                 onEvent(message.event);
             }
@@ -88,9 +98,7 @@ function createMModeTransport(onEvent, onLost, spawn = spawnWorker) {
             running = true;
             retryDelay = RETRY_MS;
             watch = setInterval(() => {
-                if (worker && !worker.retiring && Date.now() - worker.lastHeard > TIMEOUT_MS) {
-                    retire(worker, new Error('M Mode worker stopped responding'));
-                }
+                if (worker && !worker.retiring) responsive(worker, Date.now());
             }, 2000);
             watch.unref();
             connect();
@@ -99,16 +107,13 @@ function createMModeTransport(onEvent, onLost, spawn = spawnWorker) {
             if (!running || !worker || worker.retiring || !worker.child.connected || pending ||
                 (mode !== 'road' && mode !== 'sport')) return false;
             const current = worker;
-            if (Date.now() - current.lastHeard > TIMEOUT_MS) {
-                retire(current, new Error('M Mode worker stopped responding'));
-                return false;
-            }
+            if (!responsive(current, Date.now())) return false;
             return new Promise((resolve, reject) => {
                 const requestId = ++id;
                 const timer = setTimeout(() => retire(current, new Error('M Mode request timed out')), TIMEOUT_MS);
                 pending = { id: requestId, resolve, reject, timer };
                 try {
-                    current.child.send({ id: requestId, mode }, (error) => {
+                    current.child.send({ id: requestId, mode, revision: current.revision }, (error) => {
                         if (error && pending && pending.id === requestId) retire(current, error);
                     });
                 } catch (error) { retire(current, error); }

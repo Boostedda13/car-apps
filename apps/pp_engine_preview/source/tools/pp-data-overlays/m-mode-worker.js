@@ -240,6 +240,7 @@ function createModeWorker(database, native, emit, options = {}) {
     const pulseClock = options.pulseClock || monotonic;
     const endpoints = new Map();
     const snapshot = new Map();
+    const panelState = [null, null, null];
     const reading = new Set();
     let ready = false;
     let stopped = false;
@@ -248,6 +249,8 @@ function createModeWorker(database, native, emit, options = {}) {
     let pressReleased = false;
     let lastPanel = null;
     let panelPress = null;
+    let beforePanelAt = null;
+    let retrySetupRead = false;
     let lastPulse = -Infinity;
     let lastTick = clock();
     let nextBaselineRead = lastTick + BASELINE_RETRY_MS;
@@ -265,6 +268,25 @@ function createModeWorker(database, native, emit, options = {}) {
         if (!stopped) emit(event);
     }
 
+    function replay() {
+        if (!ready) return;
+        send({ type: 'availability', ready: true });
+        for (const key of ['vehicle', 'cluster', 'mode', 'setup']) {
+            const value = snapshot.get(key);
+            if (!value) continue;
+            if (value.type !== 'panel') send(value);
+            else {
+                // Two inactive reports establish Off. A selected button alone establishes M1/M2.
+                const selected = panelState.indexOf(true);
+                for (const button of [1, 2]) {
+                    if (panelState[button] !== null && (selected < 0 || selected === button)) {
+                        send({ type: 'panel', button, active: panelState[button] });
+                    }
+                }
+            }
+        }
+    }
+
     function report() {
         const drive = endpoints.get(DRIVE);
         const power = endpoints.get(POWER);
@@ -272,26 +294,27 @@ function createModeWorker(database, native, emit, options = {}) {
             snapshot.has('vehicle'));
         if (next === ready) return;
         ready = next;
-        send({ type: 'availability', ready: next });
-        if (next) {
-            for (const key of ['vehicle', 'cluster', 'mode', 'setup']) {
-                const value = snapshot.get(key);
-                if (value) send(value);
-            }
-        }
+        if (next) replay();
+        else send({ type: 'availability', ready: false });
     }
 
     function update(event, key = event.type, liveEvent = event) {
         const previous = snapshot.get(key);
         if (previous && Object.keys(event).every((field) => previous[field] === event[field])) return;
         snapshot.set(key, event);
+        if (event.type === 'panel') {
+            panelState[event.button] = event.active;
+            if (event.active) panelState[3 - event.button] = false;
+        }
         if (ready) send(liveEvent);
     }
 
     function clearDrive() {
+        retrySetupRead = false;
         snapshot.delete('setup');
         snapshot.delete('mode');
-        lastPanel = panelPress = null;
+        panelState.fill(null);
+        lastPanel = panelPress = beforePanelAt = null;
         pressReleased = false;
         lastPulse = -Infinity;
         const endpoint = endpoints.get(DRIVE);
@@ -315,6 +338,74 @@ function createModeWorker(database, native, emit, options = {}) {
         clearCluster();
         clearDrive();
         report();
+    }
+
+    function recent(at, now) {
+        return Number.isFinite(at) && now >= at && now - at <= PANEL_PULSE_MS;
+    }
+
+    function modeReport(mode, initial) {
+        const old = snapshot.get('mode');
+        if (!mode || (initial && old)) return;
+        if (old && old.mode !== mode) panelPress = beforePanelAt = null;
+        update({ type: 'mode', mode });
+    }
+
+    function panelReport(first, code, initial) {
+        const mode = first >= 1 && first <= 6 ? driverMode(Math.ceil(first / 2)) : null;
+        // The mode and M-button panel belong to one report. Resolve the mode first.
+        modeReport(mode, initial);
+        const previous = lastPanel;
+        if (!initial || lastPanel === null) lastPanel = code;
+        // An idle panel can arrive immediately after the selected panel and before the physical signal.
+        if (initial || !mode || (code !== 0 && code !== previous)) panelPress = null;
+        if (initial || !mode || ![0, 5, 7].includes(code)) beforePanelAt = null;
+        if (![5, 6, 7, 8].includes(code)) return;
+
+        const prior = snapshot.get('setup');
+        if (prior && (initial || prior.type === 'setup')) return;
+        const event = { type: 'panel', button: code < 7 ? 1 : 2, active: code === 5 || code === 7 };
+        if (prior && prior.button === event.button && prior.active === event.active) {
+            beforePanelAt = null;
+            return;
+        }
+        const afterNeutral = !initial && ready && previous === 0 && event.active && mode !== null;
+        if (afterNeutral) {
+            const now = clock();
+            const leading = recent(beforePanelAt, now);
+            panelPress = { button: event.button, afterNeutralAt: leading ? beforePanelAt : now };
+            const live = Object.assign({}, event, panelPress);
+            if (leading) live.beforePanelAt = beforePanelAt;
+            // Cached state replay must never carry a previous press.
+            update(event, 'setup', live);
+            if (leading) {
+                send(Object.assign({ type: 'pulse' }, panelPress));
+                panelPress = null;
+            }
+        } else update(event, 'setup');
+        beforePanelAt = null;
+    }
+
+    function pulseReport(first, qualifier, initial) {
+        if (first === 0) { pressReleased = true; return; }
+        if (initial || first !== 1 || qualifier !== 1) { panelPress = beforePanelAt = null; return; }
+        if (!pressReleased) return;
+        // Consume every qualified edge, even when ignoring a repeat. A held high is never a second press.
+        pressReleased = false;
+        if (!ready) return;
+        const now = clock();
+        const setup = snapshot.get('setup');
+        if (panelPress && recent(panelPress.afterNeutralAt, now)) {
+            send(Object.assign({ type: 'pulse' }, panelPress));
+        } else if (lastPanel === 0 && snapshot.has('mode') && (!setup || setup.type === 'panel')) {
+            // The two notifiers can arrive in either order. This marker alone identifies no button.
+            beforePanelAt = now;
+            send({ type: 'pulse', beforePanelAt });
+        } else if (now - lastPulse >= PULSE_REARM_MS) {
+            send({ type: 'pulse' });
+        }
+        lastPulse = now;
+        panelPress = null;
     }
 
     function read(name, signal, input, initial = false) {
@@ -348,48 +439,16 @@ function createModeWorker(database, native, emit, options = {}) {
             return;
         } else if (name === 'statusMConfigurationMDrive') {
             if (first !== null && first <= 2) {
-                panelPress = null;
+                retrySetupRead = false;
+                panelPress = beforePanelAt = null;
                 update({ type: 'setup', active: first, split: true });
             }
         } else if (name === 'statusMDriveThree') {
-            const mode = driverMode(first);
-            if (mode && (!initial || !snapshot.has('mode'))) update({ type: 'mode', mode });
+            modeReport(driverMode(first), initial);
         } else if (name === 'controlDisplayMSystems') {
-            const mode = first !== null && first >= 1 && first <= 6 ? driverMode(Math.ceil(first / 2)) : null;
-            // The mode and M-button panel belong to the same report. Resolve the mode before its edge.
-            if (mode && (!initial || !snapshot.has('mode'))) update({ type: 'mode', mode });
-            // Zero means the panel is idle. It says nothing about which setup is active.
-            const afterNeutral = !initial && ready && lastPanel === 0 && mode !== null;
-            if (!initial || lastPanel === null) {
-                if (lastPanel !== second) panelPress = null;
-                lastPanel = second;
-            }
-            if ([5, 6, 7, 8].includes(second)) {
-                const event = { type: 'panel', button: second < 7 ? 1 : 2, active: second === 5 || second === 7 };
-                const prior = snapshot.get('setup');
-                if (!prior || (!initial && prior.type !== 'setup')) {
-                    let liveEvent = event;
-                    if (afterNeutral && event.active) {
-                        panelPress = { button: event.button, afterNeutralAt: clock() };
-                        liveEvent = Object.assign({}, event, panelPress);
-                    }
-                    // Cached state replay must never carry a previous press.
-                    update(event, 'setup', liveEvent);
-                }
-            }
+            panelReport(first, second, initial);
         } else if (name === 'statusMDriveTwo') {
-            if (first !== 0 && (initial || first !== 1 || second !== 1)) panelPress = null;
-            if (first === 0) pressReleased = true;
-            else if (!initial && first === 1 && second === 1 && pressReleased && clock() - lastPulse >= PULSE_REARM_MS) {
-                pressReleased = false;
-                lastPulse = clock();
-                if (ready) {
-                    const age = panelPress && lastPulse - panelPress.afterNeutralAt;
-                    send(panelPress && age >= 0 && age <= PANEL_PULSE_MS
-                        ? Object.assign({ type: 'pulse' }, panelPress) : { type: 'pulse' });
-                }
-                panelPress = null;
-            }
+            pulseReport(first, second, initial);
         }
     }
 
@@ -402,7 +461,7 @@ function createModeWorker(database, native, emit, options = {}) {
             const elapsed = clock() - wokeAt;
             return wokeAt !== null && elapsed >= 0 && elapsed <= STARTUP_WINDOW_MS && (!cluster || cluster.standard === null);
         }
-        if (name === 'statusMConfigurationMDrive') return !snapshot.has('setup');
+        if (name === 'statusMConfigurationMDrive') return retrySetupRead || !snapshot.has('setup');
         if (name === 'statusMDriveThree') return !snapshot.has('mode');
         return name === 'controlDisplayMSystems' && (!snapshot.has('mode') || !snapshot.has('setup'));
     }
@@ -418,10 +477,16 @@ function createModeWorker(database, native, emit, options = {}) {
                 if (stopped || !endpoint.online || endpoint.connection !== connection) return;
                 if (!signal.getter || (missingOnly ? !needsBaseline(name) : endpoint.observed.has(name))) continue;
                 const revision = endpoint.observed.get(name);
+                const absolute = name === 'statusMConfigurationMDrive';
+                const previousSetup = absolute && snapshot.get('setup');
+                if (absolute) retrySetupRead = false;
                 try {
                     const sample = await monitor(() => run(() => endpoint.proxy.getValue(name, CALL_MS)));
-                    if (!stopped && endpoint.online && endpoint.connection === connection &&
-                        endpoint.observed.get(name) === revision && (!missingOnly || needsBaseline(name))) {
+                    if (stopped || !endpoint.online || endpoint.connection !== connection || endpoint.observed.get(name) !== revision) continue;
+                    if (absolute && previousSetup !== snapshot.get('setup')) {
+                        // A panel notification changed the selected setup while this separate getter was outstanding.
+                        retrySetupRead = true;
+                    } else if (!missingOnly || absolute || needsBaseline(name)) {
                         read(name, signal, sample, true);
                     }
                 } catch (error) { /* A live notifier can still supply this read-only field. */ }
@@ -535,7 +600,7 @@ function createModeWorker(database, native, emit, options = {}) {
         if (!ready) send({ type: 'availability', ready: false });
     }
 
-    async function pressButton(mode) {
+    async function pressButton(mode, isCurrent) {
         const endpoint = endpoints.get(DRIVE);
         const vehicle = snapshot.get('vehicle');
         const observed = snapshot.get('mode');
@@ -551,15 +616,19 @@ function createModeWorker(database, native, emit, options = {}) {
         let pressedAt = 0;
         let requestError;
         try {
-            await run(() => {
+            const result = await run(() => {
                 if (stopped || !ready || !endpoint.online || endpoint.connection !== connection ||
-                    vehicle !== snapshot.get('vehicle') || observed !== snapshot.get('mode') || setup !== snapshot.get('setup')) {
+                    vehicle !== snapshot.get('vehicle')) {
                     throw new Error('BMW M Mode state changed before the button request');
+                }
+                if (observed !== snapshot.get('mode') || setup !== snapshot.get('setup') || (isCurrent && !isCurrent())) {
+                    return READ_BUSY;
                 }
                 submitted = true;
                 pressedAt = pulseClock();
                 return call(command.presses[mode]);
             });
+            if (!submitted) return result;
         }
         catch (error) { requestError = error; }
         finally {
@@ -574,17 +643,18 @@ function createModeWorker(database, native, emit, options = {}) {
     }
 
     return {
+        replay,
         start() {
             if (!starting) starting = initialize();
             return starting;
         },
-        command(mode) {
+        command(mode, isCurrent) {
             if (!has(REQUEST_CODES, mode)) return Promise.reject(new Error('Unsupported BMW M Mode request'));
             if (stopped || inFlight) {
                 return Promise.reject(new Error('BMW M Mode worker is busy or stopped'));
             }
             if (Array.from(endpoints.values()).some((endpoint) => endpoint.refreshing)) return Promise.resolve(READ_BUSY);
-            const request = pressButton(mode);
+            const request = pressButton(mode, isCurrent);
             inFlight = request;
             const clear = () => {
                 if (inFlight !== request) return;
@@ -630,11 +700,19 @@ function main() {
     let runtime;
     let closing = false;
     let sending = false;
+    let revision = 0;
     const queue = [];
     let overflow = false;
 
     function drain() {
-        if (sending || closing || !process.connected || !queue.length) return;
+        if (sending || closing || !process.connected) return;
+        if (!queue.length) {
+            if (overflow && runtime) {
+                overflow = false;
+                runtime.replay();
+            }
+            return;
+        }
         sending = true;
         process.send(queue.shift(), (error) => {
             sending = false;
@@ -646,10 +724,12 @@ function main() {
     function send(message) {
         if (closing || !process.connected) return;
         if (message.pulse && (sending || queue.length)) return;
-        if (queue.length >= MAX_MESSAGES) {
+        if (!overflow && queue.length >= MAX_MESSAGES) {
             overflow = true;
+            // Drop intermediate edges and keep any reply to the parent's one outstanding request.
+            const replies = queue.filter((entry) => Number.isSafeInteger(entry.id));
             queue.length = 0;
-            queue.push({ event: { type: 'availability', ready: false } });
+            queue.push({ event: { type: 'availability', ready: false }, revision: ++revision }, ...replies);
         }
         if (!overflow || Number.isSafeInteger(message.id)) queue.push(message);
         drain();
@@ -667,7 +747,11 @@ function main() {
 
     const load = loadDatabase().then((database) => {
         if (closing) return;
-        runtime = createModeWorker(database, require('/usr/lib/someip.node'), (event) => send({ event }));
+        runtime = createModeWorker(database, require('/usr/lib/someip.node'), (event) => {
+            // A pulse corroborates a setup. The other events change the state used to choose a mapping.
+            if (event.type !== 'pulse') revision++;
+            send({ event, revision });
+        });
         return runtime.start();
     }).catch((error) => {
         console.warn('PP DATA M Mode:', error.message);
@@ -679,8 +763,13 @@ function main() {
         if (!message || !Number.isSafeInteger(message.id) || closing) return;
         const id = message.id;
         if (!runtime || overflow) { send({ id, error: 'BMW M Mode is unavailable' }); return; }
-        runtime.command(message.mode).then((result) => send(result === READ_BUSY ? { id, result } : { id, ok: true }), (error) =>
-            send({ id, error: String(error.message).slice(0, 180) }));
+        // This worker can observe the next M selection before the parent receives it.
+        // Its new observations are ahead of this reply in the queue. Re-evaluate there.
+        const isCurrent = () => message.revision === revision;
+        if (!isCurrent()) { send({ id, result: READ_BUSY }); return; }
+        runtime.command(message.mode, isCurrent).then(
+            (result) => send(result === READ_BUSY ? { id, result } : { id, ok: true }),
+            (error) => send({ id, error: String(error.message).slice(0, 180) }));
     });
     function finish(code = 0) {
         if (closing) return;

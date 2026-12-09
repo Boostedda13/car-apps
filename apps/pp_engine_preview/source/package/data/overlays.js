@@ -322,7 +322,7 @@ class Overlays {
         let value;
         if ((key === 'enabled' || key === 'bootSport') && choice === 'toggle') {
             value = !mode.settings[key];
-        } else if ((key === 'm1' || key === 'off' || (key === 'm2' && mode.capability === 'split')) && M_MODES.includes(choice)) {
+        } else if ((key === 'm1' || key === 'off' || (key === 'm2' && mode.capability !== 'shared')) && M_MODES.includes(choice)) {
             value = choice;
         } else return;
         if (mode.settings[key] !== value) this.send({ op: 'm-mode', key, value });
