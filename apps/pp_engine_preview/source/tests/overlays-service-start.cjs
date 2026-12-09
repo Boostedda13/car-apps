@@ -47,6 +47,15 @@ test('the companion serves Settings while its renderer client is missing and rep
     let serverClosed = false;
     let modeStarted = false;
     let modeClosed = false;
+    let reportHeat;
+    const driver = 'driver.heat';
+    const passenger = 'passenger.heat';
+    const wheel = 'driver.wheel';
+    const heat = { [driver]: { level: 1, max: 4 }, [passenger]: { level: 0, max: 3 } };
+    const scans = [];
+    const heatFrames = [];
+    const released = [];
+    const heatTextures = [];
     let showArtwork;
     const artworkReady = new Promise((resolve) => { showArtwork = resolve; });
     const tick = () => new Promise(setImmediate);
@@ -90,20 +99,27 @@ test('the companion serves Settings while its renderer client is missing and rep
                 return { status: 'found', settings: preferences };
             } };
             if (id === './navigation') return () => ({ close() {} });
-            if (id === './climate') return () => ({ start() {}, close() {} });
+            if (id === './climate') return (changed) => {
+                reportHeat = changed;
+                return { start() {}, close() {} };
+            };
             if (id === './m-mode-transport') return () => ({
                 start() { modeStarted = true; },
                 request() { return false; },
                 close() { modeClosed = true; },
             });
-            if (id === './oe-icons') return { scan: async () => new Promise(() => {}) };
+            if (id === './oe-icons') return {
+                scan: (_, closing, keys, found) => new Promise((resolve) => scans.push({ keys: Array.from(keys), found, resolve })),
+                makeIcons: (planes) => Object.assign({}, planes),
+                dropIcons: (icons) => released.push(...Object.values(icons)),
+            };
             if (id === './strip') return {
                 APP: 'pp-data-overlays',
                 startStrip: () => ({
                     setAppIcons(pictures) { if (pictures[0]) showArtwork(pictures[0]); },
-                    setHeatIcons() {},
+                    setHeatIcons(icons) { heatTextures.push(Object.assign({}, icons)); },
                     dropImage() {},
-                    replace(count) { drawn.push(count); },
+                    replace(count, slots, climate) { drawn.push(count); heatFrames.push(JSON.parse(JSON.stringify(climate))); },
                     close() { stripClosed = true; },
                 }),
             };
@@ -175,6 +191,37 @@ test('the companion serves Settings while its renderer client is missing and rep
         const picture = await artworkReady;
         assert.equal(picture.w, 84);
 
+        assert.equal(scans.length, 0, 'an unequipped vehicle needs no firmware search');
+        reportHeat(heat);
+        reportHeat(heat);
+        assert.deepEqual(scans.map((scan) => scan.keys), [[driver, passenger]], 'discovery is single-flight');
+        scans[0].found(driver, 'driver glyph');
+        assert.deepEqual(heatFrames.at(-1)[driver], heat[driver], 'the first seat draws while the scan is still running');
+        assert.equal(heatFrames.at(-1)[passenger], null);
+        scans[0].resolve();
+        await tick();
+        reportHeat({ [driver]: heat[driver] });
+        reportHeat(heat);
+        assert.equal(scans.length, 1, 'state updates respect the discovery backoff');
+        reportHeat(Object.assign({ [wheel]: { level: 0, max: 1 } }, heat));
+        assert.deepEqual(scans[1].keys, [wheel], 'a newly available heater does not wait on a different missing glyph');
+        scans[1].found(wheel, 'wheel glyph');
+        scans[1].resolve();
+        await tick();
+        const [scanId, scanTimer] = Array.from(timers.entries()).find(([, item]) => item.callback !== ownerPoll.callback);
+        timers.delete(scanId);
+        scanTimer.callback();
+        assert.deepEqual(scans[2].keys, [passenger], 'the available seat keeps its artwork while the other retries');
+        reportHeat({ [driver]: null, [passenger]: null });
+        scans[2].found(passenger, 'passenger glyph');
+        scans[2].resolve();
+        await tick();
+        assert.equal(heatFrames.at(-1)[passenger], null, 'a late icon scan cannot resurrect a lost provider');
+        reportHeat(heat);
+        assert.deepEqual(heatFrames.at(-1)[passenger], heat[passenger]);
+        assert.deepEqual(heatTextures.at(-1), { [driver]: 'driver glyph', [passenger]: 'passenger glyph', [wheel]: 'wheel glyph' });
+        assert.equal(timers.size, 1, 'only the app registry timer remains');
+
         registeredUid = 12232;
         Array.from(timers.values())[0].callback();
         await tick();
@@ -188,4 +235,5 @@ test('the companion serves Settings while its renderer client is missing and rep
     assert.equal(stripClosed, true);
     assert.equal(serverClosed, true);
     assert.equal(modeClosed, true);
+    assert.deepEqual(released, ['driver glyph', 'wheel glyph', 'passenger glyph']);
 });

@@ -40,23 +40,23 @@ function awaitingRenderer(client) {
     return client.waiting || (client.sock && client.sock.bufferSize > 0);
 }
 
+function clockJumped(now, previous) {
+    return now < previous || now - previous > 10000;
+}
+
 function drawControl(record, box, slot, heat, pictures, picture, pressed) {
     const { x, y, w } = box;
     if (typeof box.key === 'string') {
         if (!pictures || !heat) return;
         if (box.key !== 'driver.wheel') {
             record.image(pictures[heat.level > 0 ? 1 : 0], x + 84 - OEM_SIZE / 2, y + 55 - OEM_SIZE / 2, OEM_SIZE, OEM_SIZE);
+            // BMW can still show its continuous accent while a tap or an Off report settles.
+            record.fillRect(x, y + SEAT_LINE_Y, w, CLIMATE_ACCENT_HEIGHT, OVERLAY_COLORS.strip.climateBarBackground);
             if (!heat.level) return;
             const barWidth = (w - (heat.max - 1) * SEAT_GAP) / heat.max;
-            const fourBarsLit = heat.max === 4 && heat.level === 4;
             for (let level = 0; level < heat.max; level++) {
                 const start = level * (barWidth + SEAT_GAP);
                 const left = Math.round(start);
-                if (fourBarsLit && level > 0) {
-                    // The climate accent crosses the three gaps at rows 99–104.
-                    record.fillRect(x + left - SEAT_GAP, y + SEAT_LINE_Y, SEAT_GAP, CLIMATE_ACCENT_HEIGHT,
-                        OVERLAY_COLORS.strip.climateBarBackground);
-                }
                 record.fillRect(x + left, y + SEAT_LINE_Y, Math.round(start + barWidth) - left, 8,
                     level < heat.level ? OVERLAY_COLORS.strip.heat : OVERLAY_COLORS.strip.heatTrack);
             }
@@ -101,8 +101,6 @@ function startStrip(createClient, onGesture, onStatus, clock = Date.now) {
     let climate = {};
     let icons = {};
     let appIcons = [];
-    let gesture = null;
-    let pressTimer;
     let status;
     let closed = false;
 
@@ -121,25 +119,32 @@ function startStrip(createClient, onGesture, onStatus, clock = Date.now) {
             const key = box.key;
             record.reset().clear();
             drawControl(record, { key, x: 0, y: 0, w: box.w },
-                slots[key], climate[key], icons[key], appIcons[key], !!gesture && gesture.control === control);
+                slots[key], climate[key], icons[key], appIcons[key], !!control.gesture);
             control.dirty = false;
         } else if (now - control.lastFrame < 1600) {
             return;
         }
         client.frame(record);
+        if (typeof box.key === 'string') {
+            if (client.waiting) control.frameData = control.data;
+            else control.presentedData = control.data;
+        }
         control.lastFrame = now;
         control.blockedAt = awaitingRenderer(client) ? now : null;
     }
 
-    function cancel() {
-        clearTimeout(pressTimer);
-        pressTimer = null;
-        const previous = gesture;
-        gesture = null;
-        if (previous) {
-            previous.control.dirty = true;
-            frame(previous.control);
-        }
+    function pressChanged(control) {
+        // A seat's glyph and bars change only on a confirmed report. Leave the next frame free for it.
+        if (typeof control.box.key === 'string' && control.box.key !== 'driver.wheel') return;
+        control.dirty = true;
+        frame(control);
+    }
+
+    function cancel(control) {
+        if (!control.gesture) return;
+        clearTimeout(control.gesture.timer);
+        control.gesture = null;
+        pressChanged(control);
     }
 
     function setVisible(control, now = clock()) {
@@ -150,10 +155,12 @@ function startStrip(createClient, onGesture, onStatus, clock = Date.now) {
         client.claim(next ? [touchBounds(box)] : []);
         client.show(next);
         if (next) {
+            control.shownAt = now;
             control.dirty = true;
             frame(control, now);
-        } else if (gesture && gesture.control === control) {
-            cancel();
+        } else {
+            control.frameData = control.presentedData = null;
+            cancel(control);
         }
     }
 
@@ -167,7 +174,8 @@ function startStrip(createClient, onGesture, onStatus, clock = Date.now) {
         const client = createClient();
         const control = { box, client, record: new Recorder(box.w, box.h), dirty: true,
             visible: false, status: initialStatus, lastFrame: -Infinity, openedAt: clock(),
-            handshakeAt: null, blockedAt: null };
+            handshakeAt: null, blockedAt: null, gesture: null, frameData: null, presentedData: null,
+            data: JSON.stringify(typeof box.key === 'string' ? climate[box.key] : slots[box.key]) };
         controls.set(box.key, control);
         const current = () => !closed && controls.get(box.key) === control;
         const unavailable = (value) => {
@@ -190,37 +198,47 @@ function startStrip(createClient, onGesture, onStatus, clock = Date.now) {
             report();
         });
         client.on('close', () => unavailable('unavailable'));
+        // mgu-render sends CLOSED for a non-overlay layer on an outside touch. Wait for a configured renderer.
         client.on('closed', () => unavailable('restart-needed'));
+        client.on('state', (state) => {
+            if (current() && state && state.onScreen === false) cancel(control);
+        });
         client.on('renderer-error', () => unavailable('unsupported'));
         client.on('tick', () => {
             if (!current()) return;
+            if (control.frameData !== null) {
+                control.presentedData = control.frameData;
+                control.frameData = null;
+            }
             control.blockedAt = null;
             if (control.dirty) frame(control);
         });
 
         function touch(phase, x, y, finger) {
             if (!current() || !control.visible) return;
-            if (gesture && gesture.finger !== null && finger !== null && gesture.finger !== finger) return;
+            // A release buffered before suspend can run before the interval observes the new session.
+            const now = clock();
+            if (clockJumped(now, Math.max(previousTick, control.shownAt))) {
+                beginWake(now);
+                return;
+            }
+            const press = control.gesture;
+            if (press && press.finger !== null && finger !== null && press.finger !== finger) return;
             const hit = touchBounds(control.box);
             const inside = x >= hit.x && x < hit.x + hit.w && y >= hit.y && y < hit.y + hit.h;
             if (phase === 'down') {
-                cancel();
+                cancel(control);
                 if (!inside) return;
-                const press = { control, held: false, finger };
-                gesture = press;
-                control.dirty = true;
-                frame(control);
+                if (typeof box.key === 'string' && control.presentedData !== control.data) return;
+                const next = { held: false, finger };
+                control.gesture = next;
+                pressChanged(control);
                 if (typeof box.key === 'number') {
-                    pressTimer = setTimeout(() => {
-                        if (gesture !== press) return;
-                        pressTimer = null;
-                        press.held = true;
-                    }, PRESS_MS);
+                    next.timer = setTimeout(() => { next.held = true; }, PRESS_MS);
                 }
-            } else if (gesture && gesture.control === control) {
+            } else if (press) {
                 if (phase === 'move' && inside) return;
-                const press = gesture;
-                cancel();
+                cancel(control);
                 if (phase === 'up' && inside) onGesture(box.key, press.held);
             }
         }
@@ -233,7 +251,7 @@ function startStrip(createClient, onGesture, onStatus, clock = Date.now) {
     function remove(key, control) {
         controls.delete(key);
         control.visible = false;
-        if (gesture && gesture.control === control) cancel();
+        cancel(control);
         control.client.claim([]);
         control.client.show(false);
         control.client.close();
@@ -275,12 +293,18 @@ function startStrip(createClient, onGesture, onStatus, clock = Date.now) {
         return now - control.blockedAt >= FRAME_ACK_MS;
     }
 
+    function beginWake(now) {
+        previousTick = now;
+        bootUntil = now + 15000;
+        for (const control of controls.values()) {
+            control.openedAt = now;
+            setVisible(control, now);
+        }
+    }
+
     const timer = setInterval(() => {
         const now = clock();
-        if (now - previousTick > 10000) {
-            bootUntil = now + 15000;
-            cancel();
-        }
+        if (clockJumped(now, previousTick)) beginWake(now);
         previousTick = now;
         let replaced = false;
         for (const control of Array.from(controls.values())) {
@@ -320,14 +344,20 @@ function startStrip(createClient, onGesture, onStatus, clock = Date.now) {
                 const key = box.key;
                 const control = controls.get(key) || add(box);
                 const moved = control.box.x !== box.x;
-                if (gesture && gesture.control === control && (moved ||
-                    (typeof key === 'number' && oldDestinations[key] !== destinations[key]))) {
-                    cancel();
+                if (moved || (typeof key === 'number' && oldDestinations[key] !== destinations[key])) {
+                    cancel(control);
                 }
                 control.box = box;
                 if (moved && control.status === 'ready') place(control);
                 const data = JSON.stringify(typeof key === 'string' ? climate[key] : slots[key]);
-                if (data !== control.data) { control.data = data; control.dirty = true; }
+                if (data !== control.data) {
+                    control.data = data;
+                    control.dirty = true;
+                    if (typeof key === 'string') {
+                        control.presentedData = null;
+                        cancel(control);
+                    }
+                }
                 setVisible(control);
             }
             refreshPictures();
@@ -337,7 +367,6 @@ function startStrip(createClient, onGesture, onStatus, clock = Date.now) {
         close() {
             closed = true;
             clearInterval(timer);
-            cancel();
             for (const [key, control] of controls) remove(key, control);
         },
     };

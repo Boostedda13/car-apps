@@ -68,13 +68,12 @@ function bars(canvas, y) {
 
 function assertSeatFrame(client, level, max = 4) {
     const segments = SEGMENTS[max];
-    const fullFour = level === 4 && max === 4;
     const background = new Canvas(SEAT_WIDTH + 2, HEIGHT).clear('#3a5672');
     // Contrast beneath the glyph, between the segments, and below the bar.
     background.fillRect(0, 30, 52, 50, [...NATIVE, 255]);
     background.fillRect(0, 101, background.w, 16, '#4c9db3');
-    // Model the factory accent at the measured seat-local rows 99 through 104.
-    if (fullFour) background.fillRect(1, 99, SEAT_WIDTH, 6, [...HEAT, 255]);
+    // BMW's accent can lead or lag our confirmed level, even across a transition to Off.
+    background.fillRect(1, 99, SEAT_WIDTH, 6, [...HEAT, 255]);
     const layered = new Canvas(background.w, HEIGHT).blit(background, 0, 0);
     const { canvas } = client;
     layered.blit(canvas, 1, client.placement.y - TOP);
@@ -86,16 +85,16 @@ function assertSeatFrame(client, level, max = 4) {
         for (let x = 0; x < SEAT_WIDTH; x++) {
             const glyph = x >= 67 && x < 99 && y >= 36 && y < 76;
             const segment = level > 0 && y >= 99 && y < 107 && segments.some(([left, right]) => x >= left && x < right);
-            const separator = fullFour && y >= 99 && y < 105 && !segment;
-            const expectedAlpha = segment || separator ? 255 : glyph ? level ? 255 : 153 : 0;
+            const coveredAccent = y >= 99 && y < 105 && !segment;
+            const expectedAlpha = segment || coveredAccent ? 255 : glyph ? level ? 255 : 153 : 0;
             const alpha = canvas.d[4 * (y * SEAT_WIDTH + x) + 3];
             if (alpha !== expectedAlpha) {
                 assert.equal(alpha, expectedAlpha, `level ${level}, seat pixel (${x}, ${y})`);
             }
             if (!expectedAlpha) {
                 assert.ok(sameColor(layered, x + 1, y, rgb(background, x + 1, y)));
-            } else if (separator) {
-                assert.deepEqual(rgb(layered, x + 1, y), [1, 4, 8], 'separator matches the climate bar');
+            } else if (coveredAccent) {
+                assert.deepEqual(rgb(layered, x + 1, y), [1, 4, 8], 'the factory accent is covered');
             }
         }
     }
@@ -195,4 +194,66 @@ test('seat frames draw one glyph and separated heat bars on a transparent surfac
         dropIcons(icons);
     }
     assert.ok(clients.every((client) => client.closed && !client.visible && !client.claims.length));
+});
+
+for (const [label, gap, first] of [
+    ['an IPC heartbeat delivered before the wake watchdog', 60000, 'message'],
+    ['a touch delivered before the wake watchdog', 60000, 'tap'],
+    ['a backwards clock adjustment before a touch', -20000, 'tap'],
+]) {
+    test('climate discards pre-wake state after ' + label, (t) => {
+        t.mock.timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'], now: 100000 });
+        const workers = [];
+        const manager = createClimate(() => {}, () => {
+            const child = Object.assign(new EventEmitter(), { connected: true, kills: [], requests: [],
+                kill(signal) { this.kills.push(signal); },
+                send(request, done) { this.requests.push(request); done(); } });
+            workers.push(child);
+            return child;
+        });
+        t.after(() => manager.close());
+        manager.start();
+        const key = 'driver.heat';
+        const known = { level: 2, max: 4 };
+        const snapshot = { [key]: known };
+        const old = workers[0];
+        old.emit('message', { snapshot, revisions: { [key]: 35 } });
+        t.mock.timers.setTime(Date.now() + gap);
+        if (first === 'message') old.emit('message', { pulse: true });
+        assert.equal(manager.tap(key), false);
+        old.emit('message', { snapshot });
+        assert.equal(manager.state()[key], null);
+        assert.deepEqual(old.kills, ['SIGKILL']);
+        assert.deepEqual(old.requests, []);
+        old.emit('close');
+        t.mock.timers.tick(5000);
+        assert.equal(workers.length, 2);
+        const replacement = workers[1];
+        assert.equal(manager.tap(key), false);
+        replacement.emit('message', { snapshot, revisions: { [key]: 1 } });
+        replacement.emit('message', { snapshot, revisions: { [key]: 2 } });
+        assert.equal(manager.tap(key), true);
+        assert.deepEqual(replacement.requests, [{ key, id: 1, expected: known, at: Date.now(), revision: 2 }]);
+    });
+}
+
+test('climate retries a failed worker launch and cancels retry on shutdown', (t) => {
+    t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
+    const worker = Object.assign(new EventEmitter(), { connected: true, kill() {} });
+    let launches = 0;
+    const manager = createClimate(() => {}, () => {
+        if (++launches === 1) throw new Error('temporarily unavailable');
+        return worker;
+    });
+    t.after(() => manager.close());
+    manager.start();
+    assert.equal(manager.state()['driver.heat'], null);
+    t.mock.timers.tick(5000);
+    assert.equal(launches, 2);
+    worker.emit('message', { snapshot: { 'driver.heat': { level: 3, max: 4 } } });
+    assert.deepEqual(manager.state()['driver.heat'], { level: 3, max: 4 });
+    worker.emit('close');
+    manager.close();
+    t.mock.timers.tick(5000);
+    assert.equal(launches, 2);
 });

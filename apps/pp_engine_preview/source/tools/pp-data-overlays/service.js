@@ -27,6 +27,8 @@ const unlink = promisify(fs.unlink);
 const CAT_MAX_AGE = 20000;
 const APP_START_SETTLE_MS = 2000;
 const APP_SWITCH_SETTLE_MS = 300;
+const HEAT_KEYS = ['driver.heat', 'passenger.heat', 'driver.wheel'];
+const ICON_RETRY_MS = 5000;
 
 function createPreviewQueue(load, send) {
     let request = null;
@@ -339,7 +341,11 @@ async function run() {
     let owner = null;
     let ownerCheck = false;
     let lastOwnerError = '';
-    let heatIcons = null;
+    const heatIcons = {};
+    const delayedIcons = new Set();
+    let scanningIcons = false;
+    let iconRetry;
+    let iconDelay = ICON_RETRY_MS;
     const send = (client, value) => {
         if (client.destroyed) return;
         if (client.bufferSize > 65536) client.destroy();
@@ -371,14 +377,48 @@ async function run() {
     }, Date.now, registeredApp, mModeTransport.request);
     let confirmedHeat = {};
     function publishHeat() {
-        if (!heatIcons || stopping) return;
+        if (stopping) return;
         const supported = {};
-        for (const key of ['driver.heat', 'passenger.heat', 'driver.wheel']) {
+        for (const key of HEAT_KEYS) {
             supported[key] = heatIcons[key] ? confirmedHeat[key] || null : null;
         }
         controller.climate(supported);
     }
-    const climate = createClimate((state) => { confirmedHeat = state; publishHeat(); });
+
+    async function discoverIcons() {
+        if (stopping || scanningIcons) return;
+        const keys = HEAT_KEYS.filter((key) => confirmedHeat[key] && !heatIcons[key] && !delayedIcons.has(key));
+        if (!keys.length) return;
+        scanningIcons = true;
+        try {
+            await scanHeatIcons(undefined, () => stopping, keys, (key, alpha) => {
+                if (stopping) return;
+                Object.assign(heatIcons, makeIcons({ [key]: alpha }));
+                if (strip) strip.setHeatIcons(heatIcons);
+                publishHeat();
+            });
+        } catch (error) {
+            console.warn('PP DATA heat icons:', error.message);
+        } finally { scanningIcons = false; }
+        if (stopping) return;
+        for (const key of keys) if (!heatIcons[key]) delayedIcons.add(key);
+        // A missing firmware glyph backs off. Newly supported seats can still load immediately.
+        if (delayedIcons.size && !iconRetry) {
+            iconRetry = setTimeout(() => {
+                iconRetry = null;
+                delayedIcons.clear();
+                discoverIcons();
+            }, iconDelay);
+            iconDelay = Math.min(iconDelay * 2, 300000);
+        } else if (!delayedIcons.size) iconDelay = ICON_RETRY_MS;
+        discoverIcons();
+    }
+
+    const climate = createClimate((state) => {
+        confirmedHeat = state;
+        publishHeat();
+        discoverIcons();
+    });
 
     function startRenderer() {
         if (stopping || strip) return;
@@ -397,7 +437,7 @@ async function run() {
             if (typeof key === 'number') controller.gesture(key, held);
             else climate.tap(key);
         }, controller.status);
-        if (heatIcons) strip.setHeatIcons(heatIcons);
+        strip.setHeatIcons(heatIcons);
         controller.status('connecting');
     }
 
@@ -498,13 +538,6 @@ async function run() {
     startRenderer();
     climate.start();
     mModeTransport.start();
-    scanHeatIcons(undefined, () => stopping).then((planes) => {
-        if (stopping) return;
-        heatIcons = makeIcons(planes);
-        if (Object.keys(planes).length !== 3) console.warn('PP DATA: some matching factory heat icons were unavailable');
-        if (strip) strip.setHeatIcons(heatIcons);
-        publishHeat();
-    }).catch((error) => console.warn('PP DATA heat icons:', error.message));
     // Leave the strip independent of the app. The socket remains root-only until PP DATA is installed.
     const owners = setInterval(updateOwner, 5000);
     updateOwner().then(() => controller.catalog()).catch(() => {});
@@ -514,6 +547,7 @@ async function run() {
         stopping = true;
         clearInterval(owners);
         clearTimeout(rendererRetry);
+        clearTimeout(iconRetry);
         clients.forEach((client) => client.destroy());
         server.close();
         controller.close();
@@ -522,7 +556,7 @@ async function run() {
         mModeTransport.close();
         appIcons.close();
         if (strip) strip.close();
-        if (heatIcons) dropIcons(heatIcons);
+        dropIcons(heatIcons);
     }
     server.on('error', (error) => { console.error(error); stop(); process.exitCode = 1; });
     process.once('SIGTERM', stop);

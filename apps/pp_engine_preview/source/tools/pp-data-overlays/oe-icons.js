@@ -82,30 +82,32 @@ function inspect(data) {
     return planes;
 }
 
-async function scan(root = THEME, closing = () => false) {
+async function scan(root = THEME, closing = () => false, keys = Object.keys(EXPECTED), found) {
     const locations = [
         path.join(root, 'icons/class_default'),
         path.join(root, 'icons'),
         path.join(root, 'climate'),
         root,
     ];
-    const rest = new Set(Object.keys(EXPECTED));
+    const rest = new Set(keys);
     const matches = {};
     const seen = new Set();
     const hashed = new Map(Object.keys(EXPECTED).map((key) => [EXPECTED[key], key]));
     let budget = 4500;
     async function check(candidate) {
+        let data;
         try {
             const info = await stat(candidate);
             if (!info.isFile() || info.size > 65536 || info.size < 90 || closing()) return;
-            const data = await read(candidate);
-            for (const alpha of inspect(data)) {
-                const key = hashed.get(createHash('sha256').update(alpha).digest('hex'));
-                if (!rest.delete(key)) continue;
-                matches[key] = alpha;
-            }
+            data = await read(candidate);
         } catch (error) {
-            // Optional firmware layouts differ. The corresponding stock controls remain available.
+            return;
+        }
+        for (const alpha of inspect(data)) {
+            const key = hashed.get(createHash('sha256').update(alpha).digest('hex'));
+            if (!rest.delete(key)) continue;
+            matches[key] = alpha;
+            if (found) found(key, alpha);
         }
     }
     async function enumerate(dir, depth) {

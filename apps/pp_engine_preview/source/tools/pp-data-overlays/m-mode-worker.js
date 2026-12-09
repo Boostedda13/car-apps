@@ -1,7 +1,7 @@
 'use strict';
 
 const { loadDatabase, generateConfigs } = require('./navigation-worker');
-const { PANEL_PULSE_MS, READ_BUSY } = require('./m-mode');
+const { PANEL_PULSE_MS, STARTUP_WINDOW_MS, READ_BUSY } = require('./m-mode');
 
 const DRIVE = 'de.bmw.infotainment.misc.MDrive';
 const POWER = 'de.bmw.infrastructure.VehicleCondition';
@@ -251,6 +251,7 @@ function createModeWorker(database, native, emit, options = {}) {
     let lastPulse = -Infinity;
     let lastTick = clock();
     let nextBaselineRead = lastTick + BASELINE_RETRY_MS;
+    let wokeAt = null;
 
     // Discovery and read-only native calls can stall while the JS heartbeat still runs.
     async function monitor(operation) {
@@ -332,6 +333,7 @@ function createModeWorker(database, native, emit, options = {}) {
             }
             update({ type: 'vehicle', awake });
             if (awake && (!old || !old.awake)) {
+                wokeAt = old ? clock() : null;
                 clearDrive();
                 clearCluster();
                 for (const service of [DRIVE, CLUSTER]) {
@@ -395,6 +397,11 @@ function createModeWorker(database, native, emit, options = {}) {
         const vehicle = snapshot.get('vehicle');
         if (name === 'vehicleConditionNoCrc') return !vehicle;
         if (!vehicle || !vehicle.awake) return false;
+        if (name === 'statusDisplayKombi') {
+            const cluster = snapshot.get('cluster');
+            const elapsed = clock() - wokeAt;
+            return wokeAt !== null && elapsed >= 0 && elapsed <= STARTUP_WINDOW_MS && (!cluster || cluster.standard === null);
+        }
         if (name === 'statusMConfigurationMDrive') return !snapshot.has('setup');
         if (name === 'statusMDriveThree') return !snapshot.has('mode');
         return name === 'controlDisplayMSystems' && (!snapshot.has('mode') || !snapshot.has('setup'));

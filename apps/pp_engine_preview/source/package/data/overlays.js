@@ -92,7 +92,7 @@ class Overlays {
         this.previewWanted = new Set();
         this.previewSeq = 0;
         this.previewRevision = 0;
-        this.retryAt = 0;
+        this.retryTimer = null;
         this.retryDelay = FIRST_RETRY;
     }
 
@@ -103,7 +103,7 @@ class Overlays {
     }
 
     resume() {
-        if (this.open && !this.socket && Date.now() >= this.retryAt) this.attach();
+        if (this.open && !this.socket && !this.retryTimer) this.attach();
     }
 
     suspend() {
@@ -112,7 +112,8 @@ class Overlays {
         this.notice = '';
         this.error = '';
         this.resetPicker();
-        this.retryAt = 0;
+        clearTimeout(this.retryTimer);
+        this.retryTimer = null;
         this.retryDelay = FIRST_RETRY;
     }
 
@@ -195,7 +196,8 @@ class Overlays {
         // slot tap must ask the new companion for a fresh destination list.
         this.resetPicker();
         this.status = status;
-        this.retryAt = Date.now() + this.retryDelay;
+        this.retryTimer = setTimeout(() => { this.retryTimer = null; }, this.retryDelay);
+        this.retryTimer.unref();
         this.retryDelay = Math.min(MAX_RETRY, this.retryDelay * 2);
     }
 
@@ -258,7 +260,6 @@ class Overlays {
             }
             this.current = Object.assign({}, state, { shift });
             this.status = '';
-            this.retryAt = 0;
             this.retryDelay = FIRST_RETRY;
             this.notice = caption(state.notice);
             if (this.slot >= state.count && ['targets', 'icons', 'keyboard'].includes(this.panel)) {

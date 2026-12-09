@@ -157,8 +157,9 @@ test('native Back cancels the edit, and a second press confirms and returns to S
     }
 });
 
-test('the foreground PP DATA render loop reconnects Overlays after a transient socket failure', async () => {
+test('the foreground PP DATA render loop reconnects Overlays after a transient socket failure', async (t) => {
     const { app, screen } = await fixture(false);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
     const sockets = [];
     const overlays = new Overlays(() => {
         const socket = Object.assign(new EventEmitter(), { setEncoding() {}, write() {}, destroy() { this.destroyed = true; } });
@@ -171,11 +172,10 @@ test('the foreground PP DATA render loop reconnects Overlays after a transient s
     try {
         overlays.enter();
         sockets[0].emit('error', { code: 'EACCES' });
-        overlays.retryAt = Date.now() + 60000;
         await app.paint({}, Date.now());
         assert.equal(sockets.length, 1);
 
-        overlays.retryAt = 0;
+        t.mock.timers.tick(1000);
         await app.paint({}, Date.now());
         assert.equal(sockets.length, 2, 'an ordinary foreground update retries the failed connection');
         sockets[1].emit('data', '{"state":{"count":0,"slots":[{},{},{},{}]}}\n');

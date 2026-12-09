@@ -482,6 +482,52 @@ if (['signal', 'missing-database', 'cluster-read'].includes(childFixture)) {
         assert.equal(f.calls.length, 4, 'each real setup change issues one press and release');
     });
 
+    test('a failed cluster baseline on wake is retried before the startup SPORT window closes', async (t) => {
+        t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
+        const { createMMode } = require('../tools/pp-data-overlays/m-mode');
+        const state = createMMode(() => {}, (mode) => f.worker.command(mode));
+        let clusterOnline = false;
+        let clusterReads = 0;
+        const f = fixture({ getter: true, initialPower: true, emit: state.event, read(name, field) {
+            if (field === MODE) return { other: 0, requestedMode: 'ROAD' };
+            if (field === SETUP) return { configuration: 'NONE' };
+            if (field === KOMB) {
+                clusterReads++;
+                if (clusterOnline) return { view: 1 };
+            }
+            throw Error('getter not ready');
+        } });
+        t.after(async () => { state.close(); await f.worker.close(); });
+        state.configure({ bootSport: true });
+        await f.worker.start();
+        f.receive(POWER, VEHICLE, WAITING);
+        f.receive(POWER, VEHICLE, STARTING);
+        await new Promise(setImmediate);
+        const beforeRetry = clusterReads;
+        assert.ok(beforeRetry > 0);
+        assert.deepEqual(f.calls, []);
+        clusterOnline = true;
+        f.advance(5000);
+        t.mock.timers.tick(5000);
+        f.worker.tick();
+        await new Promise(setImmediate);
+        assert.equal(clusterReads, beforeRetry + 1);
+        assert.deepEqual(f.calls, []);
+        t.mock.timers.tick(300);
+        await new Promise(setImmediate);
+        assert.deepEqual(f.calls.map(({ payload }) => payload.selection), ['SPORT', 'NEUTRAL']);
+        f.advance(5000);
+        f.worker.tick();
+        await new Promise(setImmediate);
+        assert.equal(clusterReads, beforeRetry + 1, 'a confirmed cluster layout needs no repeat read');
+        // No new wake has occurred. An unknown layout must not start background polling.
+        f.receive(CLUSTER, KOMB, { view: 0 });
+        f.advance(5000);
+        f.worker.tick();
+        await new Promise(setImmediate);
+        assert.equal(clusterReads, beforeRetry + 1);
+    });
+
     test('a verified panel button edge uses mode from its own frame without waiting for the other button', async (t) => {
         const { createMMode } = require('../tools/pp-data-overlays/m-mode');
         t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });

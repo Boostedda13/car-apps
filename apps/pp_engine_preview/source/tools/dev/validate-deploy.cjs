@@ -8,10 +8,11 @@ const Module = require('node:module');
 const { createHash } = require('node:crypto');
 
 function validate(deployFile, output) {
-    const entryPoint = /\nprocess\.exit\(main\(\)\);\s*$/;
+    const entryPoint = /\n(?:process\.exit\(main\(\)\);\s*$|process\.exitCode = main\(\);\n\[process\.stdout, process\.stderr\]\.forEach\()/;
     const original = fs.readFileSync(deployFile, 'utf8');
-    const source = original.replace(entryPoint, '\nmodule.exports = validateArtifact;\n');
-    assert.notEqual(source, original, 'mgu-deploy entry point changed; review its validation API');
+    const start = original.search(entryPoint);
+    assert.ok(start >= 0, 'mgu-deploy entry point changed; review its validation API');
+    const source = original.slice(0, start) + '\nmodule.exports = validateArtifact;\n';
 
     // Run the upstream archive validator without invoking the deploy CLI or preparing an install.
     const upstream = new Module(deployFile, module);

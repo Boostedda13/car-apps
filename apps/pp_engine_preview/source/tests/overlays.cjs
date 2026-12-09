@@ -9,6 +9,7 @@ const test = require('node:test');
 const { createController } = require('../tools/pp-data-overlays/service');
 const { APP_ID, defaults, load, resetSlots } = require('../tools/pp-data-overlays/config');
 const { createHmi } = require('../tools/pp-data-overlays/navigation-worker');
+const { select: selectHeat, createNativeClimate } = require('../tools/pp-data-overlays/climate-worker');
 const { hitAreas, paint, startStrip } = require('../tools/pp-data-overlays/strip');
 const { Recorder, play } = require('../package/renderer/kit/record');
 const { Canvas } = require('../package/renderer/kit/canvas');
@@ -98,6 +99,86 @@ test('0 to 4 shortcuts and the three OE heater positions leave stock temperature
             assert.ok(zones.every((other) => area === other || area.x >= other.x + other.w || area.x + area.w <= other.x));
         }
     }
+});
+
+test('ClimateMaster decodes the level and maximum from the same reported seat as the zone', () => {
+    const schema = (...names) => ({ t: 'Array', e: { t: 'Struct', e: names.map((n) => ({ n, t: 'UInt8' })) } });
+    const available = 'statusAvailableSeatClimate';
+    const status = 'statusSeatClimateHeating';
+    const at = Date.now();
+    const values = new Map([[available, { at, value: [1, 2].map((zone) =>
+        ({ availabilitySeat: 1, operationZone: zone, priorityClientId: 0 })) }]]);
+    const service = { available: true, values, config: { methods: { requestSeatClimateSeatHeating: {} }, fields: {
+        [available]: { schema: schema('availabilitySeat', 'operationZone', 'priorityClientId') },
+        [status]: { schema: schema('configuredIntensityLevel', 'maxValue', 'operationZone') },
+    } } };
+    const services = new Map([['de.bmw.infotainment.climate.climatemaster.ClimateMaster', service]]);
+    for (const [zone, key, otherKey] of [[1, 'driver.heat', 'passenger.heat'], [2, 'passenger.heat', 'driver.heat']]) {
+        const other = { operationZone: 3 - zone, configuredIntensityLevel: 3, maxValue: 3 };
+        for (const incomplete of [{ maxValue: 4 }, { configuredIntensityLevel: 2 }]) {
+            values.set(status, { at, value: { seats: [Object.assign({ operationZone: zone }, incomplete), other] } });
+            assert.equal(selectHeat(services, key), null);
+            assert.deepEqual(selectHeat(services, otherKey).part, { level: 3, max: 3 });
+        }
+        values.set(status, { at, value: { seats: [other, { operationZone: zone, configuredIntensityLevel: 2, maxValue: 4 }] } });
+        assert.deepEqual(selectHeat(services, key).part, { level: 2, max: 4 });
+    }
+});
+
+test('a partial legacy climate notification retains only fresh, explicitly confirmed modes for each seat', async (t) => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 });
+    const legacy = 'de.bmw.infotainment.climate.Climate';
+    const modes = 'statusACFunctionsAvailibility';
+    const mode = (driver, passenger) => ({ statusModeAirConditioningDR: driver, statusModeAirConditioningPS: passenger });
+    const struct = (...names) => ({ schema: { t: 'Struct', e: names.map((n) => ({ n, t: 'UInt8' })) } });
+    const setter = 'operationStratificationSeatHeating';
+    const fields = {
+        [modes]: struct(...Object.keys(mode(0, 0))),
+        statusSeatHeatingDR: struct('statusSeatHeaterDR'), statusSeatHeatingPS: struct('statusSeatHeaterPS'),
+        [setter]: struct(...Array.from({ length: 17 }, (_, i) => ({ 4: 'drvSeatHeat', 6: 'psSeatHeat' })[i] || 'other' + i)),
+    };
+    const values = { [modes]: mode(0, 0), statusSeatHeatingDR: { statusSeatHeaterDR: 2 }, statusSeatHeatingPS: { statusSeatHeaterPS: 1 } };
+    const subscriptions = new Map();
+    let offered;
+    let snapshot;
+    let reads = 0;
+    const proxy = {
+        async init() {}, async subscribeToAvailability(fn) { offered = fn; fn(true); },
+        async subscribe({ name, onReceive }) { subscriptions.set(name, onReceive); onReceive(values[name]); },
+        async getValue(name) { if (name === modes) reads++; return values[name]; },
+    };
+    const worker = createNativeClimate({ [legacy]: { fields, methods: {} } }, { [legacy]: {
+        instances: ['1'], attributes: { [modes]: 'rs', statusSeatHeatingDR: 'rs', statusSeatHeatingPS: 'rs', [setter]: 'w' },
+    } }, { buildProxy: async () => proxy }, (message) => { if (message.snapshot) snapshot = message.snapshot; }, (fn) => Promise.resolve().then(fn));
+    t.after(() => worker.close());
+    const step = async (time) => { t.mock.timers.tick(time); await new Promise(setImmediate); };
+    const driver = { level: 2, max: 3 }, passenger = { level: 1, max: 3 };
+    await worker.start();
+    subscriptions.get(modes)(mode(3, 0));
+    assert.deepEqual(snapshot['driver.heat'], driver);
+    assert.deepEqual(snapshot['passenger.heat'], passenger);
+
+    // A complete getter returning the same bytes explicitly invalidates the driver's cached mode.
+    values[modes] = mode(3, 0);
+    await step(1);
+    assert.equal(reads, 1);
+    assert.equal(snapshot['driver.heat'], null);
+    assert.deepEqual(snapshot['passenger.heat'], passenger);
+
+    subscriptions.get(modes)(mode(0, 0));
+    t.mock.timers.setTime(61002);
+    subscriptions.get('statusSeatHeatingPS')(values.statusSeatHeatingPS);
+    subscriptions.get('statusSeatHeatingDR')(values.statusSeatHeatingDR);
+    subscriptions.get(modes)(mode(3, 0));
+    assert.equal(snapshot['driver.heat'], null, 'new passenger reports cannot extend the driver mode');
+    assert.deepEqual(snapshot['passenger.heat'], passenger);
+    subscriptions.get(modes)(mode(0, 3));
+    assert.deepEqual(snapshot['driver.heat'], driver);
+    assert.deepEqual(snapshot['passenger.heat'], passenger);
+    offered(false);
+    subscriptions.get(modes)(mode(0, 0));
+    assert.equal(snapshot['driver.heat'], null);
+    assert.equal(snapshot['passenger.heat'], null);
 });
 
 test('the dashboard surface ends before the factory climate bar while preserving logical coordinates', () => {

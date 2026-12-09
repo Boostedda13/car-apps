@@ -94,3 +94,151 @@ for (const backend of [MASTER, LEGACY]) {
         assert.equal(displayed[DRIVER], null, 'a late status must not restore the unavailable button');
     });
 }
+
+test('legacy AUTO event-only subscriptions recover on startup and after a wake', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
+    const mode = 'statusACFunctionsAvailibility';
+    const manual = 'statusSeatHeatingDR';
+    const auto = 'statusAURAPerso';
+    const setter = 'operationAURAPerso';
+    const shape = struct('autoSeatHeatDR', 'autoSeatHeatPS', ...Array.from({ length: 13 }, (_, i) => 'other' + i));
+    const config = { fields: {
+        [mode]: { schema: struct('statusModeAirConditioningDR', 'statusModeAirConditioningPS') },
+        [manual]: { schema: struct('statusSeatHeaterDR') }, [auto]: { schema: shape }, [setter]: { schema: shape },
+    } };
+    const spec = { attributes: { [mode]: 'rs', [manual]: 'rs', [auto]: 's', [setter]: 'w' }, instances: ['1'] };
+    const values = { [mode]: { statusModeAirConditioningDR: 1, statusModeAirConditioningPS: 0 },
+        [manual]: { statusSeatHeaterDR: 0 }, [auto]: { autoSeatHeatDR: 2 } };
+    const connections = [];
+    const writes = [];
+    const messages = [];
+    let configAttempts = 0;
+    let subscriptionAttempts = 0;
+    let oldListener;
+    let silentSubscriptions = 0;
+    let echo = true;
+    const step = (fn) => Promise.resolve().then(fn);
+    const native = { buildProxy() {
+        const proxy = {
+            listeners: {}, closed: false,
+            init() {},
+            subscribeToAvailability(listener) { this.offer = listener; }, // Changes only.
+            isAvailable() { return Promise.resolve(true); },
+            subscribe({ name, onReceive }) {
+                if (name === auto && ++subscriptionAttempts === 1) {
+                    oldListener = onReceive;
+                    throw new Error('AUTO event group starting');
+                }
+                this.listeners[name] = onReceive;
+                if (name === auto && silentSubscriptions > 0) { silentSubscriptions--; return; }
+                onReceive(values[name]);
+            },
+            getValue(name) { assert.notEqual(name, auto); return values[name]; },
+            setValue(name, payload) {
+                writes.push(payload.autoSeatHeatDR);
+                values[auto] = { autoSeatHeatDR: payload.autoSeatHeatDR };
+                if (echo) this.listeners[auto](values[auto]);
+            },
+            shutdown() { this.closed = true; },
+        };
+        connections.push(proxy);
+        return proxy;
+    } };
+    const worker = createNativeClimate({}, { [LEGACY]: spec }, native, (message) => messages.push(message), step, () => {
+        if (++configAttempts === 1) throw new Error('firmware generator starting');
+        return config;
+    });
+    t.after(() => worker.close());
+    const latest = () => messages.filter((message) => message.snapshot).at(-1);
+    const done = (id) => messages.find((message) => message.done === id);
+    const tick = async (ms = 300) => { t.mock.timers.tick(ms); await new Promise(setImmediate); };
+    const until = async (condition) => {
+        for (let i = 0; i < 45 && !condition(); i++) await tick();
+        assert.ok(condition());
+    };
+
+    await worker.start();
+    assert.equal(latest().snapshot[DRIVER], null);
+    await until(() => latest().snapshot[DRIVER]?.level === 2);
+    assert.equal(configAttempts, 2);
+    assert.equal(subscriptionAttempts, 2);
+    oldListener({ autoSeatHeatDR: 1 });
+    assert.equal(latest().snapshot[DRIVER].level, 2);
+    const prior = latest().revisions[DRIVER];
+    worker.enqueue({ id: 1, key: DRIVER, expected: { level: 2, max: 4 }, revision: prior });
+    const first = connections[0];
+    first.offer(false);
+    first.offer(true);
+    first.listeners[auto]({ autoSeatHeatDR: 4 });
+    assert.equal(latest().snapshot[DRIVER], null);
+    await until(() => done(1));
+    assert.equal(done(1).success, false);
+    assert.deepEqual(writes, []);
+    await until(() => latest().snapshot[DRIVER]?.level === 2);
+    assert.equal(first.closed, true);
+    assert.equal(connections.length, 2);
+    assert.equal(subscriptionAttempts, 3, 'an unchanged AUTO level arrives on the new subscription');
+    first.listeners[auto]({ autoSeatHeatDR: 4 });
+    assert.equal(latest().snapshot[DRIVER].level, 2);
+    worker.enqueue({ id: 2, key: DRIVER, expected: { level: 2, max: 4 }, at: Date.now(), revision: prior });
+    assert.equal(done(2).success, false, 'a press from an identical display on the old provider is stale');
+    worker.enqueue({ id: 3, key: DRIVER, expected: { level: 2, max: 4 }, at: Date.now(), revision: latest().revisions[DRIVER] });
+    await until(() => done(3));
+    assert.equal(done(3).success, true);
+    assert.deepEqual(writes, [3]);
+
+    // BMW applies the write without notifying. The replacement proxy's first subscription is silent.
+    echo = false;
+    silentSubscriptions = 1;
+    worker.enqueue({ id: 4, key: DRIVER });
+    await until(() => done(4));
+    assert.equal(done(4).success, false);
+    assert.equal(latest().snapshot[DRIVER], null, 'drop the unconfirmed event-only cache');
+    await until(() => latest().snapshot[DRIVER]?.level === 4);
+    assert.deepEqual(writes, [3, 4], 'recovery observes the applied setting without replaying the command');
+    assert.equal(connections.length, 4);
+
+    silentSubscriptions = 10;
+    connections.at(-1).offer(false);
+    await until(() => connections.length === 6);
+    for (let i = 0; i < 55; i++) await tick();
+    assert.equal(connections.length, 6, 'a persistently silent AUTO field stays subscribed without restarting repeatedly');
+    assert.equal(latest().snapshot[DRIVER], null);
+});
+
+test('a pending seat command confirms from a second read after a delayed provider update', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
+    const status = 'statusSeatClimateHeating';
+    const available = 'statusAvailableSeatClimate';
+    const request = 'requestSeatClimateSeatHeating';
+    const config = { fields: {
+        [available]: { schema: array(struct('availabilitySeat', 'operationZone', 'priorityClientId')) },
+        [status]: { schema: array(struct('configuredIntensityLevel', 'operationZone', 'maxValue')) },
+    }, methods: { [request]: {} } };
+    const spec = { attributes: { [available]: 'rs', [status]: 'rs' }, instances: ['1'] };
+    const level = (n) => [{ configuredIntensityLevel: n, operationZone: 1, maxValue: 4 }];
+    const availability = [{ availabilitySeat: 1, operationZone: 1, priorityClientId: 0 }];
+    const messages = [];
+    let reads = 0;
+    let writes = 0;
+    const proxy = {
+        init() {}, subscribeToAvailability(listener) { listener(true); },
+        subscribe({ name, onReceive }) { onReceive(name === status ? level(0) : availability); },
+        getValue(name) { assert.equal(name, status); return level(++reads === 1 ? 0 : 1); },
+        callMethod(name) { assert.equal(name, request); writes++; return { accepted: 'IS_ACCEPTED' }; },
+    };
+    const worker = createNativeClimate({ [MASTER]: config }, { [MASTER]: spec }, { buildProxy: () => proxy },
+        (message) => messages.push(message), (fn) => Promise.resolve().then(fn));
+    t.after(() => worker.close());
+    await worker.start();
+    worker.enqueue({ id: 1, key: DRIVER, expected: { level: 3, max: 4 } });
+    assert.equal(messages.find((m) => m.done === 1).success, false);
+    worker.enqueue({ id: 2, key: DRIVER });
+    for (const ms of [1, 150, 150, 150, 150]) {
+        t.mock.timers.tick(ms);
+        await new Promise(setImmediate);
+    }
+    assert.deepEqual(messages.at(-1), { done: 2, success: true });
+    assert.equal(writes, 1);
+    assert.equal(reads, 2);
+});

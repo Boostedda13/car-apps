@@ -27,7 +27,7 @@ function fixture() {
 }
 
 test('the open Overlays panel distinguishes access failure and recovers as the companion socket becomes ready', (t) => {
-    t.mock.timers.enable({ apis: ['Date'], now: 10000 });
+    t.mock.timers.enable({ apis: ['setTimeout'] });
     const { overlays, sockets, fail, ready } = fixture();
     try {
         overlays.enter();
@@ -63,8 +63,28 @@ test('the open Overlays panel distinguishes access failure and recovers as the c
     }
 });
 
+test('a clock correction after socket loss still allows a retry on the next visible frame', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    let now = 10000;
+    t.mock.method(Date, 'now', () => now);
+    const { overlays, sockets, fail, ready } = fixture();
+    try {
+        overlays.enter();
+        ready();
+        fail('ECONNRESET');
+        now -= 3_600_000;
+        t.mock.timers.tick(1000);
+        overlays.resume();
+        assert.equal(sockets.length, 2);
+        ready(1);
+        assert.equal(overlays.view().shortcutCount, 1);
+    } finally {
+        overlays.leave();
+    }
+});
+
 test('leaving Overlays cancels reconnects and re-entering starts with a fresh connection', (t) => {
-    t.mock.timers.enable({ apis: ['Date'], now: 10000 });
+    t.mock.timers.enable({ apis: ['setTimeout'] });
     const { overlays, sockets, fail, ready } = fixture();
     try {
         overlays.enter();
@@ -108,7 +128,7 @@ test('an unresponsive Overlays service reports its timeout and discards late dat
 });
 
 test('an error before the Settings handshake can recover on the next connection', (t) => {
-    t.mock.timers.enable({ apis: ['Date'], now: 10000 });
+    t.mock.timers.enable({ apis: ['setTimeout'] });
     const { overlays, sockets, ready } = fixture();
     try {
         overlays.enter();
@@ -126,7 +146,7 @@ test('an error before the Settings handshake can recover on the next connection'
 });
 
 test('reconnecting during picker loading allows a fresh destination and icon request', (t) => {
-    t.mock.timers.enable({ apis: ['Date'], now: 10000 });
+    t.mock.timers.enable({ apis: ['setTimeout'] });
     const { overlays, sockets, fail, deliver, ready } = fixture();
     const reconnect = () => {
         fail('ECONNRESET');

@@ -4,10 +4,17 @@ const { fork } = require('child_process');
 const path = require('path');
 
 const KEYS = ['driver.heat', 'passenger.heat', 'driver.wheel'];
+const HEARTBEAT_TIMEOUT_MS = 6500;
 const empty = () => ({ 'driver.heat': null, 'passenger.heat': null, 'driver.wheel': null });
 
-function createClimate(onChange, spawn = () => fork(path.join(__dirname, 'climate-worker.js'))) {
+function spawnWorker() {
+    const env = Object.assign({}, process.env, { VSOMEIP_APPLICATION_NAME: 'pp-data-climate-' + process.pid });
+    return fork(path.join(__dirname, 'climate-worker.js'), [], { env });
+}
+
+function createClimate(onChange, spawn = spawnWorker) {
     let current = empty();
+    let revisions = {};
     let announced = false;
     let live = false;
     let child;
@@ -37,12 +44,27 @@ function createClimate(onChange, spawn = () => fork(path.join(__dirname, 'climat
             child.kill('SIGKILL');
         }
         finish();
+        revisions = {};
         publish(empty());
+    }
+
+    function checkWorker(now = Date.now()) {
+        if (!child || retiring) return false;
+        if (now >= lastHeard && now - lastHeard <= HEARTBEAT_TIMEOUT_MS) return true;
+        // After a wake, queued IPC or a touch can run before the watchdog timer.
+        reset();
+        return false;
+    }
+
+    function retry() {
+        if (live && !restart) restart = setTimeout(() => { restart = null; connect(); }, 5000);
     }
 
     function connect() {
         if (!live || child) return;
-        const worker = spawn();
+        let worker;
+        try { worker = spawn(); }
+        catch (error) { publish(empty()); retry(); return; }
         child = worker;
         retiring = false;
         lastHeard = Date.now();
@@ -56,14 +78,17 @@ function createClimate(onChange, spawn = () => fork(path.join(__dirname, 'climat
             if (child !== worker) return;
             child = null;
             reset();
-            if (live) restart = setTimeout(() => { restart = null; connect(); }, 5000);
+            retry();
         });
         worker.on('message', (message) => {
-            if (!live || child !== worker || retiring || !message || typeof message !== 'object') return;
-            lastHeard = Date.now();
+            if (!live || child !== worker || !message || typeof message !== 'object') return;
+            const now = Date.now();
+            if (!checkWorker(now)) return;
+            lastHeard = now;
             if (pending && message.done === pending.id) finish();
             if (!message.snapshot) return;
             const next = empty();
+            revisions = message.revisions || {};
             for (const key of KEYS) {
                 const control = message.snapshot[key];
                 if (control && Number.isInteger(control.level) && Number.isInteger(control.max) &&
@@ -77,26 +102,28 @@ function createClimate(onChange, spawn = () => fork(path.join(__dirname, 'climat
 
     return {
         start() {
-            if (live || child) return;
+            if (live) return;
             live = true;
-            watch = setInterval(() => {
-                if (!retiring && child && Date.now() - lastHeard > 6500) reset();
-            }, 1500);
+            watch = setInterval(checkWorker, 1500);
             connect();
         },
         close() {
             live = false;
             clearInterval(watch);
             clearTimeout(restart);
+            restart = null;
             reset();
         },
         state() { return current; },
         tap(key) {
-            if (!live || !KEYS.includes(key) || !current[key] || pending || !child || retiring || !child.connected) return false;
+            const at = Date.now();
+            if (!live || !KEYS.includes(key) || !current[key] || !checkWorker(at) || pending || !child.connected) return false;
             const id = ++sequence;
             pending = { id, timer: setTimeout(reset, 7000) };
+            const request = { key, id, expected: current[key], at };
+            if (Number.isSafeInteger(revisions[key])) request.revision = revisions[key];
             try {
-                child.send({ key, id }, (error) => {
+                child.send(request, (error) => {
                     if (error && pending && pending.id === id) reset();
                 });
             } catch (error) { reset(); return false; }

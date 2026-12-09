@@ -4,6 +4,9 @@ const { loadDatabase, generateConfigs } = require('./navigation-worker');
 const MASTER = 'de.bmw.infotainment.climate.climatemaster.ClimateMaster';
 const LEGACY = 'de.bmw.infotainment.climate.Climate';
 const BODY = 'de.bmw.body.steeringwheelcomfort.SteeringWheelClimate';
+const AUTO_STATUS = 'statusAURAPerso';
+const LEGACY_MODES = 'statusACFunctionsAvailibility';
+const REFRESH_MS = 30000;
 const KEYS = ['driver.heat', 'passenger.heat', 'driver.wheel'];
 const unavailable = () => KEYS.reduce((out, name) => Object.assign(out, { [name]: null }), {});
 const PROFILES = {
@@ -22,7 +25,7 @@ const PROFILES = {
         fields: [
             ['statusSeatHeatingDR', 0x8013, 19, 'rs'],
             ['statusSeatHeatingPS', 0x8015, 21, 'rs'],
-            ['statusACFunctionsAvailibility', 0x8031, 49, 'rs'],
+            [LEGACY_MODES, 0x8031, 49, 'rs'],
             ['statusAURAPerso', 0x802b, 0, 's'],
             ['operationStratificationSeatHeating', 0, 3, 'w'],
             ['operationAURAPerso', 0, 2, 'w'],
@@ -82,11 +85,15 @@ function definitions(schema, out = [], depth = 0) {
     return out;
 }
 
+function memberScalar(record, names, schema) {
+    const key = Object.keys(record).find((name) => names.includes(normal(name)));
+    if (key === undefined) return null;
+    return readScalar(record[key], definitions(schema).find((def) => def.n === key) || schema);
+}
+
 function scalar(value, names, schema) {
     for (const record of structures(value)) {
-        const key = Object.keys(record).find((name) => names.includes(normal(name)));
-        if (key === undefined) continue;
-        const parsed = readScalar(record[key], definitions(schema).find((def) => def.n === key) || schema);
+        const parsed = memberScalar(record, names, schema);
         if (parsed !== null) return parsed;
     }
     return null;
@@ -130,9 +137,14 @@ function fieldShape(service, name) {
     return service.config.fields[name] && service.config.fields[name].schema;
 }
 
+function freshField(name, entry, now) {
+    // AURA has no getter. Its subscription supplies the initial value and subsequent changes for this offer.
+    return name === AUTO_STATUS || (now >= entry.at && now - entry.at <= 2 * REFRESH_MS);
+}
+
 function field(service, name) {
     const entry = service && service.available && service.values.get(name);
-    return entry ? entry.value : null;
+    return entry && freshField(name, entry, Date.now()) ? entry.value : null;
 }
 
 function steps(level, max) {
@@ -149,11 +161,12 @@ function seatMaster(service, zone) {
     const availability = nestedArraySchema(fieldShape(service, availableField), 3);
     const available = ordered(ready, availability, 2).some((v) => v[0] === 1 && v[1] === zone);
     if (!available) return null;
+    const schema = fieldShape(service, statusField);
     for (const entry of structures(status)) {
-        const where = scalar(entry, ['operationzone', 'zone'], fieldShape(service, statusField));
+        const where = memberScalar(entry, ['operationzone', 'zone'], schema);
         if (where !== zone) continue;
-        const level = scalar(entry, ['configuredintensitylevel', 'configuredlevel'], fieldShape(service, statusField));
-        const maximum = scalar(entry, ['maxvalue', 'maximumvalue'], fieldShape(service, statusField));
+        const level = memberScalar(entry, ['configuredintensitylevel', 'configuredlevel'], schema);
+        const maximum = memberScalar(entry, ['maxvalue', 'maximumvalue'], schema);
         const current = steps(level, maximum);
         if (current) return current;
     }
@@ -180,13 +193,10 @@ function wheelBody(service) {
 
 function legacySeat(service, zone) {
     const seat = zone === 1 ? 'DR' : 'PS';
-    const modeName = 'statusACFunctionsAvailibility';
-    const mode = field(service, modeName);
+    const automatic = field(service, 'statusModeAirConditioning' + seat);
     const manual = 'statusSeatHeating' + seat;
     const value = field(service, manual);
-    if (mode === null || value === null) return null;
-    const modeSchema = fieldShape(service, modeName);
-    const automatic = scalar(mode, ['statusmodeairconditioning' + seat.toLowerCase()], modeSchema);
+    if (automatic === null || value === null) return null;
     const manualSchema = fieldShape(service, manual);
     const stage = typeof value === 'object' ? scalar(value, ['statusseatheater' + seat.toLowerCase(), 'statusseatheating' + seat.toLowerCase()], manualSchema) :
         readScalar(value, manualSchema);
@@ -195,8 +205,8 @@ function legacySeat(service, zone) {
     try { legacyValue(fieldShape(service, setter), zone, !!automatic, 1); }
     catch (error) { return null; }
     if (automatic === 0) return steps(stage, 3);
-    const status = field(service, 'statusAURAPerso');
-    const statusSchema = fieldShape(service, 'statusAURAPerso');
+    const status = field(service, AUTO_STATUS);
+    const statusSchema = fieldShape(service, AUTO_STATUS);
     const members = schemaMembers(statusSchema);
     const member = members[zone - 1];
     if (!member || !/seat|sitz/i.test(member.n) || !/heat|heiz/i.test(member.n)) return null;
@@ -242,7 +252,7 @@ function select(services, key) {
     const zone = key === 'driver.heat' ? 1 : 2;
     if ((part = seatMaster(master, zone))) return { part, service: master, zone, expected: 'statusSeatClimateHeating' };
     if ((part = legacySeat(legacy, zone))) {
-        return { part, service: legacy, zone, expected: part.max === 4 ? 'statusAURAPerso' :
+        return { part, service: legacy, zone, expected: part.max === 4 ? AUTO_STATUS :
             'statusSeatHeating' + (zone === 1 ? 'DR' : 'PS') };
     }
     return null;
@@ -260,7 +270,7 @@ async function activate(route, level) {
             : { clientGroupId: 4, steeringWheelHeating: level, saveLUM: true };
         return p.callMethod(zone ? 'requestSeatClimateSeatHeating' : 'requestSteeringWheelHeating', args, 1500);
     }
-    const auto = expected === 'statusAURAPerso';
+    const auto = expected === AUTO_STATUS;
     const fieldName = auto ? 'operationAURAPerso' : 'operationStratificationSeatHeating';
     return p.setValue(fieldName, legacyValue(fieldShape(service, fieldName), zone, auto, level), 1500);
 }
@@ -280,31 +290,37 @@ function accepted(value, zone) {
     return true; // confirmation still requires the car's observed level
 }
 
-function createNativeClimate(configs, specs, native, notify, timed) {
+function createNativeClimate(configs, specs, native, notify, timed, loadConfig) {
     const services = new Map();
+    const retryMs = 5000;
+    const providers = Object.keys(specs).map((name) => ({ name, config: configs[name], spec: specs[name],
+        retryAt: Infinity, backoff: retryMs, attaching: false }));
+    const displayed = new Map();
+    const revisions = {};
     let queries = [];
     let queued;
     let writing = false;
     let confirming;
-    let requestedPoll;
-    let snapshot = '';
     let schedule;
     let stopped = false;
     let ready = false;
-    const refreshMs = 30000;
 
     function publish() {
         if (stopped) return;
-        const next = ready ? KEYS.reduce((out, key) => {
-            const route = select(services, key);
-            out[key] = route ? route.part : null;
-            return out;
-        }, {}) : unavailable();
-        const encoded = JSON.stringify(next);
-        if (encoded !== snapshot) {
-            snapshot = encoded;
-            notify({ snapshot: next });
+        let changed = false;
+        const next = unavailable();
+        for (const key of KEYS) {
+            const route = ready ? select(services, key) : null;
+            const previous = displayed.get(key);
+            if (!displayed.has(key) || !!previous !== !!route || (route && (previous.service !== route.service ||
+                previous.expected !== route.expected || previous.part.level !== route.part.level || previous.part.max !== route.part.max))) {
+                revisions[key] = (revisions[key] || 0) + 1;
+                displayed.set(key, route);
+                changed = true;
+            }
+            if (route) next[key] = route.part;
         }
+        if (changed) notify({ snapshot: next, revisions: Object.assign({}, revisions) });
     }
 
     function finish(work, success) {
@@ -321,58 +337,145 @@ function createNativeClimate(configs, specs, native, notify, timed) {
         const route = select(services, work.key);
         const current = route && route.service.values.get(route.expected);
         const same = sameRoute(route, work.route, work.epoch);
-        const matched = same && current && current.at >= work.started && route.part.level === work.level;
+        const matched = same && current && current !== work.baseline && route.part.level === work.level &&
+            route.part.max === work.route.part.max && Date.now() <= work.deadline;
         if (matched || !same || Date.now() >= work.deadline) {
             confirming = null;
-            requestedPoll = null;
+            if (!matched && same && work.route.expected === AUTO_STATUS && current === work.baseline) {
+                offered(work.route.service, false);
+            }
             finish(work, !!matched);
         }
     }
 
-    function acceptValue(service, name, value) {
+    function acceptValue(service, name, value, fromGetter = false) {
         if (stopped || !service.available) return;
+        const now = Date.now();
         const previous = service.values.get(name);
-        service.values.set(name, { value, at: Date.now() });
-        if (!previous || JSON.stringify(previous.value) !== JSON.stringify(value)) publish();
+        service.values.set(name, { value, at: now });
+        if (service.name === LEGACY && name === LEGACY_MODES) {
+            for (const mode of ['statusModeAirConditioningDR', 'statusModeAirConditioningPS']) {
+                const valueForSeat = scalar(value, [normal(mode)], fieldShape(service, name));
+                if (valueForSeat === 0 || valueForSeat === 1) service.values.set(mode, { value: valueForSeat, at: now });
+                // A 3 in a notification leaves this seat unspecified. Keep its own last explicit timestamp.
+                else if (fromGetter || valueForSeat !== 3) service.values.delete(mode);
+            }
+            publish();
+        } else if (!previous || !freshField(name, previous, now) || JSON.stringify(previous.value) !== JSON.stringify(value)) publish();
         checkConfirmation();
     }
 
     function offered(service, available) {
-        if (stopped || services.get(service.name) !== service || service.available === available) return;
+        if (stopped || service.retired || services.get(service.name) !== service || service.available === available) return;
         service.available = available;
         service.values.clear();
         service.epoch++;
-        for (const query of queries) if (query.service === service) query.due = 0;
+        if (available) {
+            service.offeredAt = Date.now();
+        } else {
+            // The legacy AUTO level only arrives on subscription. Attach a fresh proxy on
+            // the next offer so old callbacks cannot repopulate the cache after a wake.
+            service.retired = true;
+            service.provider.retriedSilentAuto = false;
+            service.provider.retryAt = 0;
+        }
         publish();
         checkConfirmation();
     }
 
-    async function setup(name, config, spec) {
-        const instance = spec.instances[0];
-        const p = await timed(() => native.buildProxy(config, instance));
-        const service = { config, name, proxy: p, available: false, epoch: 0, values: new Map() };
+    async function subscribeField(service, listener) {
+        let subscribed = false;
+        let failed = false;
+        let initial;
+        let received = false;
         try {
-            await timed(() => p.init());
+            await timed(() => service.proxy.subscribe({ name: listener.name, onReceive(value) {
+                if (subscribed) acceptValue(service, listener.name, value);
+                else if (!failed) { initial = value; received = true; }
+            } }));
+            subscribed = true;
+            listener.due = Infinity;
+            if (received) acceptValue(service, listener.name, initial);
+            initial = null;
+            if (listener.name === AUTO_STATUS) listener.checkAt = Date.now() + retryMs;
+        } catch (error) {
+            // Any callback retained from a rejected subscription cannot update the service.
+            failed = true;
+            initial = null;
+            listener.due = Date.now() + listener.backoff;
+            listener.backoff = Math.min(listener.backoff * 2, 60000);
+            console.warn('PP DATA heat subscription ' + listener.name + ': ' + error.message);
+        }
+    }
+
+    function recoverSilentAuto(now) {
+        const service = services.get(LEGACY);
+        if (!service || !service.available || service.provider.retriedSilentAuto || service.values.has(AUTO_STATUS)) return;
+        const listener = service.listeners.get(AUTO_STATUS);
+        if (!listener || !(listener.checkAt <= now)) return;
+        // A notifier-only AUTO level may miss its initial event on wake. Reattach once
+        // on an offered AUTO provider. Keep listening if the fresh subscription is silent too.
+        if (field(service, 'statusModeAirConditioningDR') === 1 || field(service, 'statusModeAirConditioningPS') === 1) {
+            offered(service, false);
+            service.provider.retriedSilentAuto = true;
+        }
+    }
+
+    async function shutdown(service) {
+        services.delete(service.name);
+        service.available = false;
+        service.retired = true;
+        service.values.clear();
+        queries = queries.filter((item) => item.service !== service);
+        if (typeof service.proxy.shutdown === 'function') await timed(() => service.proxy.shutdown()).catch(() => {});
+    }
+
+    async function setup(provider, initial) {
+        const { name, spec } = provider;
+        provider.attaching = true;
+        provider.retryAt = Infinity;
+        try {
+            const previous = services.get(name);
+            if (previous) await shutdown(previous);
+            if (stopped) return;
+            if (!provider.config) provider.config = await timed(() => loadConfig(name, spec), 15000);
+            const config = provider.config;
+            if (!config) throw new Error('Climate interface configuration unavailable');
+            const p = await timed(() => native.buildProxy(config, spec.instances[0]));
+            const service = { provider, config, name, proxy: p, available: false, epoch: 0, values: new Map(), listeners: new Map() };
             services.set(name, service);
+            if (stopped) { await shutdown(service); return; }
+            await timed(() => p.init());
             if (typeof p.subscribeToAvailability !== 'function') throw new Error('Climate availability notifications unsupported');
-            await timed(() => p.subscribeToAvailability((value) => offered(service, value === true)));
+            let reported = false;
+            await timed(() => p.subscribeToAvailability((value) => {
+                if (typeof value !== 'boolean') return;
+                reported = true;
+                offered(service, value);
+            }));
+            if (!reported && typeof p.isAvailable === 'function') {
+                const available = await timed(() => p.isAvailable());
+                if (!reported) offered(service, available === true);
+            }
+            provider.backoff = retryMs;
             for (const [fieldName, access] of Object.entries(spec.attributes)) {
+                if (stopped || service.retired) break;
                 if (!config.fields[fieldName]) continue;
                 if (access.includes('r')) queries.push({ service, name: fieldName, due: 0 });
                 if (access.includes('s')) {
-                    try { await timed(() => p.subscribe({ name: fieldName, onReceive: (value) => acceptValue(service, fieldName, value) })); }
-                    catch (error) { console.warn('PP DATA heat subscription ' + fieldName + ': ' + error.message); }
+                    const listener = { name: fieldName, due: 0, backoff: retryMs };
+                    service.listeners.set(fieldName, listener);
+                    if (initial && service.available) await subscribeField(service, listener);
                 }
             }
-            if (typeof p.isAvailable === 'function') offered(service, p.isAvailable() === true);
         } catch (error) {
-            services.delete(name);
-            service.available = false;
-            service.values.clear();
-            service.epoch++;
-            queries = queries.filter((item) => item.service !== service);
-            if (typeof p.shutdown === 'function') await timed(() => p.shutdown()).catch(() => {});
-            throw error;
+            const service = services.get(name);
+            if (service) await shutdown(service);
+            provider.retryAt = Date.now() + provider.backoff;
+            provider.backoff = Math.min(provider.backoff * 2, 60000);
+            console.warn('PP DATA heat initialization ' + name + ': ' + error.message);
+        } finally {
+            provider.attaching = false;
         }
     }
 
@@ -380,54 +483,57 @@ function createNativeClimate(configs, specs, native, notify, timed) {
         const { service, name } = fieldQuery;
         const epoch = service.epoch;
         const baseline = service.values.get(name);
-        fieldQuery.due = Date.now() + refreshMs;
+        fieldQuery.due = Date.now() + REFRESH_MS;
         try {
             const value = await timed(() => service.proxy.getValue(name, 1250));
-            if (service.epoch === epoch && service.values.get(name) === baseline) acceptValue(service, name, value);
+            if (service.epoch === epoch && service.values.get(name) === baseline) acceptValue(service, name, value, true);
         } catch (error) {
-            // Provider events plus a finite freshness window determine whether it stays available.
+            // A cold provider may reject its first read and never notify for an unchanged field.
+            if (!baseline) fieldQuery.due = Date.now() + retryMs;
         }
     }
 
     async function tap(work) {
-        const route = select(services, work.key);
-        if (!route) { finish(work, false); return; }
-        const freshness = route.service.values.get(route.expected);
-        if (route.expected !== 'statusAURAPerso' && (!freshness || Date.now() - freshness.at > refreshMs * 2)) {
-            finish(work, false);
-            return;
-        }
+        const { route, epoch } = work;
         const level = route.part.level >= route.part.max ? 0 : route.part.level + 1;
-        const started = Date.now();
-        const epoch = route.service.epoch;
+        let baseline;
         try {
             const response = await timed(() => {
                 const current = select(services, work.key);
-                if (stopped || !sameRoute(current, route, epoch) || current.part.level !== route.part.level ||
-                    current.part.max !== route.part.max) throw new Error('Climate state changed before the request');
+                const age = Date.now() - work.at;
+                if (stopped || age < 0 || age > 3000 || revisions[work.key] !== work.revision || !sameRoute(current, route, epoch) ||
+                    current.part.level !== route.part.level || current.part.max !== route.part.max) {
+                    throw new Error('Climate state changed before the request');
+                }
+                baseline = route.service.values.get(route.expected);
                 return activate(route, level);
             });
             if (route.service.name === MASTER && !accepted(response, route.zone)) { finish(work, false); return; }
         } catch (error) {
             console.warn('PP DATA heat request ' + work.key + ': ' + error.message);
+            if (baseline && route.expected === AUTO_STATUS && baseline === route.service.values.get(route.expected)) {
+                offered(route.service, false);
+            }
             finish(work, false);
             return;
         }
         if (stopped) return;
-        confirming = { id: work.id, key: work.key, route, epoch, level, started, deadline: Date.now() + 2200 };
-        requestedPoll = queries.find((candidate) => candidate.service === route.service && candidate.name === route.expected) || null;
+        const poll = queries.find((candidate) => candidate.service === route.service && candidate.name === route.expected);
+        confirming = { id: work.id, key: work.key, route, epoch, level, baseline, poll, pollAt: 0, deadline: Date.now() + 2200 };
         checkConfirmation();
     }
 
     const cycle = async () => {
+        schedule = null;
         if (stopped) return;
         const now = Date.now();
         let expired = false;
-        for (const { service, name } of queries) {
-            const prior = service.values.get(name);
-            if (prior && now - prior.at > refreshMs * 2) {
-                service.values.delete(name);
-                expired = true;
+        for (const service of services.values()) {
+            for (const [name, entry] of service.values) {
+                if (!freshField(name, entry, now)) {
+                    service.values.delete(name);
+                    expired = true;
+                }
             }
         }
         if (expired) publish();
@@ -438,23 +544,42 @@ function createNativeClimate(configs, specs, native, notify, timed) {
             writing = true;
             try { await tap(work); }
             finally { writing = false; }
+        } else if (confirming) {
+            if (confirming.poll && confirming.pollAt <= now) {
+                confirming.pollAt = now + 400;
+                await query(confirming.poll);
+            }
         } else {
-            const target = requestedPoll || queries.find((candidate) => candidate.due <= now && candidate.service.available);
-            requestedPoll = null;
-            if (target && target.service.available) await query(target);
+            recoverSilentAuto(now);
+            // Reattach failed providers independently of commands and reads on healthy ones.
+            for (const provider of providers) {
+                if (provider.retryAt <= now && !provider.attaching) setup(provider, false);
+            }
+            let target = queries.filter((item) => item.service.available && item.due <= now)
+                .sort((a, b) => a.due - b.due)[0];
+            let subscribeOn;
+            for (const service of services.values()) {
+                if (!service.available || service.provider.attaching) continue;
+                for (const listener of service.listeners.values()) {
+                    if (listener.due <= now && (!target || listener.due < target.due)) {
+                        target = listener;
+                        subscribeOn = service;
+                    }
+                }
+            }
+            if (subscribeOn) await subscribeField(subscribeOn, target);
+            else if (target) await query(target);
         }
-        if (!stopped) schedule = setTimeout(cycle, confirming || queued ? 150 : 300);
+        if (!stopped) schedule = setTimeout(cycle, queued ? 0 : confirming ? 150 : 300);
     };
 
     return {
         async start() {
             publish();
-            for (const [name, cfg] of Object.entries(configs)) {
+            for (const provider of providers) {
                 if (stopped) break;
-                if (!specs[name]) continue;
                 // Missing or denied providers do not stop the other generations.
-                try { await setup(name, cfg, specs[name]); }
-                catch (error) { console.warn('PP DATA heat initialization ' + name + ': ' + error.message); }
+                await setup(provider, true);
             }
             if (!stopped) {
                 ready = true;
@@ -467,7 +592,21 @@ function createNativeClimate(configs, specs, native, notify, timed) {
                 finish(work || {}, false);
                 return;
             }
-            queued = work;
+            const route = select(services, work.key);
+            const now = Date.now();
+            const at = work.at === undefined ? now : work.at;
+            const revision = revisions[work.key];
+            if (!route || (work.revision !== undefined && work.revision !== revision) ||
+                !Number.isFinite(at) || at < route.service.offeredAt || at > now || now - at > 3000 || (work.expected &&
+                    (work.expected.level !== route.part.level || work.expected.max !== route.part.max))) {
+                finish(work, false);
+                return;
+            }
+            queued = { id: work.id, key: work.key, at, revision, route, epoch: route.service.epoch };
+            if (schedule) {
+                clearTimeout(schedule);
+                schedule = setTimeout(cycle, 0);
+            }
         },
         close() {
             stopped = true;
@@ -508,8 +647,8 @@ if (require.main === module) {
     }
     // Isolate the firmware binding. If it stops settling calls, discard the worker
     // so the strip remains responsive and can release its claims.
-    function timed(fn) {
-        const deadline = setTimeout(() => process.exit(1), 2700);
+    function timed(fn, timeout = 2700) {
+        const deadline = setTimeout(() => process.exit(1), timeout);
         return step(fn).then((value) => {
             clearTimeout(deadline);
             return value;
@@ -530,27 +669,24 @@ if (require.main === module) {
         if (climate) climate.enqueue(work);
         else notify({ done: work.id, success: false });
     });
-    loadDatabase().then(async (database) => {
+    timed(loadDatabase, 15000).then(async (database) => {
         const specs = {};
         for (const name of Object.keys(PROFILES)) {
             const spec = specFor(database, name);
             if (spec && Object.keys(spec.attributes).length) specs[name] = spec;
         }
-        const configs = {};
-        for (const [name, spec] of Object.entries(specs)) {
-            try { Object.assign(configs, await generateConfigs(database, { [name]: spec })); }
-            catch (error) { console.warn('PP DATA heat configuration ' + name + ': ' + error.message); }
-        }
-        if (!Object.keys(configs).length) {
+        if (!Object.keys(specs).length) {
             console.warn('PP DATA heat unavailable for this firmware');
             notify({ snapshot: unavailable() });
             return;
         }
-        climate = createNativeClimate(configs, specs, require('/usr/lib/someip.node'), notify, timed);
+        climate = createNativeClimate({}, specs, require('/usr/lib/someip.node'), notify, timed,
+            async (name, spec) => (await generateConfigs(database, { [name]: spec }))[name]);
         await climate.start();
     }).catch((error) => {
         console.warn('PP DATA heat unavailable:', error.message);
-        notify({ snapshot: unavailable() });
+        // The parent clears stale state and retries discovery after a transient startup failure.
+        process.exit(1);
     });
 }
 

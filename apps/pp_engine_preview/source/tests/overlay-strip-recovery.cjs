@@ -7,6 +7,10 @@ const { createRequire } = require('node:module');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
+const { Canvas } = require('../package/renderer/kit/canvas');
+const { play } = require('../package/renderer/kit/record');
+const { OVERLAY_COLORS } = require('../package/renderer/theme');
+const { SIZE, makeIcons, dropIcons } = require('../tools/pp-data-overlays/oe-icons');
 
 class Renderer extends EventEmitter {
     constructor(connected) {
@@ -28,7 +32,7 @@ class Renderer extends EventEmitter {
     place(placement) { this.placement = placement; }
     claim(rects) { this.claims = rects; }
     show(visible) { this.visible = visible; }
-    frame() { this.waiting = true; this.frames++; }
+    frame(record) { this.waiting = true; this.frames++; this.words = record.words().slice(); }
     ack() { this.waiting = false; this.emit('tick'); }
     tap() { this.emit('touch', 'down', 10, 20); this.emit('touch', 'up', 10, 20); }
 }
@@ -58,6 +62,8 @@ function fixture(connected = true, count = 1) {
             for (let i = 0; i < steps; i++) { now += 800; tick(); }
         },
         wake() { now += 30000; tick(); },
+        rewind() { now -= 30000; tick(); },
+        pause(ms) { now += ms; },
     };
 }
 
@@ -146,6 +152,140 @@ test('a missing frame acknowledgement recovers after the wake grace and removes 
         run.advance(2);
         assert.equal(replacement.frames, 2);
         assert.equal(run.states.at(-1), 'ready');
+    } finally { run.strip.close(); }
+});
+
+test('a backwards clock correction restores a seat after the normal wake grace', () => {
+    const run = fixture(true, 0);
+    try {
+        run.strip.replace(0, [], { 'driver.heat': { level: 0, max: 4 } });
+        const [seat] = run.clients;
+        seat.handshake();
+        run.advance(19);
+        seat.ack();
+        seat.emit('touch', 'down', 84, 55);
+        run.rewind();
+        assert.equal(seat.visible, false);
+        run.advance(19);
+        seat.emit('touch', 'up', 84, 55);
+        assert.deepEqual(run.taps, []);
+        assert.equal(seat.visible, true);
+        seat.ack();
+        seat.tap();
+        assert.deepEqual(run.taps, [['driver.heat', false]]);
+    } finally { run.strip.close(); }
+});
+
+test('a seat release buffered across suspend cannot operate the seat before the wake timer runs', () => {
+    const run = fixture(true, 0);
+    try {
+        run.strip.replace(0, [], { 'passenger.heat': { level: 1, max: 4 } });
+        const [seat] = run.clients;
+        seat.handshake();
+        run.advance(19);
+        seat.ack();
+        seat.emit('touch', 'down', 84, 55);
+        run.pause(60000);
+        seat.emit('touch', 'up', 84, 55);
+        assert.deepEqual(run.taps, []);
+        assert.equal(seat.visible, false);
+        assert.equal(seat.claims.length, 0);
+        run.advance(19);
+        seat.ack();
+        seat.tap();
+        assert.deepEqual(run.taps, [['passenger.heat', false]]);
+    } finally { run.strip.close(); }
+});
+
+test('fast taps on two seat sockets can finish out of order without consuming a renderer frame', () => {
+    const run = fixture(true, 0);
+    const left = 'driver.heat', right = 'passenger.heat';
+    const status = { [left]: { level: 4, max: 4 }, [right]: { level: 1, max: 4 } };
+    const alpha = Buffer.alloc(SIZE * SIZE);
+    const icons = makeIcons({ [left]: alpha, [right]: alpha });
+    try {
+        run.strip.setHeatIcons(icons);
+        run.strip.replace(0, [], status);
+        const [driver, passenger] = run.clients;
+        driver.handshake();
+        passenger.handshake();
+        run.advance(19);
+        driver.ack();
+        passenger.ack();
+        // Events are ordered per renderer socket. The passenger's press can arrive before the driver's release.
+        driver.emit('touch', 'down', 84, 55);
+        passenger.tap();
+        driver.emit('touch', 'up', 84, 55);
+        assert.deepEqual(run.taps, [[right, false], [left, false]]);
+        assert.equal(driver.frames, 1);
+        assert.equal(passenger.frames, 1);
+
+        run.strip.replace(0, [], { ...status, [left]: { level: 0, max: 4 } });
+        assert.equal(driver.frames, 2, 'the confirmed transition to Off takes the available frame immediately');
+        driver.tap();
+        run.strip.replace(0, [], { ...status, [left]: { level: 1, max: 4 } });
+        run.strip.replace(0, [], { ...status, [left]: { level: 2, max: 4 } });
+        assert.equal(driver.frames, 2);
+        driver.ack();
+        assert.equal(driver.frames, 3, 'intermediate reports coalesce while waiting for the renderer');
+        const canvas = play(driver.words, new Canvas(120, 120));
+        const row = canvas.d.subarray(99 * 120 * 4, 100 * 120 * 4);
+        const colors = [0, 32, 64, 96].map((x) => '#' + Buffer.from(row.subarray(x * 4, x * 4 + 3)).toString('hex'));
+        const { heat, heatTrack } = OVERLAY_COLORS.strip;
+        assert.deepEqual(colors, [heat, heat, heatTrack, heatTrack].map((color) => color.toLowerCase()));
+        assert.equal(passenger.frames, 1);
+    } finally { run.strip.close(); dropIcons(icons); }
+});
+
+test('a seat tap requires its own confirmed level to be on screen from press to release', () => {
+    const run = fixture(true, 0);
+    const left = 'driver.heat', right = 'passenger.heat';
+    const levels = (level) => run.strip.replace(0, [], {
+        [left]: { level, max: 4 }, [right]: { level: 0, max: 4 },
+    });
+    try {
+        levels(2);
+        const [driver, passenger] = run.clients;
+        driver.handshake();
+        passenger.handshake();
+        run.advance(19);
+        driver.tap();
+        assert.deepEqual(run.taps, [], 'the first level has yet to be drawn');
+        driver.ack();
+        passenger.ack();
+        run.advance(2); // The duplicate keepalive for level 2 has not been acknowledged.
+        driver.tap();
+        assert.deepEqual(run.taps, [[left, false]], 'the existing confirmed frame is still visible');
+        driver.emit('touch', 'down', 84, 55);
+        passenger.emit('touch', 'down', 84, 55);
+        levels(3);
+        driver.emit('touch', 'up', 84, 55);
+        passenger.emit('touch', 'up', 84, 55);
+        driver.tap();
+        assert.deepEqual(run.taps, [[left, false], [right, false]], 'only the changed seat loses its press');
+        driver.ack(); // This ACK was for level 2. Level 3 is now on its way.
+        driver.tap();
+        assert.equal(run.taps.length, 2);
+        driver.ack();
+        driver.tap();
+        assert.deepEqual(run.taps, [[left, false], [right, false], [left, false]]);
+    } finally { run.strip.close(); }
+});
+
+test('a release after the renderer takes a control off screen cannot finish the old press', () => {
+    const run = fixture();
+    const [client] = run.clients;
+    try {
+        client.handshake(true);
+        run.advance(19);
+        client.emit('finger', 'down', 1, 10, 20);
+        client.emit('state', { onScreen: false });
+        client.emit('state', { onScreen: true });
+        client.emit('finger', 'up', 1, 10, 20);
+        assert.deepEqual(run.taps, []);
+        client.emit('finger', 'down', 2, 10, 20);
+        client.emit('finger', 'up', 2, 10, 20);
+        assert.deepEqual(run.taps, [[0, false]]);
     } finally { run.strip.close(); }
 });
 

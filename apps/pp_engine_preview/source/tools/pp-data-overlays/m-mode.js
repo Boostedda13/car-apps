@@ -330,4 +330,4 @@ function createMMode(onState, requestMode, { setTimeout: set = setTimeout, clear
     };
 }
 
-module.exports = { DEFAULT_SETTINGS, parseSettings, settingPatch, createMMode, PANEL_PULSE_MS, READ_BUSY };
+module.exports = { DEFAULT_SETTINGS, parseSettings, settingPatch, createMMode, PANEL_PULSE_MS, STARTUP_WINDOW_MS, READ_BUSY };

@@ -71,7 +71,11 @@ function fixture(configs, callbacks = {}) {
     const messages = [];
     const node = { async buildProxy(config) { return {
         async init() { if (callbacks.init) await callbacks.init(config.name); },
-        async subscribeToAvailability(listener) { availability.set(config.name, listener); listener(true); },
+        async subscribeToAvailability(listener) {
+            availability.set(config.name, listener);
+            if (callbacks.watchAvailability) callbacks.watchAvailability(config.name, listener);
+            else listener(true);
+        },
         async subscribe({ name, onReceive }) { subscriptions.set(name, onReceive); onReceive(values[name]); },
         async getValue(name) { if (callbacks.getValue) callbacks.getValue(name); return values[name]; },
         isAvailable() { return callbacks.isAvailable ? callbacks.isAvailable(config.name) : true; },
@@ -109,9 +113,12 @@ test('climate waits for startup, then ignores listeners and polls from a failed 
     const waiting = new Promise((resolve) => { signalStartup = resolve; });
     const getters = [];
     const shutDown = [];
-    const { worker, messages, availability, subscriptions } = fixture({ [MASTER]: masterConfig, [WHEEL]: wheelConfig }, {
+    const { worker, messages, availability } = fixture({ [MASTER]: masterConfig, [WHEEL]: wheelConfig }, {
         init(name) { if (name === WHEEL) { signalStartup(); return gate; } },
-        isAvailable(name) { if (name === WHEEL) throw new Error('setup rollback fixture'); return true; },
+        watchAvailability(name, listener) {
+            listener(true);
+            if (name === WHEEL) throw new Error('setup rollback fixture');
+        },
         getValue: (name) => getters.push(name), shutdown: (name) => shutDown.push(name),
     });
     t.after(() => { unblock(); worker.close(); });
@@ -125,7 +132,7 @@ test('climate waits for startup, then ignores listeners and polls from a failed 
     assert.deepEqual(messages[messages.length - 1].snapshot[DRIVER], { level: 0, max: 4 });
     assert.equal(messages[messages.length - 1].snapshot['driver.wheel'], null);
     availability.get(WHEEL)(true);
-    subscriptions.get('heatingState')({ functionalityCoded: 1, availability: 1, heating: 1 });
+
     for (const elapsed of [1, 300, 300]) {
         t.mock.timers.tick(elapsed);
         await new Promise(setImmediate);
@@ -150,7 +157,8 @@ test('a new climate provider epoch cannot complete the prior heater write', { ti
     await worker.start();
     worker.enqueue({ id: 2, key: DRIVER });
     assert.deepEqual(await waitForCompletion(messages, 2), { done: 2, success: false });
-    assert.deepEqual(messages.filter(({ snapshot }) => snapshot).at(-1).snapshot[DRIVER], { level: 1, max: 4 });
+    assert.equal(messages.filter(({ snapshot }) => snapshot).at(-1).snapshot[DRIVER], null,
+        'delayed callbacks on the withdrawn proxy cannot restore the control');
 });
 
 test('changes to a seat level or maximum before dispatch cancel the stale press', { timeout: 2200 }, async (t) => {
