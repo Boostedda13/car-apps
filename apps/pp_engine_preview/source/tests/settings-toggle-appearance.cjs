@@ -10,7 +10,8 @@ const { translator } = require('../package/data/language');
 const { APP, SCREEN, ContentGrid } = require('../package/renderer/pages');
 const { Canvas, rgba } = require('../package/renderer/kit/canvas');
 const { play } = require('../package/renderer/kit/record');
-const { COLOR, PAGE_COLORS } = require('../package/renderer/theme');
+const { COLOR, FONT, METRIC_COLORS, PAGE_COLORS } = require('../package/renderer/theme');
+const { MAX_CONTROLS } = require('../package/renderer/tab-controls');
 
 const PREFERENCES = [
     ['settings:shift-point-encouragement', 'Shift Encouragement'],
@@ -19,8 +20,8 @@ const PREFERENCES = [
     ['units:toggle', 'Display units'],
 ];
 
-function snapshot(language, on, controlFocus) {
-    const display = new DisplaySettings({ language, mhdStrip: on, shiftPointEncouragement: on, units: on ? 'sae' : 'metric' });
+function snapshot(language, on, controlFocus, scale = 1, saved = {}) {
+    const display = new DisplaySettings({ ...saved, language, mhdStrip: on, shiftPointEncouragement: on, units: on ? 'sae' : 'metric' });
     const limits = [];
     for (const card of display.view().cards) {
         for (const limit of card.limits) {
@@ -29,13 +30,14 @@ function snapshot(language, on, controlFocus) {
             if (on) assert(display.action(id));
         }
     }
-    const grid = new ContentGrid(1);
+    const grid = new ContentGrid(scale);
     const outlines = [], thumbs = [], labels = [], lines = [];
     const recording = grid.recording;
     const text = recording.text.bind(recording);
     recording.text = (str, x, y, size, color, opts = {}) => {
         const w = text(str, x, y, size, color, opts);
-        labels.push({ str, left: opts.align === 'center' ? x - w / 2 : opts.align === 'right' ? x - w : x, w, y });
+        labels.push({ str, color, font: opts.font || FONT.label,
+            left: opts.align === 'center' ? x - w / 2 : opts.align === 'right' ? x - w : x, w, y });
         return w;
     };
     const stroke = recording.strokeRoundRect.bind(recording);
@@ -101,6 +103,10 @@ test('regular Settings shows bordered switches and full localized state labels i
         const t = translator(language);
         const off = snapshot(language, false);
         const on = snapshot(language, true);
+        assert(!off.targets.some((box) => box.id.includes('shift:')));
+        for (const label of ['Start RPM', 'Optimal shift point RPM']) {
+            assert(!off.labels.some((item) => item.str === t(label)));
+        }
         for (const [scene, checked] of [[off, false], [on, true]]) {
             const rows = PREFERENCES.map(([id]) => target(scene, id));
             for (const [index, [id, label]] of PREFERENCES.entries()) {
@@ -172,5 +178,36 @@ test('regular Settings shows bordered switches and full localized state labels i
         assert.deepEqual(colorAt(warning, middle, box.y + 4), rgba(COLOR.background).slice(0, 3), 'dark gap inside focus');
         assert.deepEqual(colorAt(warning, middle, box.y + 9), colorAt(on, middle, box.y + 9),
             'the warning retains its selected fill inside the contrasting ring');
+    }
+});
+
+test('five-digit shift RPM settings fit in both languages with complete controller mappings', () => {
+    for (const language of ['en', 'es']) {
+        const t = translator(language);
+        for (const [w, h] of [[2880, 960], [1920, 720], [1280, 480]]) {
+            const scene = snapshot(language, true, 'edit:shift:optimal', Math.min(w / SCREEN.w, h / SCREEN.h),
+                { shiftStartRpm: 10000, shiftOptimalRpm: 11999 });
+            const toggle = target(scene, 'settings:shift-point-encouragement');
+            const mhd = target(scene, 'settings:mhd');
+            for (const [field, label, value] of [['start', 'Start RPM', '10000'], ['optimal', 'Optimal shift point RPM', '11999']]) {
+                const id = 'shift:' + field;
+                const box = target(scene, 'edit:' + id);
+                assert(box.knobOnly && box.field === id);
+                assert(box.y >= toggle.y + toggle.h && box.y + box.h <= mhd.y);
+                const heading = caption(scene, box, t(label));
+                const reading = caption(scene, box, value);
+                assert(heading && heading.font === FONT.label && heading.color === METRIC_COLORS.rpm, t(label));
+                assert(reading && reading.font === FONT.value && reading.color === COLOR.text && reading.y > heading.y, value);
+                for (const symbol of ['-', '+']) {
+                    const step = target(scene, id + ':' + symbol);
+                    assert(step.repeat && step.adjustment && step.x >= box.x + box.w);
+                    assert(within({ x: 0, y: APP.y, w: SCREEN.w, h: APP.h }, step));
+                }
+            }
+            const controls = scene.targets.filter((item) => !item.id.startsWith('page:'));
+            for (const filtered of [controls.filter((item) => !item.knobOnly), controls.filter((item) => !item.adjustment)]) {
+                assert(filtered.length <= MAX_CONTROLS && filtered.some((item) => item.id.startsWith('torque:') || item.id === 'edit:torque'));
+            }
+        }
     }
 });

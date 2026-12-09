@@ -111,9 +111,9 @@ test('regular Settings switches units and opens Overlays by touch and iDrive pre
     rhmi.getByName = (name) => name.startsWith('CONTROL_') && slots[Number(name.slice(8))];
     let focused;
     const controls = bindControls(rhmi, [], { canNavigate: () => true, focus: (id) => { focused = id; },
-        select: (target) => dashboard.onAction(target.id) });
-    function knobSlots() {
-        controls.update(dashboard.rendered.targets, features.overlays.open ? 'settings:overlays' : 'settings', true);
+        select: (target) => target.field ? features.startDialEdit(target.field) : dashboard.onAction(target.id) });
+    function knobSlots(editAvailable = true) {
+        controls.update(dashboard.rendered.targets, features.overlays.open ? 'settings:overlays' : 'settings', editAvailable);
         const mapped = new Map();
         for (const slot of slots) {
             focused = null;
@@ -125,8 +125,8 @@ test('regular Settings switches units and opens Overlays by touch and iDrive pre
         }
         return mapped;
     }
-    function press(id) {
-        const button = knobSlots().get(id);
+    function press(id, editAvailable = true) {
+        const button = knobSlots(editAvailable).get(id);
         assert(button, id + ' has a native iDrive focus slot');
         const before = actions.length;
         button.emit('focus', { value: true });
@@ -180,6 +180,39 @@ test('regular Settings switches units and opens Overlays by touch and iDrive pre
     assert(dashboard.frame.content.overlays);
     tap('overlay:back');
     assert(knobSlots().has('units:toggle'));
+
+    press(TOGGLE);
+    const editors = knobSlots();
+    assert.deepEqual([...editors.keys()].slice(0, 5), [TOGGLE, SIMULATE, 'edit:shift:start', 'edit:shift:optimal', 'settings:mhd']);
+    assert.deepEqual([...knobSlots(false).keys()].slice(0, 7),
+        [TOGGLE, SIMULATE, 'shift:start:-', 'shift:start:+', 'shift:optimal:-', 'shift:optimal:+', 'settings:mhd']);
+    const start = features.display.shiftStartRpm;
+    const optimal = features.display.shiftOptimalRpm;
+    tap('shift:start:+');
+    touch('shift:optimal:+', 'down');
+    t.mock.timers.tick(500);
+    touch('shift:optimal:+', 'up');
+    assert.equal(features.display.shiftStartRpm, start + 1);
+    assert.equal(features.display.shiftOptimalRpm, optimal + 100);
+    press('shift:start:-', false);
+    assert.equal(features.display.shiftStartRpm, start);
+    for (const [field, key, save] of [['start', 'shiftStartRpm', false], ['optimal', 'shiftOptimalRpm', true]]) {
+        const before = features.display[key];
+        const editor = knobSlots().get('edit:shift:' + field);
+        editor.emit('focus', { value: true });
+        editor.emit('action');
+        assert.equal(features.dialEdit.field, 'shift:' + field);
+        assert(features.rotateDial(2));
+        refresh();
+        assert.equal(dashboard.frame.content.settings[key], before + 2);
+        assert.equal(features.display[key], before, 'the knob shows a draft until confirmed');
+        features.finishDialEdit(save);
+        refresh();
+        assert.equal(features.display[key], save ? before + 2 : before);
+    }
+    press(TOGGLE);
+    assert(![...knobSlots().keys(), ...knobSlots(false).keys()].some((id) => id.includes('shift:')));
+    assert(knobSlots().has(SIMULATE));
 });
 
 // Compare complete rendered rows, including the reserved top and climate strips.
@@ -206,10 +239,10 @@ const ART_DIRECTORY = path.resolve(__dirname, '../package/renderer/shift-artwork
 
 function assignedArtwork() {
     const installed = fs.readdirSync(ART_DIRECTORY).filter((name) => name.endsWith('.rgba.gz')).sort();
-    assert.equal(installed.length, 8);
+    assert.equal(installed.length, 10);
     assert.deepEqual([...FRAME_FILES].sort(), installed, 'each packaged picture is assigned to exactly one stage');
     const art = FRAME_FILES.map((filename) => gunzipSync(fs.readFileSync(path.join(ART_DIRECTORY, filename))));
-    assert.equal(new Set(art.map((pixels) => createHash('sha256').update(pixels).digest('hex'))).size, 8);
+    assert.equal(new Set(art.map((pixels) => createHash('sha256').update(pixels).digest('hex'))).size, 10);
     return art;
 }
 
@@ -221,9 +254,9 @@ function assertPicture(grid, pixels) {
     assert(picture && Buffer.from(picture.data).equals(pixels), 'renderer submitted the assigned bundled picture');
 }
 
-function checkMeasuredRpm(t, withMhd, spanish) {
+async function checkMeasuredRpm(t, withMhd, spanish) {
     const alarm = withMhd ? 7391 : 7200;
-    const features = fixture(t, { language: spanish ? 'es' : 'en', mhdStrip: withMhd,
+    const features = fixture(t, { language: spanish ? 'es' : 'en', mhdStrip: withMhd, shiftStartRpm: 6000, shiftOptimalRpm: alarm,
         thresholds: withMhd ? { rpm: { alarm, alarmOff: !spanish } } : {} });
     const art = assignedArtwork();
     const grid = new MetricGrid(1);
@@ -252,9 +285,11 @@ function checkMeasuredRpm(t, withMhd, spanish) {
     const targets = grid.targets.slice();
     const box = withMhd || spanish ? { x: 40, y: 202, w: 420, h: 420 } : { x: 40, y: 154, w: 468, h: 468 };
     for (const target of targets.filter((item) => item.id.startsWith('mhd:'))) assert(target.y + target.h <= box.y);
-    function check(rpm, index, elapsed, name) {
+    async function check(rpm, index, elapsed, name) {
         const frame = sample(rpm, elapsed);
         assert.deepEqual(frame.engine.shiftEncouragement, { frame: index, rpm });
+        await grid.shiftArtwork.load(index);
+        grid.update(frame.engine, frame.pages, frame.language);
         assertPicture(grid, art[index]);
         assert.strictEqual(grid.cards, layout);
         assert.deepEqual(grid.targets, targets);
@@ -270,14 +305,14 @@ function checkMeasuredRpm(t, withMhd, spanish) {
         }
     }
     // Use whole measured RPMs at or just above each lower boundary, with irregular sample times.
-    const bands = art.map((_, i) => Math.ceil(6000 + i * (alarm - 6000) / 7));
+    const bands = art.map((_, i) => Math.ceil(6000 + i * (alarm - 6000) / (art.length - 1)));
     for (const [index, rpm] of bands.entries()) {
-        check(rpm, index, 80 + 15 * index, rpm === 6000 ? '6000' : rpm === alarm ? 'alarm' : null);
+        await check(rpm, index, 80 + 15 * index, rpm === 6000 ? '6000' : rpm === alarm ? 'alarm' : null);
     }
-    for (let i = 7; i >= 0; i--) check(bands[i], i, 71);
-    check(6900, withMhd ? 4 : 5, 1, '6900');
-    check(6900, withMhd ? 4 : 5, 60000); // A fresh sample of the same RPM stays in the same band.
-    check(alarm + 100, 7, 100);
+    for (let i = art.length - 1; i >= 0; i--) await check(bands[i], i, 71);
+    await check(6900, withMhd ? 5 : 6, 1, '6900');
+    await check(6900, withMhd ? 5 : 6, 60000); // A fresh sample of the same RPM stays in the same band.
+    await check(alarm + 100, art.length - 1, 100);
     sample(alarm, 100, null);
     assert.equal((grid.recording.imageAt || []).length, 0, 'no fresh measurement clears a previously displayed picture');
     sample(5999);
@@ -292,7 +327,7 @@ for (const withMhd of [false, true]) {
     }
 }
 
-test('the Engine renderer selects picture six from a typed crankshaft sample of 6900 RPM in motion', async (t) => {
+test('the Engine renderer selects picture seven from a typed crankshaft sample of 6900 RPM in motion', async (t) => {
     t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: START });
     const proxy = {
         statusEngineSpeed2: { getValue: () => ({ actualValueRPMEngineCrankshaft: 27600 }) },
@@ -311,11 +346,14 @@ test('the Engine renderer selects picture six from a typed crankshaft sample of 
     t.mock.timers.tick(100);
     assert.equal(frame.engine.rpm, '6900 rpm');
     assert.equal(frame.engine.speed, '64 km/h');
-    assert.deepEqual(frame.engine.shiftEncouragement, { frame: 5, rpm: 6900 });
-    assertPicture(grid, assignedArtwork()[5]);
+    assert.deepEqual(frame.engine.shiftEncouragement, { frame: 6, rpm: 6900 });
+    await grid.shiftArtwork.load(6);
+    // No provider callback or new RPM sample. The foreground paint clock picks up the decoded picture.
+    t.mock.timers.tick(100);
+    assertPicture(grid, assignedArtwork()[6]);
 });
 
-test('stationary Simulate supplies the zero-RPM MHD dashboard and eight frames for the standalone preview', (t) => {
+test('stationary Simulate supplies the zero-RPM MHD dashboard and ten frames for the standalone preview', async (t) => {
     const features = fixture(t, { mhdStrip: true });
     const grid = new MetricGrid(1);
     t.after(() => grid.dispose());
@@ -335,18 +373,20 @@ test('stationary Simulate supplies the zero-RPM MHD dashboard and eight frames f
     const art = assignedArtwork();
     for (const [index, expected] of art.entries()) {
         assert.deepEqual(paint(index).shiftEncouragement, { frame: index });
+        await grid.shiftArtwork.load(index);
+        paint(index);
         assertPicture(grid, expected);
         if (process.env.PP_SHIFT_PREVIEW_DIR) preview('engine-simulate-frame-' + (index + 1) + '-mhd', rasterize(grid));
     }
 });
 
-test('in-app Simulate loops over live Engine readings, clears outside Engine, and explains blocked playback', (t) => {
+test('in-app Simulate loops over live Engine readings, clears outside Engine, and explains blocked playback', async (t) => {
     const features = fixture(t, { mhdStrip: true, thresholds: { rpm: { alarm: 5500, alarmOff: true } } });
     const dashboard = openDashboard(t);
     const grid = dashboard.grid;
     const text = t.mock.method(grid.recording, 'text');
     const raw = { ...PARKED, rpm: 3400, stage: 'D', torque: 2111 };
-    const order = [0, 1, 2, 3, 4, 5, 6, 7, 6, 5, 4, 3, 2, 1];
+    const order = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 8, 7, 6, 5, 4, 3, 2, 1];
     const art = assignedArtwork();
     let since = START;
     function paint(at, stationary) {
@@ -363,12 +403,14 @@ test('in-app Simulate loops over live Engine readings, clears outside Engine, an
         assert.equal((grid.recording.imageAt || []).length, 0, 'blocked simulation clears its last drawn picture');
         assert(text.mock.calls.some((call) => call.arguments[0] === label), 'visible Engine status: ' + label);
     }
-    function expectFrame(at, index) {
+    async function expectFrame(at, index) {
         const engine = paint(at, true);
         assert.deepEqual(engine.shiftEncouragement, { frame: index });
         assert.equal(engine.rpm, '850 rpm');
         assert.equal(engine.speed, '0 km/h');
         assert.equal(engine.torque, '32 Nm');
+        await grid.shiftArtwork.load(index);
+        paint(at, true);
         assertPicture(grid, art[index]);
     }
 
@@ -383,22 +425,22 @@ test('in-app Simulate loops over live Engine readings, clears outside Engine, an
     expectStatus(START, null, 'Waiting for vehicle speed');
     since += 100;
     for (const [step, index] of [...order, ...order, 0].entries()) {
-        expectFrame(since + step * 500, index);
-        expectFrame(since + step * 500 + 499, index);
-        if (step === 7) {
+        await expectFrame(since + step * 500, index);
+        await expectFrame(since + step * 500 + 499, index);
+        if (step === 9) {
             const canvas = rasterize(grid);
             checkSurroundings(baseline, canvas, { x: 40, y: 202, w: 420, h: 420 });
             preview('engine-simulate-idle', canvas);
         }
     }
-    since += 15000;
+    since += 19000;
     expectStatus(since, false, 'Simulation paused while moving');
     assert.equal(dashboard.frame.engine.speed, '10 km/h');
     dashboard.client.version = 2;
     expectStatus(since + 50, true, 'Renderer does not support simulation images');
     dashboard.client.version = 3;
-    expectFrame(since + 100, 0);
-    expectFrame(since + 1100, 2);
+    await expectFrame(since + 100, 0);
+    await expectFrame(since + 1100, 2);
 
     features.select('settings');
     paint(since + 1200, true);
@@ -409,12 +451,12 @@ test('in-app Simulate loops over live Engine readings, clears outside Engine, an
     features.select('engine');
     since += 1500;
     expectStatus(since, null, 'Esperando la velocidad del vehículo');
-    expectFrame(since + 100, 0);
+    await expectFrame(since + 100, 0);
     dashboard.client.version = 2;
     expectStatus(since + 200, true, 'El renderizador no admite imágenes');
     expectStatus(since + 300, false, 'Simulación en pausa con el vehículo en marcha');
     dashboard.client.version = 3;
-    expectFrame(since + 400, 0);
+    await expectFrame(since + 400, 0);
     features.select('settings');
     features.action(SIMULATE);
     features.select('engine');
@@ -423,17 +465,18 @@ test('in-app Simulate loops over live Engine readings, clears outside Engine, an
     assert.equal((grid.recording.imageAt || []).length, 0);
 });
 
-test('a missing simulation image shows a localized notice and the next bundled image restores playback', (t) => {
+test('a missing simulation image shows a localized notice and the next bundled image restores playback', async (t) => {
     const base = { ...PARKED, rpm: 3200 };
     const dashboard = openDashboard(t);
     const grid = dashboard.grid;
     const text = t.mock.method(grid.recording, 'text');
-    const readFile = fs.readFileSync;
-    t.mock.method(fs, 'readFileSync', function (file, ...args) {
+    const readFile = fs.readFile;
+    t.mock.method(fs, 'readFile', function (file, callback) {
         if (file === path.join(ART_DIRECTORY, FRAME_FILES[0])) {
-            throw Object.assign(new Error('missing test fixture image'), { code: 'ENOENT' });
+            setImmediate(() => callback(Object.assign(new Error('missing test fixture image'), { code: 'ENOENT' })));
+            return;
         }
-        return readFile.call(this, file, ...args);
+        return readFile.call(this, file, callback);
     });
     const warnings = t.mock.method(console, 'warn', () => {});
     for (const language of ['en', 'es']) {
@@ -448,8 +491,12 @@ test('a missing simulation image shows a localized notice and the next bundled i
         }
         const notice = language === 'es' ? 'Imagen de simulación no disponible' : 'Simulation image unavailable';
         paint(START, base);
+        await grid.shiftArtwork.load(0);
+        paint(START, base);
         assert.equal((grid.recording.imageAt || []).length, 0);
         assert(text.mock.calls.some((call) => call.arguments[0] === notice));
+        paint(START + 500, base);
+        await grid.shiftArtwork.load(1);
         paint(START + 500, base);
         assert.equal(grid.recording.imageAt.length, 1);
         assert(!text.mock.calls.some((call) => call.arguments[0] === notice));
@@ -460,6 +507,126 @@ test('a missing simulation image shows a localized notice and the next bundled i
         paint(START + 1000, { ...base, rpm: 6000 * 4, speed: 64 * 64, stage: 'D' });
         assert.equal((grid.recording.imageAt || []).length, 0);
         assert(!text.mock.calls.some((call) => call.arguments[0] === notice), 'normal measured-RPM artwork stays silent');
+        features.select('settings');
+        paint(START + 1100, base);
     }
     assert(warnings.mock.calls.some((call) => String(call.arguments[0]).includes('missing test fixture image')));
+});
+
+function engineArtworkView(index) {
+    return { page: 'engine', pages: [], language: 'en', engine: {
+        rpm: '850 rpm', speed: '0 km/h', simulating: true, shiftEncouragement: { frame: index },
+    } };
+}
+
+function wireError(client, message) {
+    const text = Buffer.from(message);
+    const packet = Buffer.alloc(8 + text.length);
+    packet.writeUInt32LE(103, 0);
+    packet.writeUInt32LE(text.length, 4);
+    text.copy(packet, 8);
+    client._data(packet);
+}
+
+test('repeat playback reuses every uploaded picture and an image refusal leaves the gauges live', async (t) => {
+    const frame = RenderClient.prototype.frame;
+    const dashboard = openDashboard(t);
+    const { client, grid } = dashboard;
+    t.mock.method(client, 'frame', frame);
+    const uploads = [];
+    const drops = [];
+    t.mock.method(client, '_write', (packet) => {
+        if (packet.readUInt32LE(0) === 10) uploads.push(packet.readUInt32LE(8));
+        if (packet.readUInt32LE(0) === 11) drops.push(packet.readUInt32LE(8));
+        return true;
+    });
+    const text = t.mock.method(grid.recording, 'text');
+    const warnings = t.mock.method(console, 'warn', () => {});
+    const sizeBefore = imageById.size;
+    const draw = async (index) => {
+        const view = engineArtworkView(index);
+        dashboard.update(view);
+        await grid.shiftArtwork.load(index);
+        dashboard.update(view);
+    };
+    const indices = FRAME_FILES.map((_, i) => i);
+    for (const index of [...indices, ...indices.slice().reverse(), ...indices]) await draw(index);
+    assert.equal(uploads.length, 10, 'revisiting a band retains the same GPU texture');
+    assert.equal(new Set(uploads).size, 10);
+    assert.equal(imageById.size, sizeBefore + 10);
+    assert.equal(drops.length, 0);
+    wireError(client, 'image ' + uploads[9] + ': no room on the GPU');
+    assert.strictEqual(dashboard.client, client);
+    assert.equal(dashboard.failed, false);
+    assert.deepEqual(grid.values[0], '850');
+    assert.equal(grid.recording.imageAt, null);
+    assert(text.mock.calls.some((call) => call.arguments[0] === 'Simulation image unavailable'));
+    assert.deepEqual(drops, uploads);
+    assert.equal(imageById.size, sizeBefore);
+    await draw(0);
+    assert.equal(uploads.length, 10, 'the refused visit does not repeatedly upload images');
+    wireError(client, 'image ' + uploads[0] + ': out of memory');
+    assert.strictEqual(dashboard.client, client, 'a delayed rejection for a retired picture is harmless');
+    dashboard.update({ page: 'settings', pages: [], content: {} });
+    await draw(0);
+    assert.equal(uploads.length, 11);
+    assert.notEqual(uploads[10], uploads[0]);
+    const anonymous = 'image: the GPU refused it (out of memory?)';
+    dashboard.update({ page: 'settings', pages: [], content: {} });
+    wireError(client, anonymous);
+    assert.strictEqual(dashboard.client, client, 'a delayed anonymous error cannot close Settings');
+    await draw(0);
+    assert.equal(uploads.length, 12);
+    wireError(client, anonymous);
+    assert.strictEqual(dashboard.client, client);
+    assert.equal(dashboard.failed, false);
+    assert.equal(grid.recording.imageAt, null);
+    assert.equal(imageById.size, sizeBefore);
+    dashboard.hide();
+    assert.equal(imageById.size, sizeBefore);
+    assert.equal(drops.length, 12);
+    assert.equal(warnings.mock.callCount(), 2);
+    dashboard.show();
+    wireError(dashboard.client, 'invalid layer');
+    assert.equal(dashboard.failed, true, 'a renderer failure unrelated to an optional picture retains its handling');
+});
+
+test('an unfinished artwork read cannot draw a stale band or register a picture after disconnect', async (t) => {
+    const dashboard = openDashboard(t);
+    const { client, grid } = dashboard;
+    const sizeBefore = imageById.size;
+    const bytes = fs.readFileSync(path.join(ART_DIRECTORY, FRAME_FILES[0]));
+    const pendingReads = [];
+    t.mock.method(fs, 'readFile', (file, complete) => {
+        pendingReads.push({ file, complete });
+    });
+    const first = engineArtworkView(0);
+    const next = engineArtworkView(1);
+    dashboard.update(first);
+    const firstLoad = grid.shiftArtwork.load(0);
+    dashboard.update(next);
+    assert.equal(pendingReads.length, 1, 'a new RPM band cannot stack a second read');
+    pendingReads[0].complete(null, bytes);
+    await firstLoad;
+    dashboard.update(next);
+    assert.equal(grid.recording.imageAt, null, 'the previous band completed after the measured RPM changed');
+    assert.equal(pendingReads.length, 2);
+    assert(pendingReads[1].file.endsWith(FRAME_FILES[1]));
+    const secondLoad = grid.shiftArtwork.load(1);
+    client.emit('close');
+    assert.equal(grid.shiftArtwork, null);
+    assert.equal(dashboard.frame.engine.shiftEncouragement, null);
+    client.emit('ready', SCREEN);
+    dashboard.update(first);
+    assert.equal(pendingReads.length, 2, 'a new visit waits for prior I/O to finish');
+    pendingReads[1].complete(null, bytes);
+    await secondLoad;
+    assert.equal(imageById.size, sizeBefore, 'an old connection cannot repopulate the image registry');
+    dashboard.update(first);
+    assert.equal(pendingReads.length, 3);
+    const thirdLoad = grid.shiftArtwork.load(0);
+    dashboard.hide();
+    pendingReads[2].complete(null, bytes);
+    await thirdLoad;
+    assert.equal(imageById.size, sizeBefore);
 });

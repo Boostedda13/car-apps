@@ -9,7 +9,7 @@ const Flow = require('./kit/flow');
 const { readGear, decode: decodeEgs, TCC } = require('./egs/egs');
 const Faults = require('./faults');
 const DisplaySettings = require('./display-settings');
-const { ShiftEncouragement, START_RPM, frameAtRpm } = require('./shift-encouragement');
+const { ShiftEncouragement, frameAtRpm } = require('./shift-encouragement');
 const Overlays = require('./overlays');
 const { Mhd } = require('./mhd');
 const { displayUnit, toDisplay, formatBoost } = require('./units');
@@ -142,6 +142,9 @@ class Features {
         if (key === 'settings' || key === 'units') {
             const field = key === 'units' ? 'units' : DISPLAY_TOGGLES[control];
             store.edit([field], this.display[field]);
+        } else if (key === 'shift') {
+            const field = control === 'start' ? 'shiftStartRpm' : 'shiftOptimalRpm';
+            store.edit([field], this.display[field]);
         } else if (control === 'alarm' || control === 'warn') {
             const limit = this.display.thresholds[key];
             // Before a restore, turning a limit on should retain its saved numeric value.
@@ -211,7 +214,7 @@ class Features {
             this.shiftEncouragement.reset();
             return true;
         }
-        if (this.page === 'settings' && this.display.action(id, held)) {
+        if (this.page === 'settings' && !this.overlays.open && this.display.action(id, held)) {
             this.rememberDisplay(id);
             if (!held) this.saveSettings();
             return true;
@@ -227,8 +230,10 @@ class Features {
             return true;
         }
         const [key, limit] = field.split(':');
-        const card = this.display.view().cards.find((item) => item.key === key);
-        const value = card && (limit ? card.limits.find((item) => item.key === limit && item.enabled) : card.max);
+        const settings = this.display.view();
+        const card = settings.cards.find((item) => item.key === key);
+        const value = key === 'shift' ? settings.shiftRpmControls && settings.shiftRpmControls[limit] :
+            card && (limit ? card.limits.find((item) => item.key === limit && item.enabled) : card.max);
         if (!value || (!value.canMinus && !value.canPlus)) return false;
         const display = new DisplaySettings(this.display.saved());
         display.sae = this.display.sae;
@@ -442,23 +447,22 @@ class Features {
         return engine;
     }
 
-    shiftArtwork(state, alarm) {
+    shiftArtwork(state, useMeasuredRpm) {
         if (this.simulate) return this.shiftEncouragement.simulation(state);
-        if (!(alarm > START_RPM)) return null;
+        if (!useMeasuredRpm) return null;
         // The ordinary gauge may hold an older OBD value. Use only a current-visit
         // PID 0C response when the foreground crankshaft reading is unavailable.
         const rpm = state.rpm == null && finite(state.since) ?
             this.diagnostics.obdValue(0x0c, state.at, 2000, state.since) : state.rpm;
         if (!finite(rpm) || rpm > 65534 / 4) return null;
-        const frame = frameAtRpm(rpm, alarm);
+        const frame = frameAtRpm(rpm, this.display.shiftStartRpm, this.display.shiftOptimalRpm);
         return frame === null ? null : { frame, rpm };
     }
 
     update(values, raw, now, shiftState) {
         const motion = this.page === 'engine' ? this.motion(raw, now) : undefined;
-        const alarm = motion && shiftState && !this.simulate && this.display.shiftPointEncouragement ?
-            this.display.thresholdValue('rpm', 'alarm') : null;
-        const rpmRequest = alarm > START_RPM && shiftState.rpm == null && shiftState.at - shiftState.since >= 500 &&
+        const useMeasuredRpm = motion && shiftState && !this.simulate && this.display.shiftPointEncouragement;
+        const rpmRequest = useMeasuredRpm && shiftState.rpm == null && shiftState.at - shiftState.since >= 500 &&
             this.diagnostics.hasRequested(ENGINE_READS[1]) ? SHIFT_RPM_REQUEST : null;
         const gearRequest = motion ? this.engineGearRequest(liveGear(raw, motion.speed), now) : undefined;
         let boostRequest;
@@ -477,7 +481,7 @@ class Features {
             frame.engine = this.enginePage(values, raw, now, motion);
             if (this.display.mhdStrip) frame.engine.mhd = this.mhd.view();
             if (this.simulate && shiftState) frame.engine.simulating = true;
-            const sweep = this.shiftArtwork(shiftState, alarm);
+            const sweep = this.shiftArtwork(shiftState, useMeasuredRpm);
             if (sweep) frame.engine.shiftEncouragement = sweep;
             else if (frame.engine.simulating) {
                 frame.engine.simulationStatus = shiftState.stationary === false ?

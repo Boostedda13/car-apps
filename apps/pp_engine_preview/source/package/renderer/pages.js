@@ -2,7 +2,7 @@
 
 const { Recorder } = require('./kit/record');
 const { drawOverlays } = require('./overlays');
-const { drawSwitch, drawPreferenceRows } = require('./settings-controls');
+const { drawSwitch, drawStepButtons, drawPreferenceRows } = require('./settings-controls');
 const { METRIC_COLORS, PAGE_COLORS, THRESHOLD_COLORS, COLOR, FONT, SIZE, FAULT_TONES } = require('./theme');
 const { translator } = require('../data/language');
 
@@ -83,11 +83,6 @@ function drawMeasurement(canvas, parts, x, y, size, color, rightAligned) {
     if (parts[1]) canvas.text(parts[1], left + advance, y, size, color);
 }
 
-function settingButton(canvas, targets, box, id, label, color, selected, enabled) {
-    button(canvas, box, label, selected, !enabled, enabled ? color : COLOR.disabled);
-    if (enabled) targets.push(Object.assign({ id }, box));
-}
-
 function drawSettings(canvas, settings, color, targets, language, editing) {
     const { cards } = settings;
     const spanish = language === 'es';
@@ -122,10 +117,7 @@ function drawSettings(canvas, settings, color, targets, language, editing) {
         const field = { x: valueX - 5, y: top, w: column.right - 140 - valueX, h: 46 };
         drawMeasurement(canvas, measurementParts(setting.value), valueX, top + 33, SIZE.label, shade, false);
         if (setting.canMinus || setting.canPlus) targets.push(Object.assign({ id: 'edit:' + id, field: id, knobOnly: true }, field));
-        [['-', setting.canMinus], ['+', setting.canPlus]].forEach(([symbol, enabled], index) => {
-            const box = { x: column.right - 132 + index * 70, y: top, w: 62, h: 46, repeat: true, adjustment: true };
-            settingButton(canvas, targets, box, id + ':' + symbol, symbol, shade, enabled, enabled);
-        });
+        drawStepButtons(canvas, targets, column.right, top, id, setting, shade);
     };
     const firstGaugeTarget = targets.length;
     cards.forEach(({ key, label, max, limits }, index) => {

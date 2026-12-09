@@ -43,14 +43,24 @@ const IMG_MAX = 64, IMG_BYTES = 32 << 20;                 // the renderer's per-
 const PLACEHOLDER = rec.pack('#2a3341');                  // tile for a picture on an older renderer
 const NO_VIDEO = rec.pack('#000000');                     // and for a video
 
-/** Pictures straight -> premultiplied RGBA (what the renderer blends with). */
-function premultiply(d) {
-    const b = Buffer.allocUnsafe(d.length);
-    for (let i = 0; i < d.length; i += 4) {
-        const a = d[i + 3];
-        b[i] = (d[i] * a + 127) / 255; b[i + 1] = (d[i + 1] * a + 127) / 255; b[i + 2] = (d[i + 2] * a + 127) / 255; b[i + 3] = a;
+/** Encode straight RGBA directly into the final premultiplied upload. Each pixel is one aligned word. */
+function imageMessage(img) {
+    const pixels = img.data;
+    const wire = Buffer.allocUnsafe(20 + pixels.length);
+    wire.writeUInt32LE(M.IMAGE, 0);
+    wire.writeUInt32LE(wire.length - 8, 4);
+    wire.writeUInt32LE(img.imageId, 8);
+    wire.writeUInt32LE(img.w, 12);
+    wire.writeUInt32LE(img.h, 16);
+    for (let i = 0; i < pixels.length; i += 4) {
+        const alpha = pixels[i + 3];
+        const offset = 20 + i;
+        wire[offset] = (pixels[i] * alpha + 127) / 255;
+        wire[offset + 1] = (pixels[i + 1] * alpha + 127) / 255;
+        wire[offset + 2] = (pixels[i + 2] * alpha + 127) / 255;
+        wire[offset + 3] = alpha;
     }
-    return b;
+    return wire;
 }
 /** Older renderer: each OP.IMAGE / OP.VIDEO at those words becomes OP.RRECT (same layout; the id word becomes a colour). */
 function placeholders(words, at, colour) {
@@ -331,9 +341,7 @@ class RenderClient extends EventEmitter {
             }
             this._dropSent(old[0]);
         }
-        const head = Buffer.alloc(12);
-        head.writeUInt32LE(id, 0); head.writeUInt32LE(img.w, 4); head.writeUInt32LE(img.h, 8);
-        this._write(msg(M.IMAGE, Buffer.concat([head, premultiply(img.data)])));
+        this._write(imageMessage(img));
         this.sent.image.set(id, { bytes, used: this.useSeq });
         this.imageBytes += bytes;
     }

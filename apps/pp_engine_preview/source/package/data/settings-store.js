@@ -1,6 +1,8 @@
 'use strict';
 
 const { readDocument, write } = require('./storage');
+const DisplaySettings = require('./display-settings');
+const { validRpm, MAX_RPM } = require('./shift-encouragement');
 const fs = require('fs');
 const path = require('path');
 
@@ -12,11 +14,13 @@ function localDocument(file) {
 function object(value) { return !!value && typeof value === 'object' && !Array.isArray(value); }
 
 // Only paths an app action can change may be replayed from the journal.
-const FIELD = /^(?:language|units|mhdStrip|shiftPointEncouragement|fuelScale|scales\.(?:rpm|boost|oil|coolant|intake|heat|power|torque)|thresholds\.(?:rpm|boost|oil|coolant|intake|heat)\.(?:warn|alarm)(?:Off)?)$/;
+const FIELD = /^(?:language|units|mhdStrip|shiftPointEncouragement|shiftStartRpm|shiftOptimalRpm|fuelScale|scales\.(?:rpm|boost|oil|coolant|intake|heat|power|torque)|thresholds\.(?:rpm|boost|oil|coolant|intake|heat)\.(?:warn|alarm)(?:Off)?)$/;
 function validEdit(edit) {
-    return object(edit) && Array.isArray(edit.keys) && edit.keys.every((key) => typeof key === 'string' &&
-        key.indexOf('.') < 0) && FIELD.test(edit.keys.join('.')) && (edit.value === undefined ||
-        ['boolean', 'string', 'number'].includes(typeof edit.value));
+    if (!object(edit) || !Array.isArray(edit.keys) || !edit.keys.every((key) => typeof key === 'string' &&
+        key.indexOf('.') < 0) || !FIELD.test(edit.keys.join('.'))) return false;
+    if (edit.keys[0] === 'shiftStartRpm') return validRpm(edit.value) && edit.value < MAX_RPM;
+    if (edit.keys[0] === 'shiftOptimalRpm') return validRpm(edit.value) && edit.value > 1;
+    return edit.value === undefined || ['boolean', 'string', 'number'].includes(typeof edit.value);
 }
 
 // Paths come from successful local settings actions. Copy the document intact
@@ -33,6 +37,21 @@ function applyEdits(source, edits) {
         if (ifMissing && Number.isFinite(parent[key])) continue;
         if (value === undefined) delete parent[key];
         else parent[key] = value;
+    }
+    const startEdit = edits.get('shiftStartRpm');
+    const optimalEdit = edits.get('shiftOptimalRpm');
+    const rpmGaugeEdit = !validRpm(source.shiftOptimalRpm) && Array.from(edits.keys()).some((key) =>
+        key === 'scales.rpm' || key.startsWith('thresholds.rpm.'));
+    if (startEdit || optimalEdit || rpmGaugeEdit) {
+        // Capture the legacy endpoint before a gauge edit changes it. A pending edit
+        // to one shift point preserves the other from the recovered document if possible.
+        const before = new DisplaySettings(source);
+        if (startEdit || optimalEdit || before.shiftOptimalRpm !== new DisplaySettings(result).shiftOptimalRpm) {
+            const start = startEdit ? startEdit.value : before.shiftStartRpm;
+            const optimal = optimalEdit ? optimalEdit.value : before.shiftOptimalRpm;
+            result.shiftStartRpm = optimalEdit ? Math.min(start, optimal - 1) : start;
+            result.shiftOptimalRpm = Math.max(optimal, result.shiftStartRpm + 1);
+        }
     }
     return result;
 }

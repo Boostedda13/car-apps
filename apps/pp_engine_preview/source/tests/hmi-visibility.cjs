@@ -198,7 +198,9 @@ test('live Engine art follows actual RPM in either direction and clears on focus
     let rpm = null;
     let frame;
     app.features.display.shiftPointEncouragement = true;
-    app.features.display.thresholds.rpm = { alarm: 7400 };
+    app.features.display.shiftStartRpm = 5600;
+    app.features.display.shiftOptimalRpm = 7400;
+    app.features.display.thresholds.rpm = { alarm: 6800 };
     app.features.diagnostics.tick = () => {};
     app.telemetry = {
         show() {},
@@ -219,8 +221,8 @@ test('live Engine art follows actual RPM in either direction and clears on focus
     ]) {
         await paint();
         assert.equal(frame, undefined, 'on return, the cached gauge alone cannot select an image');
-        for (const [sample, expected] of [[5999.75, undefined], [6000, 0], [7000, 5],
-            [7400, 7], [7900, 7], [6400, 2], [5999, undefined], [6599.75, 2]]) {
+        for (const [sample, expected] of [[5599.75, undefined], [5600, 0], [7000, 7],
+            [7400, 9], [7900, 9], [6400, 4], [5599, undefined], [6599.75, 4]]) {
             rpm = sample;
             await paint();
             assert.equal(frame && frame.frame, expected);
@@ -234,7 +236,7 @@ test('live Engine art follows actual RPM in either direction and clears on focus
     assert.equal(frame, undefined);
     rpm = 7400;
     await paint();
-    assert.equal(frame.frame, 7, 'the first fresh reading selects the current RPM band immediately');
+    assert.equal(frame.frame, 9, 'the first fresh reading selects the current RPM band immediately');
     app.dashboard.client.ready = false;
     await paint();
     assert.equal(frame, undefined);

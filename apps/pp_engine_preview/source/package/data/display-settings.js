@@ -1,6 +1,7 @@
 'use strict';
 
 const { displayUnit, toDisplay, fromDisplay, formatBoost } = require('./units');
+const { MAX_RPM, shiftPoints } = require('./shift-encouragement');
 
 // [label, native unit, default max, min, max, Metric hold step, SAE hold step]
 const SCALES = {
@@ -49,6 +50,7 @@ class DisplaySettings {
         this.language = saved.language === 'es' ? 'es' : 'en';
         this.mhdStrip = saved.mhdStrip === true;
         this.shiftPointEncouragement = saved.shiftPointEncouragement === true;
+        Object.assign(this, shiftPoints(saved, this.thresholdValue('rpm', 'alarm')));
         this.sae = this.units === 'sae';
     }
 
@@ -56,7 +58,8 @@ class DisplaySettings {
 
     saved() {
         return { scales: this.scales, thresholds: this.thresholds, units: this.units, mhdStrip: this.mhdStrip,
-            language: this.language, shiftPointEncouragement: this.shiftPointEncouragement };
+            language: this.language, shiftPointEncouragement: this.shiftPointEncouragement,
+            shiftStartRpm: this.shiftStartRpm, shiftOptimalRpm: this.shiftOptimalRpm };
     }
 
     move(value, unit, difference, step) {
@@ -123,6 +126,17 @@ class DisplaySettings {
             return true;
         }
         const [key, control, direction] = id.split(':');
+        if (key === 'shift' && this.shiftPointEncouragement && (control === 'start' || control === 'optimal') &&
+            (direction === '+' || direction === '-')) {
+            const start = control === 'start';
+            const field = start ? 'shiftStartRpm' : 'shiftOptimalRpm';
+            const step = (held ? 100 : 1) * (direction === '+' ? 1 : -1);
+            const value = clamp(this[field] + step, start ? 1 : this.shiftStartRpm + 1,
+                start ? this.shiftOptimalRpm - 1 : MAX_RPM);
+            if (this[field] === value) return false;
+            this[field] = value;
+            return true;
+        }
         if (key === 'units') {
             const next = id === 'units:toggle' ? (this.sae ? 'metric' : 'sae') : control;
             if ((next !== 'metric' && next !== 'sae') || this.units === next) return false;
@@ -159,7 +173,17 @@ class DisplaySettings {
             return this.card(key, label, unit, { value: display(value, unit, this.sae, key === 'heat'), canMinus: value > min, canPlus: value < max });
         });
         const ordered = cards.filter(({ limits }) => limits.length).concat(cards.filter(({ limits }) => !limits.length));
-        return { sae: this.sae, cards: ordered, mhdStrip: this.mhdStrip, shiftPointEncouragement: this.shiftPointEncouragement };
+        const view = { sae: this.sae, cards: ordered, mhdStrip: this.mhdStrip, shiftPointEncouragement: this.shiftPointEncouragement };
+        if (this.shiftPointEncouragement) {
+            const canNarrow = this.shiftStartRpm + 1 < this.shiftOptimalRpm;
+            view.shiftStartRpm = this.shiftStartRpm;
+            view.shiftOptimalRpm = this.shiftOptimalRpm;
+            view.shiftRpmControls = {
+                start: { canMinus: this.shiftStartRpm > 1, canPlus: canNarrow },
+                optimal: { canMinus: canNarrow, canPlus: this.shiftOptimalRpm < MAX_RPM },
+            };
+        }
+        return view;
     }
 }
 

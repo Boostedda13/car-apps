@@ -61,8 +61,8 @@ test('Simulate starts off for each launch and toggles only on the regular Settin
     assert.equal(fs.readFileSync(file, 'utf8'), JSON.stringify(saved));
 });
 
-test('stationary simulation cycles through all eight pictures every 500 ms without holding either endpoint twice', (t) => {
-    const period = [0, 1, 2, 3, 4, 5, 6, 7, 6, 5, 4, 3, 2, 1];
+test('stationary simulation cycles through all ten pictures every 500 ms without holding either endpoint twice', (t) => {
+    const period = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 8, 7, 6, 5, 4, 3, 2, 1];
     for (const shiftPointEncouragement of [false, true]) {
         const { features } = fixture(t, { shiftPointEncouragement, thresholds: { rpm: { alarm: 5500, alarmOff: true } } });
         toggle(features);
@@ -115,7 +115,7 @@ test('movement, speed loss and focus or tab changes interrupt simulation and rea
     toggle(features);
     assert.equal(paint(features, 9000, true).engine.shiftEncouragement, undefined, 'idle is below the normal cue’s first threshold');
     const normal = draw(9200, true);
-    assert.deepEqual(normal.shiftEncouragement, { frame: 7, rpm: 7200 });
+    assert.deepEqual(normal.shiftEncouragement, { frame: 9, rpm: 7200 });
     assert.equal(normal.simulating, undefined);
 });
 

@@ -134,12 +134,33 @@ test('edits queued before an update restore survive process restart and clear on
     retry.restoreSettings(saved);
     const expected = structuredClone(saved);
     expected.language = 'es';
+    expected.shiftStartRpm = 6000;
+    expected.shiftOptimalRpm = saved.thresholds.rpm.alarm;
     expected.thresholds.rpm.alarm = editedAlarm;
     delete expected.thresholds.rpm.warnOff;
     delete expected.thresholds.rpm.alarmOff;
     assert.deepEqual(read(), expected, 'both removals and the explicit numeric edit survive a restart');
     assert.equal(fs.existsSync(journal), false);
     assert.equal(open().display.thresholds.rpm.alarm, editedAlarm);
+});
+
+test('a shift RPM edit survives restart and merges with the other recovered RPM setting', (t) => {
+    for (const [field, recoveredStart, recoveredOptimal, start, optimal] of [
+        ['start', 5500, 7900, 6001, 7900],
+        ['start', 5100, 5600, 6001, 6002],
+        ['optimal', 7600, 8200, 7200, 7201],
+    ]) {
+        const { open, read } = fixture(t);
+        const first = open();
+        first.action('settings:shift-point-encouragement');
+        assert.equal(first.action('shift:' + field + ':+'), true);
+        const restored = open();
+        const previous = { ...preferences(), shiftStartRpm: recoveredStart, shiftOptimalRpm: recoveredOptimal };
+        assert.equal(restored.restoreSettings(previous), true);
+        assert.deepEqual(read(), { ...previous, shiftStartRpm: start, shiftOptimalRpm: optimal });
+        assert.equal(restored.display.shiftStartRpm, start);
+        assert.equal(restored.display.shiftOptimalRpm, optimal);
+    }
 });
 
 test('first install saves queued edits once the companion confirms it has no backup', (t) => {

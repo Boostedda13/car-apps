@@ -1,6 +1,6 @@
 'use strict';
 
-const { Recorder, makeLayer, dropLayer } = require('./kit/record');
+const { Recorder, makeLayer, dropLayer, imageById } = require('./kit/record');
 const { RenderClient } = require('./kit/renderd');
 const { ContentGrid, drawTabs, drawEngineStrip, drawControllerFocus, SCREEN, APP } = require('./pages');
 const { METRIC_COLORS, THRESHOLD_COLORS, COLOR, FONT, SIZE } = require('./theme');
@@ -276,8 +276,15 @@ class MetricGrid {
         const shiftFrame = supportsImages && values.shiftEncouragement ? values.shiftEncouragement.frame : null;
         let simulationStatus = values.simulationStatus || (values.simulating && values.shiftEncouragement && !supportsImages
             ? 'Renderer does not support simulation images' : null);
+        let picture;
+        if (Number.isInteger(shiftFrame)) {
+            if (!this.shiftArtwork) this.shiftArtwork = createShiftArtwork();
+            picture = this.shiftArtwork.picture(shiftFrame);
+            if (picture === undefined) this.shiftArtwork.load(shiftFrame);
+            else if (!picture && values.simulating) simulationStatus = 'Simulation image unavailable';
+        }
         const contentKey = JSON.stringify([styleKey, pages, controlFocus, numbers, heat, boost, peaks, values.gear,
-            values.mhd, shiftFrame, !!values.simulating, simulationStatus]);
+            values.mhd, picture && picture.imageId, !!values.simulating, simulationStatus]);
         if (contentKey === this.contentKey) return false;
 
         const canvas = this.recording.reset().clear().blit(this.background, 0, APP.y);
@@ -285,15 +292,11 @@ class MetricGrid {
         this.targets = drawTabs(canvas, pages || [], 'engine', t);
         drawEngineStrip(canvas, values.mhd, this.targets, language);
         drawControllerFocus(canvas, this.targets, controlFocus);
-        if (Number.isInteger(shiftFrame)) {
-            if (!this.shiftArtwork) this.shiftArtwork = createShiftArtwork();
-            const picture = this.shiftArtwork.frame(shiftFrame, client);
-            if (picture) {
-                const [rpmCard, boostCard] = this.cards;
-                const size = boostCard.y + boostCard.h - rpmCard.y;
-                canvas.image(picture, rpmCard.x, APP.y + rpmCard.y, size, size);
-            } else if (values.simulating) simulationStatus = 'Simulation image unavailable';
-        } else this.releaseShiftArtwork(client);
+        if (picture) {
+            const [rpmCard, boostCard] = this.cards;
+            const size = boostCard.y + boostCard.h - rpmCard.y;
+            canvas.image(picture, rpmCard.x, APP.y + rpmCard.y, size, size);
+        }
         if (simulationStatus) {
             const rpm = this.cards[0];
             canvas.text(t(simulationStatus), rpm.x + rpm.w / 2, APP.y + rpm.y + rpm.style.labelY,
@@ -343,7 +346,21 @@ class EngineDashboard {
         const client = new RenderClient(this.appId);
         this.client = client;
         client.on('rendererError', (error) => {
-            if (this.client === client) this.fail(error);
+            if (this.client !== client) return;
+            const refused = /^image (\d+):/.exec(error.message);
+            // mgu-render's texture allocation check can report an image refusal without an ID.
+            const anonymous = error.message === 'image: the GPU refused it (out of memory?)';
+            if (refused || anonymous) {
+                const id = refused ? Number(refused[1]) : null;
+                if (this.grid && this.grid.shiftArtwork && this.grid.shiftArtwork.refused(id, client)) {
+                    console.warn('PP DATA shift artwork:', error.message);
+                    this.update(this.frame);
+                    return;
+                }
+                // The daemon can answer an upload after its picture was released on tab exit.
+                if (anonymous || !imageById.has(id)) return;
+            }
+            this.fail(error);
         });
         client.on('closed', () => this.rendererClosed(client, true));
         client.on('close', () => this.rendererClosed(client, false));
@@ -400,8 +417,8 @@ class EngineDashboard {
         if (this.frame.engine && (this.frame.engine.shiftEncouragement || this.frame.engine.simulating)) {
             const engine = Object.assign({}, this.frame.engine, { shiftEncouragement: null, simulating: false, simulationStatus: null });
             this.frame = Object.assign({}, this.frame, { engine });
-            if (this.grid) this.grid.releaseShiftArtwork(client);
         }
+        if (this.grid) this.grid.releaseShiftArtwork(client);
         if (this.onClosed) this.onClosed();
     }
 
@@ -466,6 +483,7 @@ class EngineDashboard {
 
     update(view) {
         this.frame = view;
+        if (view.page !== 'engine' && this.grid) this.grid.releaseShiftArtwork(this.client);
         if (!this.client || !this.client.ready || !this.client.visible) return false;
         try {
             this.sendFrame(false);
@@ -482,7 +500,6 @@ class EngineDashboard {
         const view = this.frame;
         const engine = view.page === 'engine';
         const background = this.grid.background;
-        if (!engine) this.grid.releaseShiftArtwork(this.client);
         const changed = engine ? this.grid.update(view.engine, view.pages, view.language, this.controlFocus, this.client) : this.content.update({
             page: view.page, pages: view.pages, content: view.content, language: view.language,
             controlFocus: this.controlFocus, editing: view.editing,

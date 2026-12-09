@@ -43,11 +43,12 @@ test('upgrading an existing PP DATA settings file preserves every saved value th
         const expected = { ...previous, shiftPointEncouragement: enabled };
         assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), expected);
         const relaunched = load();
-        assert.deepEqual({ fuelScale: relaunched.flow.k, ...relaunched.display.saved() }, expected);
+        assert.deepEqual({ fuelScale: relaunched.flow.k, ...relaunched.display.saved() },
+            { ...expected, shiftStartRpm: 6000, shiftOptimalRpm: 7523 });
         relaunched.diagnostics.tick = () => {};
         const driving = { since: 10000, rpm: previous.thresholds.rpm.alarm };
         const final = engineFrame(relaunched, 10000, driving).shiftEncouragement;
-        if (enabled) assert.deepEqual(final, { frame: 7, rpm: previous.thresholds.rpm.alarm });
+        if (enabled) assert.deepEqual(final, { frame: 9, rpm: previous.thresholds.rpm.alarm });
         else assert.equal(final, undefined);
         assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), expected, 'playback does not change saved limits');
     }
@@ -70,11 +71,11 @@ function engineFrame(features, now, state, raw = { stage: 'D', speed: 2560, rpm:
 }
 
 test('normal pictures immediately follow measured RPM in either direction at any vehicle speed or gear', (t) => {
-    const features = foreground(t, { thresholds: { rpm: { alarm: 7400, alarmOff: true } } });
+    const features = foreground(t, { shiftStartRpm: 5600, shiftOptimalRpm: 7400 });
     const samples = [
-        [0, null], [5999.75, null], [6000, 0], [6200, 1], [6400, 2], [6600, 3],
-        [6800, 4], [7000, 5], [7200, 6], [7399.75, 6], [7400, 7], [8000, 7],
-        [7199.75, 5], [6000, 0], [4000, null], [7400, 7], [null, null], [6100, 0],
+        [0, null], [5599.75, null], [5600, 0], [5800, 1], [6000, 2], [6200, 3], [6400, 4], [6600, 5],
+        [6800, 6], [7000, 7], [7200, 8], [7399.75, 8], [7400, 9], [8000, 9],
+        [7199.75, 7], [5600, 0], [4000, null], [7400, 9], [null, null], [5700, 0],
     ];
     for (const [i, [rpm, picture]] of samples.entries()) {
         const now = 10000 + i * 100;
@@ -85,7 +86,7 @@ test('normal pictures immediately follow measured RPM in either direction at any
         assert.deepEqual(frame.shiftEncouragement, picture === null ? undefined : { frame: picture, rpm });
     }
     for (const now of [20000, 26000, 50000]) {
-        assert.equal(engineFrame(features, now, { since: 10000, rpm: 6700 }).shiftEncouragement.frame, 3,
+        assert.equal(engineFrame(features, now, { since: 10000, rpm: 6700 }).shiftEncouragement.frame, 5,
             'the same measured RPM stays on the same picture as the clock advances');
     }
     assert.equal(engineFrame(features, 50100, null).shiftEncouragement, undefined);
@@ -95,7 +96,7 @@ test('normal pictures immediately follow measured RPM in either direction at any
     assert.equal(engineFrame(features, 50200, { since: 50200, rpm: 8000 }).shiftEncouragement, undefined);
 });
 
-test('normal pictures use the retained numeric Alarm or the existing Engine default for both switch positions', (t) => {
+test('the old effective gauge Alarm seeds Optimal when valid, including its scale and active Warning bounds', (t) => {
     for (const [saved, expected] of [
         [{ thresholds: { rpm: { alarm: 7213 } } }, 7213],
         [{ thresholds: { rpm: { alarm: 6001, alarmOff: true } } }, 6001],
@@ -104,31 +105,98 @@ test('normal pictures use the retained numeric Alarm or the existing Engine defa
         [{ scales: { rpm: 9000 } }, 8100],
         [{ scales: { rpm: 9000 }, thresholds: { rpm: { warn: 8471 } } }, 8471],
         [{ scales: { rpm: 9000 }, thresholds: { rpm: { warn: 8471, warnOff: true } } }, 8100],
+        ...[0, 5999, 6000, 12001, 7213.5, '7300'].map((alarm) => [{ thresholds: { rpm: { alarm } } }, 7200]),
     ]) {
         const features = foreground(t, saved);
-        for (const [rpm, frame] of [[6000, 0], [expected, 7], [expected + 100, 7]]) {
+        assert.equal(features.display.shiftStartRpm, 6000);
+        assert.equal(features.display.shiftOptimalRpm, expected);
+        for (const [rpm, frame] of [[6000, 0], [expected, 9], [expected + 100, 9]]) {
             assert.deepEqual(engineFrame(features, 10000, { since: 10000, rpm }).shiftEncouragement, { frame, rpm });
         }
     }
-    for (const alarm of [0, 5999, 6000]) {
-        const features = foreground(t, { thresholds: { rpm: { alarm } } });
-        assert.equal(engineFrame(features, 10000, { since: 10000, rpm: 7200 }).shiftEncouragement, undefined);
+});
+
+test('later scale and warning changes preserve the pre-upgrade shift point without an explicit gauge Alarm', (t) => {
+    for (const [saved, change, expectedOptimal] of [
+        [{ scales: { rpm: 9000 } }, 'rpm:+', 8100],
+        [{ scales: { rpm: 9000 }, thresholds: { rpm: { warn: 8471 } } }, 'rpm:warn:on', 8471],
+        [{ scales: { rpm: 9000 }, thresholds: { rpm: { warn: 8471, warnOff: true } } }, 'rpm:warn:on', 8100],
+    ]) {
+        const features = foreground(t, saved);
+        features.select('settings');
+        assert.ok(features.action(change));
+        const reopened = new Features(() => {}, path.dirname(features.settingsStore.file));
+        assert.equal(reopened.display.shiftOptimalRpm, expectedOptimal);
+        assert.notEqual(reopened.display.thresholdValue('rpm', 'alarm'), expectedOptimal);
     }
 });
 
-test('RPM alone selects the artwork at, below and above every boundary regardless of direction', () => {
-    const alarm = 7481;
-    const samples = [[5999, null]];
-    for (let frame = 0; frame < 8; frame++) {
-        const threshold = 6000 + (alarm - 6000) * frame / 7;
+test('touch and dial edits respect ordering, persist when disabled, and are independent of gauge Alarm edits', (t) => {
+    const features = foreground(t, { thresholds: { rpm: { alarm: 6500 } } });
+    features.select('settings');
+    const file = features.settingsStore.file;
+    const reopen = () => new Features(() => {}, path.dirname(file)).display;
+    assert.equal(features.action('rpm:alarm:+'), true);
+    assert.equal(reopen().thresholds.rpm.alarm, 6501);
+    assert.equal(reopen().shiftOptimalRpm, 6500);
+    assert.equal(features.action('shift:optimal:+', true), true);
+    features.flushSettings();
+    assert.equal(reopen().shiftOptimalRpm, 6600);
+    assert.equal(features.action('shift:start:+'), true);
+    assert.equal(reopen().shiftStartRpm, 6001);
+    assert.ok(features.startDialEdit('shift:start'));
+    assert.ok(features.rotateDial(5));
+    features.finishDialEdit(false);
+    assert.equal(reopen().shiftStartRpm, 6001);
+    assert.ok(features.startDialEdit('shift:optimal'));
+    assert.ok(features.rotateDial(-3));
+    features.finishDialEdit(true);
+    assert.equal(reopen().shiftOptimalRpm, 6597);
+    assert.equal(reopen().thresholds.rpm.alarm, 6501);
+    for (let i = 0; i < 8; i++) features.action('shift:start:+', true);
+    features.flushSettings();
+    assert.equal(reopen().shiftStartRpm, 6596);
+    assert.equal(features.action('shift:start:+'), undefined);
+    assert.equal(features.action('shift:optimal:-'), undefined);
+    features.action('settings:shift-point-encouragement');
+    assert.equal(reopen().view().shiftRpmControls, undefined);
+    assert.equal(features.startDialEdit('shift:start'), false);
+    assert.equal(features.action('shift:start:-'), undefined);
+    features.action('settings:shift-point-encouragement');
+    assert.equal(reopen().shiftStartRpm, 6596);
+    assert.equal(reopen().shiftOptimalRpm, 6597);
+    features.overlays.open = true;
+    assert.equal(features.action('shift:start:-'), undefined);
+    assert.equal(reopen().shiftStartRpm, 6596);
+});
+
+test('held RPM adjustments clamp at the two supported limits', (t) => {
+    const features = foreground(t, { shiftStartRpm: 2, shiftOptimalRpm: 11999 });
+    features.select('settings');
+    assert.ok(features.action('shift:start:-', true));
+    assert.ok(features.action('shift:optimal:+', true));
+    features.flushSettings();
+    const saved = JSON.parse(fs.readFileSync(features.settingsStore.file));
+    assert.equal(saved.shiftStartRpm, 1);
+    assert.equal(saved.shiftOptimalRpm, 12000);
+    assert.deepEqual(features.display.view().shiftRpmControls, {
+        start: { canMinus: false, canPlus: true }, optimal: { canMinus: true, canPlus: false },
+    });
+});
+
+test('RPM selects one of ten pictures at, below and above each configured boundary in either direction', () => {
+    const start = 5432, optimal = 7481;
+    const samples = [[start - 1, null]];
+    for (let frame = 0; frame < 10; frame++) {
+        const threshold = start + (optimal - start) * frame / 9;
         samples.push([threshold - 0.00001, frame > 0 ? frame - 1 : null], [threshold, frame], [threshold + 0.00001, frame]);
     }
-    samples.push([alarm + 100, 7]);
+    samples.push([optimal + 100, 9]);
     for (const [rpm, expected] of samples.concat([...samples].reverse(), [samples[7], samples[1], samples[15]])) {
-        assert.equal(frameAtRpm(rpm, alarm), expected, String(rpm));
+        assert.equal(frameAtRpm(rpm, start, optimal), expected, String(rpm));
     }
-    for (const invalid of [NaN, Infinity, 6000, 5000]) assert.equal(frameAtRpm(6500, invalid), null);
-    assert.equal(frameAtRpm(NaN, alarm), null);
+    for (const invalid of [NaN, Infinity, start, 5000, 12001]) assert.equal(frameAtRpm(6500, start, invalid), null);
+    assert.equal(frameAtRpm(NaN, start, optimal), null);
 });
 
 test('fresh current-visit OBD engine RPM backs up CDS without reusing the longer gauge cache', async (t) => {
@@ -141,11 +209,11 @@ test('fresh current-visit OBD engine RPM backs up CDS without reusing the longer
     let since = Date.now();
     const cue = (rpm = null) => engineFrame(features, Date.now(), { since, rpm }).shiftEncouragement;
     await poll();
-    assert.deepEqual(cue(), { frame: 4, rpm: 6800 });
+    assert.deepEqual(cue(), { frame: 5, rpm: 6800 });
     assert.equal(cue(0), undefined, 'a measured zero overrides the recent OBD response');
-    assert.deepEqual(cue(7400), { frame: 7, rpm: 7400 });
+    assert.deepEqual(cue(7400), { frame: 9, rpm: 7400 });
     t.mock.timers.tick(2000);
-    assert.deepEqual(cue(), { frame: 4, rpm: 6800 });
+    assert.deepEqual(cue(), { frame: 5, rpm: 6800 });
     t.mock.timers.tick(1);
     assert.equal(diag.obdValue(0x0c, Date.now()), 6800, 'the ordinary gauge cache still has a value');
     assert.equal(cue(), undefined, 'stale gauge data clears the artwork');
@@ -209,10 +277,6 @@ test('only missing foreground CDS RPM adds a preferred diagnostic read, after gi
     features.action('settings:shift-point-encouragement');
     features.select('engine');
     draw(12000, null);
-    assert.equal(preferredRpm, null);
-    const low = foreground(t, { thresholds: { rpm: { alarm: 5900 } } });
-    low.diagnostics.tick = features.diagnostics.tick;
-    engineFrame(low, 12000, { since: 10000, rpm: null });
     assert.equal(preferredRpm, null);
 });
 

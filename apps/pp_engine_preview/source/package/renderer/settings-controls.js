@@ -17,8 +17,30 @@ function drawSwitch(canvas, x, centerY, width, thumbRight, accent, label, highli
     canvas.text(label, textX, centerY + 8, SIZE.caption, ink, CENTER_VALUE);
 }
 
+function drawStepButtons(canvas, targets, right, top, field, setting, accent) {
+    for (const [symbol, enabled, x] of [['-', setting.canMinus, right - 132], ['+', setting.canPlus, right - 62]]) {
+        canvas.strokeRoundRect(x, top, 62, 46, 9, 2, enabled ? accent : COLOR.border);
+        canvas.text(symbol, x + 31, top + 33, enabled ? SIZE.label : SIZE.compact,
+            enabled ? accent : COLOR.disabled, { align: 'center' });
+        if (enabled) targets.push({ id: field + ':' + symbol, x, y: top, w: 62, h: 46, repeat: true, adjustment: true });
+    }
+}
+
+function drawShiftRpm(canvas, targets, x, y, width, field, label, value, controls) {
+    const accent = METRIC_COLORS.rpm;
+    canvas.strokeRoundRect(x, y, width, 76, 12, 2, accent);
+    canvas.text(label, x + 18, y + 31, SIZE.label, accent);
+    canvas.text(String(value), x + 18, y + 64, SIZE.row, COLOR.text, { font: FONT.value });
+    if (controls.canMinus || controls.canPlus) {
+        targets.push({ id: 'edit:' + field, field, knobOnly: true, x: x + 5, y: y + 4, w: width - 166, h: 68 });
+    }
+    drawStepButtons(canvas, targets, x + width - 16, y + 15, field, controls, accent);
+}
+
 function drawPreferenceRows(canvas, targets, x, y, settings, language, t, editing) {
     const width = 708;
+    const simulateWidth = 420;
+    const gap = 16;
     const height = 76;
     const step = height + 12;
     function row(left, top, w, id, label, thumbRight, accent, unit) {
@@ -30,7 +52,15 @@ function drawPreferenceRows(canvas, targets, x, y, settings, language, t, editin
         targets.push({ id, x: left, y: top, w, h: height });
     }
     row(x, y, width, 'settings:shift-point-encouragement', 'Shift Encouragement', settings.shiftPointEncouragement, METRIC_COLORS.rpm);
-    row(x + width + 16, y, 420, 'settings:simulate', 'Simulate', settings.simulate, METRIC_COLORS.rpm);
+    row(x + width + gap, y, simulateWidth, 'settings:simulate', 'Simulate', settings.simulate, METRIC_COLORS.rpm);
+    if (settings.shiftPointEncouragement) {
+        y += step;
+        const fieldWidth = (width + simulateWidth) / 2;
+        drawShiftRpm(canvas, targets, x, y, fieldWidth, 'shift:start', t('Start RPM'),
+            settings.shiftStartRpm, settings.shiftRpmControls.start);
+        drawShiftRpm(canvas, targets, x + fieldWidth + gap, y, fieldWidth, 'shift:optimal', t('Optimal shift point RPM'),
+            settings.shiftOptimalRpm, settings.shiftRpmControls.optimal);
+    }
     row(x, y + step, width, 'settings:mhd', 'MHD strip', settings.mhdStrip, METRIC_COLORS.speed);
     row(x, y + 2 * step, width, 'settings:spanish', 'Español', language === 'es', METRIC_COLORS.intake);
     row(x, y + 3 * step, width, 'units:toggle', 'Display units', settings.sae, PAGE_COLORS.settings, settings.sae ? 'SAE' : 'Metric');
@@ -46,4 +76,4 @@ function drawPreferenceRows(canvas, targets, x, y, settings, language, t, editin
     if (editing) canvas.text(t('Turn to adjust · Press to save · Left to cancel'), x, y + navHeight + 48, SIZE.compact, COLOR.text);
 }
 
-module.exports = { drawSwitch, drawPreferenceRows };
+module.exports = { drawSwitch, drawStepButtons, drawPreferenceRows };

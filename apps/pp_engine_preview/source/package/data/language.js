@@ -78,6 +78,8 @@ const ES = new Map(Object.entries({
     "Search": "Buscar",
     "Shift lights": "Luces de cambio",
     "Shift Encouragement": "Animación de cambio de marcha",
+    "Start RPM": "RPM de inicio",
+    "Optimal shift point RPM": "RPM de cambio óptimo",
     "Simulate": "Simular",
     "Waiting for vehicle speed": "Esperando la velocidad del vehículo",
     "Simulation paused while moving": "Simulación en pausa con el vehículo en marcha",

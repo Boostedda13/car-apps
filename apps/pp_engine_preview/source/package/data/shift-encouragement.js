@@ -1,15 +1,29 @@
 'use strict';
 
 const FRAME_MS = 500;
-const FRAME_COUNT = 8;
-const START_RPM = 6000;
+const FRAME_COUNT = 10;
+const MAX_RPM = 12000;
+const DEFAULT_START = 6000;
+const DEFAULT_OPTIMAL = 7200;
+
+function validRpm(value) {
+    return Number.isInteger(value) && value >= 1 && value <= MAX_RPM;
+}
+
+function shiftPoints(saved, alarm) {
+    const start = validRpm(saved.shiftStartRpm) ? saved.shiftStartRpm : DEFAULT_START;
+    const legacyOptimal = validRpm(alarm) && alarm > start ? alarm : DEFAULT_OPTIMAL;
+    const optimal = validRpm(saved.shiftOptimalRpm) ? saved.shiftOptimalRpm : legacyOptimal;
+    return start < optimal ? { shiftStartRpm: start, shiftOptimalRpm: optimal } :
+        { shiftStartRpm: DEFAULT_START, shiftOptimalRpm: DEFAULT_OPTIMAL };
+}
 
 // The same RPM always crosses the same lower-inclusive boundaries in either direction.
-function frameAtRpm(rpm, alarm) {
-    if (!Number.isFinite(rpm) || !Number.isFinite(alarm) || alarm <= START_RPM || rpm < START_RPM) return null;
-    if (rpm >= alarm) return FRAME_COUNT - 1;
+function frameAtRpm(rpm, start, optimal) {
+    if (!Number.isFinite(rpm) || !validRpm(start) || !validRpm(optimal) || optimal <= start || rpm < start) return null;
+    if (rpm >= optimal) return FRAME_COUNT - 1;
     for (let frame = FRAME_COUNT - 2; frame > 0; frame--) {
-        if (rpm >= START_RPM + (alarm - START_RPM) * frame / (FRAME_COUNT - 1)) return frame;
+        if (rpm >= start + (optimal - start) * frame / (FRAME_COUNT - 1)) return frame;
     }
     return 0;
 }
@@ -29,11 +43,11 @@ class ShiftEncouragement {
         if (this.simulationStarted === null || this.simulationStarted < state.since || this.simulationStarted > state.at) {
             this.simulationStarted = state.at;
         }
-        // Fourteen steps visit each endpoint once on the way up and back.
+        // Visit each endpoint once on the way up and back.
         const cycleSteps = 2 * (FRAME_COUNT - 1);
         const step = Math.floor((state.at - this.simulationStarted) / FRAME_MS) % cycleSteps;
         return { frame: Math.min(step, cycleSteps - step) };
     }
 }
 
-module.exports = { ShiftEncouragement, START_RPM, frameAtRpm };
+module.exports = { ShiftEncouragement, frameAtRpm, shiftPoints, validRpm, MAX_RPM, FRAME_COUNT };

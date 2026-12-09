@@ -14,7 +14,8 @@ from PIL import Image, ImageChops
 
 
 SOURCE = Path(__file__).resolve().parents[2]
-ORDER = [0, 1, 2, 3, 4, 5, 6, 7, 6, 5, 4, 3, 2, 1]
+FRAME_COUNT = 10
+ORDER = [*range(FRAME_COUNT), *range(FRAME_COUNT - 2, 0, -1)]
 FRAME_MS = 500
 
 
@@ -30,7 +31,7 @@ def load_image(path, mode):
 
 
 def write_html(output, dashboard, frames):
-    # Embed the dashboard once. Crop the eight pictures to the actual changed region.
+    # Embed the dashboard once. Crop the pictures to the actual changed region.
     rgb_frames = [frame.convert("RGB") for frame in frames]
     boxes = [ImageChops.difference(dashboard, frame).getbbox() for frame in rgb_frames]
     if any(box is None for box in boxes):
@@ -68,7 +69,7 @@ def main():
             check=True,
         )
         dashboard = load_image(work / "engine-simulate-parked-mhd.png", "RGB")
-        frames = [load_image(work / f"engine-simulate-frame-{i}-mhd.png", "RGBA") for i in range(1, 9)]
+        frames = [load_image(work / f"engine-simulate-frame-{i}-mhd.png", "RGBA") for i in range(1, FRAME_COUNT + 1)]
         html = work / "shift-encouragement.html"
         webp = work / "shift-encouragement-loop.webp"
         write_html(html, dashboard, frames)
