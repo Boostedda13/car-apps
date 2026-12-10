@@ -58,6 +58,34 @@ test('M Mode settings accept only known keys, modes and booleans', () => {
     assert.equal(state.view().settings.enabled, false);
 });
 
+test('readiness reports identify the missing provider or reading and clear as each one returns', async () => {
+    const state = fixture();
+    state.configure({ enabled: true });
+    for (const reason of ['power-provider', 'vehicle-condition', 'm-drive', 'm-drive-interface']) {
+        state.event({ type: 'availability', ready: false, reason });
+        assert.equal(state.view().reason, reason);
+        assert.equal(state.snapshots.at(-1).reason, reason, 'the reason can change while still unavailable');
+    }
+    state.event({ type: 'availability', ready: false, reason: 'unknown-string' });
+    assert.equal(state.view().reason, undefined);
+    state.ready(); assert.equal(state.view().reason, 'vehicle-condition');
+    state.awake(false); assert.equal(state.view().reason, 'drive-ready');
+    state.awake(true); assert.equal(state.view().reason, 'setup');
+    state.setup(0); assert.equal(state.view().reason, 'mode');
+    state.mode('road'); assert.equal(state.view().reason, undefined);
+    state.setup(1);
+    await state.tick(300);
+    assert.equal(state.view().status, 'requested');
+    assert.equal(state.view().reason, undefined);
+    state.disconnected();
+    assert.equal(state.view().reason, 'worker');
+    assert.equal(state.view().active, null);
+    state.ready(); state.awake(true); state.mode('road'); state.setup(1);
+    await state.tick(6000);
+    assert.deepEqual(state.writes, ['sport'], 'restoring M1 starts a baseline');
+    assert.equal(state.view().reason, undefined);
+});
+
 test('absolute setup primes a baseline, ignores pulses, and settles one confirmed change', async () => {
     const state = fixture();
     state.configure({ enabled: true, m2: 'road' });
@@ -152,14 +180,14 @@ test('confirmation permits only one retry and clears failure when new telemetry 
     assert.equal(state.view().status, 'ready');
 });
 
-test('unknown mode or awake state blocks writes and late samples do not replay a transition', async () => {
+test('an expired display-mode reading or an unknown awake state cannot replay a transition', async () => {
     const unknown = fixture();
     unknown.configure({ enabled: true });
     unknown.ready();
     unknown.awake(true);
     unknown.setup(0);
     unknown.setup(1);
-    await unknown.tick(100);
+    await unknown.tick(2600);
     assert.deepEqual(unknown.writes, []);
     assert.equal(unknown.view().status, 'checking');
     unknown.mode('road');
@@ -182,6 +210,51 @@ test('unknown mode or awake state blocks writes and late samples do not replay a
     noAwake.setup(1);
     await noAwake.tick(300);
     assert.deepEqual(noAwake.writes, ['sport']);
+});
+
+test('a verified selection while awake can use a shortly delayed first display-mode report', async () => {
+    for (const source of ['absolute', 'panel']) {
+        for (const delay of [20, 600]) {
+            const state = fixture();
+            state.configure({ enabled: true, m1: 'sport' });
+            state.ready(); state.awake(true);
+            if (source === 'absolute') { state.setup(0); state.setup(1); }
+            else {
+                state.event({ type: 'panel', button: 1, active: false });
+                state.event({ type: 'panel', button: 1, active: true });
+            }
+            await state.tick(delay);
+            assert.deepEqual(state.writes, []);
+            state.mode('road');
+            await state.tick(300);
+            assert.deepEqual(state.writes, ['sport'], source);
+            state.mode('sport');
+            await state.tick(6000);
+            assert.deepEqual(state.writes, ['sport']);
+        }
+    }
+});
+
+test('restored selections, lost sessions and manual overrides cannot recover a delayed M mapping', async () => {
+    for (const reason of ['restored', 'same mode', 'disabled', 'mapping changed', 'sleep', 'provider',
+        'new selection', 'TRACK', 'manual override', 'clock rollback']) {
+        const state = fixture();
+        state.configure({ enabled: true, m2: 'road' });
+        state.ready(); state.awake(true);
+        if (reason !== 'restored') state.setup(0);
+        state.setup(1);
+        if (reason === 'disabled') { state.configure({ enabled: false }); state.configure({ enabled: true }); }
+        if (reason === 'mapping changed') state.configure({ enabled: true, m1: 'road', m2: 'road' });
+        if (reason === 'sleep') { state.awake(false); state.awake(true); state.setup(1); }
+        if (reason === 'provider') { state.ready(false); state.ready(); state.awake(true); state.setup(1); }
+        if (reason === 'new selection') state.setup(2);
+        if (reason === 'clock rollback') state.stall(-10000);
+        state.mode(reason === 'same mode' ? 'sport' : reason === 'TRACK' ? 'track' : 'road');
+        if (reason === 'manual override') state.mode('track');
+        await state.tick(6000);
+        assert.deepEqual(state.writes, [], reason);
+        state.close();
+    }
 });
 
 test('failed sends are reported without retrying', async () => {

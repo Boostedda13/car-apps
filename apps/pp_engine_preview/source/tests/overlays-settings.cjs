@@ -380,6 +380,22 @@ test('Overlays overview, native focus and shortcut pickers in English and Spanis
         deliver({ state: modeChanged });
         assert.strictEqual(overlays.view().mMode.settings.m2, nextM2);
     }
+    for (const [reason, en, es] of [
+        ['worker', 'Reconnecting to vehicle services', 'Reconectando con el vehículo'],
+        ['power-provider', 'Waiting for BMW vehicle status service', 'Esperando el servicio de estado de BMW'],
+        ['vehicle-condition', 'Waiting for vehicle status', 'Esperando el estado del vehículo'],
+        ['drive-ready', 'Waiting for drive-ready state', 'Esperando que el vehículo esté listo para conducir'],
+        ['m-drive', 'Waiting for BMW M Drive service', 'Esperando el servicio BMW M Drive'],
+        ['m-drive-interface', 'Unrecognized BMW M Mode interface', 'Interfaz de Modo M no reconocida'],
+        ['mode', 'Waiting for current M Mode', 'Esperando el Modo M actual'],
+        ['setup', 'Waiting for M1/M2 status', 'Esperando el estado de M1/M2'],
+    ]) {
+        modeChanged.mMode.status = reason === 'mode' || reason === 'setup' ? 'checking' : 'unavailable';
+        modeChanged.mMode.reason = reason;
+        deliver({ state: modeChanged });
+        checkOverview('en', [en], ['M Mode unavailable']);
+        checkOverview('es', [es], ['Modo M no disponible']);
+    }
     const oldTool = state(4);
     delete oldTool.mMode;
     delete oldTool.shift;

@@ -72,8 +72,9 @@ function assertSeatFrame(client, level, max = 4) {
     // Contrast beneath the glyph, between the segments, and below the bar.
     background.fillRect(0, 30, 52, 50, [...NATIVE, 255]);
     background.fillRect(0, 101, background.w, 16, '#4c9db3');
-    // BMW's accent can lead or lag our confirmed level, even across a transition to Off.
-    background.fillRect(1, 99, SEAT_WIDTH, 6, [...HEAT, 255]);
+    // During active heat, BMW can draw one continuous accent under our segments.
+    // At Off, two contrasting rows of trim expose any leftover dark overlay rectangle.
+    if (level > 0) background.fillRect(1, 99, SEAT_WIDTH, 6, [...HEAT, 255]);
     const layered = new Canvas(background.w, HEIGHT).blit(background, 0, 0);
     const { canvas } = client;
     layered.blit(canvas, 1, client.placement.y - TOP);
@@ -85,7 +86,7 @@ function assertSeatFrame(client, level, max = 4) {
         for (let x = 0; x < SEAT_WIDTH; x++) {
             const glyph = x >= 67 && x < 99 && y >= 36 && y < 76;
             const segment = level > 0 && y >= 99 && y < 107 && segments.some(([left, right]) => x >= left && x < right);
-            const coveredAccent = y >= 99 && y < 105 && !segment;
+            const coveredAccent = level > 0 && y >= 99 && y < 105 && !segment;
             const expectedAlpha = segment || coveredAccent ? 255 : glyph ? level ? 255 : 153 : 0;
             const alpha = canvas.d[4 * (y * SEAT_WIDTH + x) + 3];
             if (alpha !== expectedAlpha) {

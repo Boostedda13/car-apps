@@ -50,9 +50,9 @@ function drawControl(record, box, slot, heat, pictures, picture, pressed) {
         if (!pictures || !heat) return;
         if (box.key !== 'driver.wheel') {
             record.image(pictures[heat.level > 0 ? 1 : 0], x + 84 - OEM_SIZE / 2, y + 55 - OEM_SIZE / 2, OEM_SIZE, OEM_SIZE);
-            // BMW can still show its continuous accent while a tap or an Off report settles.
-            record.fillRect(x, y + SEAT_LINE_Y, w, CLIMATE_ACCENT_HEIGHT, OVERLAY_COLORS.strip.climateBarBackground);
             if (!heat.level) return;
+            // Cover BMW's continuous accent behind the active bars. Off shows the factory trim.
+            record.fillRect(x, y + SEAT_LINE_Y, w, CLIMATE_ACCENT_HEIGHT, OVERLAY_COLORS.strip.climateBarBackground);
             const barWidth = (w - (heat.max - 1) * SEAT_GAP) / heat.max;
             for (let level = 0; level < heat.max; level++) {
                 const start = level * (barWidth + SEAT_GAP);

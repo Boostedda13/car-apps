@@ -53,6 +53,8 @@ function createMModeTransport(onEvent, onLost, spawn = spawnWorker) {
 
     function responsive(current, now) {
         if (now >= current.lastHeard && now - current.lastHeard <= TIMEOUT_MS) return true;
+        // After a gap in heartbeats, wait for the old process to release its button before reconnecting.
+        current.restartOnExit = current.wasReady;
         retire(current, new Error('M Mode worker stopped responding'), true);
         return false;
     }
@@ -72,7 +74,10 @@ function createMModeTransport(onEvent, onLost, spawn = spawnWorker) {
             current.lastHeard = now;
             if (message.event) {
                 if (Number.isSafeInteger(message.revision)) current.revision = message.revision;
-                if (message.event.type === 'availability' && message.event.ready === true) retryDelay = RETRY_MS;
+                if (message.event.type === 'availability' && message.event.ready === true) {
+                    current.wasReady = true;
+                    retryDelay = RETRY_MS;
+                }
                 onEvent(message.event);
             }
             if (!pending || message.id !== pending.id) return;
@@ -88,7 +93,8 @@ function createMModeTransport(onEvent, onLost, spawn = spawnWorker) {
             worker = null;
             finish(new Error('M Mode worker closed'));
             if (running && !current.retiring) onLost();
-            retry();
+            if (running && current.restartOnExit) connect();
+            else retry();
         });
     }
 

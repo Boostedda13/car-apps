@@ -54,6 +54,7 @@ function mModeState(state) {
         active: [0, 1, 2].includes(current.active) ? current.active : null,
         mode: M_MODES.includes(current.mode) ? current.mode : null,
         status: M_STATUS.includes(current.status) ? current.status : supported ? 'ready' : capability,
+        reason: typeof current.reason === 'string' ? current.reason : undefined,
         settings: {
             enabled: settings.enabled === true,
             bootSport: settings.bootSport === true,

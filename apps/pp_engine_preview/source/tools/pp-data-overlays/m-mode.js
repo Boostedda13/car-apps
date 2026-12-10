@@ -2,6 +2,7 @@
 
 const DEFAULT_SETTINGS = Object.freeze({ enabled: false, m1: 'sport', m2: 'sport', off: 'road', bootSport: false });
 const MODES = ['road', 'sport', 'track'];
+const PROVIDER_REASONS = ['power-provider', 'vehicle-condition', 'm-drive', 'm-drive-interface'];
 const SETTLE_MS = 300;
 const VERIFY_MS = 1200;
 const READ_BUSY = 'read-busy';
@@ -30,6 +31,7 @@ function createMMode(onState, requestMode, { setTimeout: set = setTimeout, clear
     clock = Date.now } = {}) {
     let settings = parseSettings();
     let ready = null;
+    let providerReason = null;
     let awake = null;
     let active = null;
     let mode = null;
@@ -54,7 +56,14 @@ function createMMode(onState, requestMode, { setTimeout: set = setTimeout, clear
     }
 
     function view() {
-        return { settings: { ...settings }, capability: capability(), active, mode, status };
+        const snapshot = { settings: { ...settings }, capability: capability(), active, mode, status };
+        if (status === 'checking' || status === 'unavailable') {
+            if (!ready && providerReason) snapshot.reason = providerReason;
+            else if (ready && awake !== true) snapshot.reason = awake === false ? 'drive-ready' : 'vehicle-condition';
+            else if (ready && active === null) snapshot.reason = 'setup';
+            else if (ready && mode === null) snapshot.reason = 'mode';
+        }
+        return snapshot;
     }
 
     function publish() {
@@ -213,12 +222,21 @@ function createMMode(onState, requestMode, { setTimeout: set = setTimeout, clear
     }
 
     function plan(target, startup = null) {
-        if (intent && intent.target === target && intent.startup === startup) return;
+        if (intent && intent.waitingForModeAt === undefined && intent.target === target && intent.startup === startup) return;
         const previous = intent && (intent.previous || (intent.attempts > 0 && intent));
         const remaining = feedbackRemaining(previous);
         clearIntent();
         status = idleStatus();
-        if (!hasLiveState() || (startup === null ? !settings.enabled : !settings.bootSport)) return;
+        if (startup === null ? !settings.enabled : !settings.bootSport) return;
+        if (!hasLiveState()) {
+            // A verified live selection can precede the first display-mode report after wake.
+            // The initial restored setup is a baseline and never calls plan().
+            if (startup === null && target !== 'track' && ready && awake === true && setupSource && mode === null) {
+                intent = { target, startup: null, waitingForModeAt: clock() };
+                schedule(intent, MAX_DISPATCH_DELAY_MS, () => finishIntent(idleStatus()));
+            }
+            return;
+        }
         if (target === 'track') status = mode === target ? 'unchanged' : 'use-factory-track';
         else if (target === mode && !remaining) status = 'unchanged';
         else {
@@ -278,7 +296,13 @@ function createMMode(onState, requestMode, { setTimeout: set = setTimeout, clear
         const previous = mode;
         if (previous !== null) neutralPulseAt = null;
         mode = next;
-        if (intent && next === intent.target) {
+        if (intent && intent.waitingForModeAt !== undefined) {
+            const { target, waitingForModeAt } = intent;
+            const age = clock() - waitingForModeAt;
+            clearIntent();
+            status = idleStatus();
+            if (age >= 0 && age < MAX_DISPATCH_DELAY_MS && next !== 'track') plan(target);
+        } else if (intent && next === intent.target) {
             status = intent.attempts ? 'ready' : 'unchanged';
             clearIntent();
         } else if (intent && intent.previous && next === intent.previous.target && feedbackRemaining(intent.previous)) {
@@ -325,6 +349,7 @@ function createMMode(onState, requestMode, { setTimeout: set = setTimeout, clear
         if (closed || !message || typeof message !== 'object') return;
         const { type } = message;
         if (type === 'availability' && typeof message.ready === 'boolean') {
+            providerReason = !message.ready && PROVIDER_REASONS.includes(message.reason) ? message.reason : null;
             if (ready !== message.ready) {
                 ready = message.ready;
                 if (!ready) {
@@ -382,6 +407,7 @@ function createMMode(onState, requestMode, { setTimeout: set = setTimeout, clear
         disconnected() {
             if (closed) return;
             ready = false;
+            providerReason = 'worker';
             awake = null;
             resetObservations();
             publish();

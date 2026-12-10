@@ -12,13 +12,25 @@ const STATUS = {
     'use-factory-track': 'Select TRACK in BMW M Mode',
     'request-failed': 'M Mode request failed',
 };
+const WAITING = new Map([
+    ['worker', 'Reconnecting to vehicle services'],
+    ['power-provider', 'Waiting for BMW vehicle status service'],
+    ['vehicle-condition', 'Waiting for vehicle status'],
+    ['drive-ready', 'Waiting for drive-ready state'],
+    ['m-drive', 'Waiting for BMW M Drive service'],
+    ['m-drive-interface', 'Unrecognized BMW M Mode interface'],
+    ['mode', 'Waiting for current M Mode'],
+    ['setup', 'Waiting for M1/M2 status'],
+]);
 
 function drawMMode(mode, busy, x, y, width, { wrap, button, labelGroup, divider }) {
     if (!mode) return;
     const shared = mode.capability === 'shared';
     const active = mode.active ? (shared ? 'M1 / M2 active' : (mode.active === 2 ? 'M2 active' : 'M1 active')) :
         mode.active === 0 ? 'M1 / M2 off' : '';
-    const context = [active, MODES[mode.mode], STATUS[mode.status]].filter(Boolean).join(' · ');
+    const waiting = mode.status === 'checking' || mode.status === 'unavailable';
+    const status = (waiting && WAITING.get(mode.reason)) || STATUS[mode.status];
+    const context = [active, MODES[mode.mode], status].filter(Boolean).join(' · ');
     const statusColor = mode.status === 'request-failed' ? THRESHOLD_COLORS.alarm :
         (mode.status === 'ready' || mode.status === 'unchanged') ? COLOR.text : THRESHOLD_COLORS.warn;
 

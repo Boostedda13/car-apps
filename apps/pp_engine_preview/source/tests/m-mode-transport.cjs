@@ -98,6 +98,56 @@ test('a queued M selection cannot revive an expired worker before the watchdog r
     }
 });
 
+test('a saved link works without the app after the previous trip’s observer exits', async (t) => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10000 });
+    const children = [];
+    const events = [];
+    const transport = createMModeTransport((event) => { events.push(event); controller.mModeEvent(event); },
+        () => controller.mModeDisconnected(), () => {
+        const child = new Worker();
+        children.push(child);
+        return child;
+    });
+    const saved = defaults();
+    saved.mMode = { enabled: true, m1: 'road', m2: 'sport', off: 'road', bootSport: false };
+    const controller = createController(saved, async () => {}, async () => [], {}, () => {}, Date.now,
+        undefined, transport.request);
+    controller.start();
+    transport.start();
+    try {
+        const first = children[0];
+        first.emit('message', { event: { type: 'availability', ready: true }, revision: 4 });
+        t.mock.timers.setTime(10000 + 8 * 60 * 60 * 1000);
+        first.emit('message', { event: { type: 'setup', active: 1, split: true }, revision: 5 });
+        assert.equal(children.length, 1);
+        first.closed();
+        assert.equal(children.length, 2, 'do not leave a five-second gap for real presses after wake');
+        assert.deepEqual(events, [{ type: 'availability', ready: true }]);
+        const second = children[1];
+        let revision = 0;
+        const fresh = (event) => second.emit('message', { event, revision: ++revision });
+        fresh({ type: 'availability', ready: false, reason: 'vehicle-condition' });
+        assert.equal(controller.view().mMode.reason, 'vehicle-condition');
+        assert.deepEqual(controller.view().mMode.settings, saved.mMode);
+        fresh({ type: 'availability', ready: true });
+        fresh({ type: 'vehicle', awake: true });
+        fresh({ type: 'mode', mode: 'road' });
+        fresh({ type: 'setup', active: 0, split: true });
+        fresh({ type: 'setup', active: 2, split: true });
+        t.mock.timers.tick(300);
+        assert.deepEqual(second.messages, [{ id: 1, mode: 'sport', revision: 6 }]);
+        second.emit('message', { id: 1, ok: true });
+        await Promise.resolve();
+        fresh({ type: 'mode', mode: 'sport' });
+        assert.equal(controller.view().mMode.status, 'ready');
+        second.disconnect();
+        second.closed();
+        assert.equal(children.length, 2, 'ordinary discovery failures still back off');
+        t.mock.timers.tick(5000);
+        assert.equal(children.length, 3);
+    } finally { controller.close(); transport.close(); children.at(-1).closed(); }
+});
+
 test('M Mode edits persist alongside normal shortcut settings and never send a mode by themselves', async () => {
     let stored;
     const requests = [];

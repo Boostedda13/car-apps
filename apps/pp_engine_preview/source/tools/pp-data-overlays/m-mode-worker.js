@@ -239,14 +239,20 @@ function createModeWorker(database, native, emit, options = {}) {
     const clock = options.clock || Date.now;
     const pulseClock = options.pulseClock || monotonic;
     const endpoints = new Map();
+    const repairs = new Map();
+    const repairing = new Map();
+    const quietRetries = new Map();
     const snapshot = new Map();
     const panelState = [null, null, null];
     const reading = new Set();
     let ready = false;
+    let scanned = false;
+    let unavailableReason = '';
+    let incompatibleDrive = false;
     let stopped = false;
     let starting;
     let inFlight;
-    let pressReleased = false;
+    let pressReleased = null;
     let lastPanel = null;
     let panelPress = null;
     let beforePanelAt = null;
@@ -260,8 +266,10 @@ function createModeWorker(database, native, emit, options = {}) {
     async function monitor(operation) {
         const call = { started: clock() };
         reading.add(call);
-        try { return await operation(); }
-        finally { reading.delete(call); }
+        try {
+            call.done = Promise.resolve(operation());
+            return await call.done;
+        } finally { reading.delete(call); }
     }
 
     function send(event) {
@@ -269,7 +277,10 @@ function createModeWorker(database, native, emit, options = {}) {
     }
 
     function replay() {
-        if (!ready) return;
+        if (!ready) {
+            if (unavailableReason) send({ type: 'availability', ready: false, reason: unavailableReason });
+            return;
+        }
         send({ type: 'availability', ready: true });
         for (const key of ['vehicle', 'cluster', 'mode', 'setup']) {
             const value = snapshot.get(key);
@@ -290,12 +301,18 @@ function createModeWorker(database, native, emit, options = {}) {
     function report() {
         const drive = endpoints.get(DRIVE);
         const power = endpoints.get(POWER);
-        const next = !!(drive && drive.online && drive.operational && power && power.online && power.operational &&
-            snapshot.has('vehicle'));
-        if (next === ready) return;
+        let reason;
+        if (!power || !power.online) reason = 'power-provider';
+        else if (!power.operational || !snapshot.has('vehicle')) reason = 'vehicle-condition';
+        else if (incompatibleDrive) reason = 'm-drive-interface';
+        else if (!drive || !drive.online || !drive.operational) reason = 'm-drive';
+        const next = !reason;
+        if (!next && !scanned && !ready) return;
+        if (next === ready && (next || reason === unavailableReason)) return;
         ready = next;
+        unavailableReason = reason;
         if (next) replay();
-        else send({ type: 'availability', ready: false });
+        else send({ type: 'availability', ready: false, reason });
     }
 
     function update(event, key = event.type, liveEvent = event) {
@@ -315,7 +332,7 @@ function createModeWorker(database, native, emit, options = {}) {
         snapshot.delete('mode');
         panelState.fill(null);
         lastPanel = panelPress = beforePanelAt = null;
-        pressReleased = false;
+        pressReleased = null;
         lastPulse = -Infinity;
         const endpoint = endpoints.get(DRIVE);
         if (endpoint) {
@@ -388,9 +405,15 @@ function createModeWorker(database, native, emit, options = {}) {
 
     function pulseReport(first, qualifier, initial) {
         if (first === 0) { pressReleased = true; return; }
-        if (initial || first !== 1 || qualifier !== 1) { panelPress = beforePanelAt = null; return; }
-        if (!pressReleased) return;
-        // Consume every qualified edge, even when ignoring a repeat. A held high is never a second press.
+        if (initial || first !== 1 || qualifier !== 1) {
+            if (initial && first === 1) pressReleased = false;
+            panelPress = beforePanelAt = null;
+            return;
+        }
+        if (pressReleased === false) return;
+        // Firmware can send its first qualified high without ever publishing the idle low.
+        // That high needs an identified live panel transition. Once seen, it stays held until low.
+        const released = pressReleased === true;
         pressReleased = false;
         if (!ready) return;
         const now = clock();
@@ -401,9 +424,9 @@ function createModeWorker(database, native, emit, options = {}) {
             // The two notifiers can arrive in either order. This marker alone identifies no button.
             beforePanelAt = now;
             send({ type: 'pulse', beforePanelAt });
-        } else if (now - lastPulse >= PULSE_REARM_MS) {
+        } else if (released && now - lastPulse >= PULSE_REARM_MS) {
             send({ type: 'pulse' });
-        }
+        } else if (!released) return;
         lastPulse = now;
         panelPress = null;
     }
@@ -429,7 +452,10 @@ function createModeWorker(database, native, emit, options = {}) {
                 clearCluster();
                 for (const service of [DRIVE, CLUSTER]) {
                     const endpoint = endpoints.get(service);
-                    if (endpoint) refresh(endpoint);
+                    if (endpoint) {
+                        endpoint.checkBaselineAt = clock() + 2 * BASELINE_RETRY_MS;
+                        refresh(endpoint);
+                    }
                 }
             }
             report();
@@ -501,25 +527,33 @@ function createModeWorker(database, native, emit, options = {}) {
     }
 
     async function subscribeFields(endpoint) {
-        if (stopped || endpoint.subscribing) return;
+        if (stopped || !endpoint.online || endpoint.subscribing) return;
         endpoint.subscribing = true;
         const { name, proxy, signals } = endpoint;
         const subscribed = endpoint.subscribed || {};
         try {
             for (const [field, signal] of Object.entries(signals)) {
-                if (stopped || endpoints.get(name) !== endpoint) return;
+                if (stopped || !endpoint.online || endpoints.get(name) !== endpoint) return;
                 if (subscribed[field]) continue;
+                let accepted = false;
+                let initial;
+                const receive = (value, baseline) => {
+                    if (stopped || !endpoint.online || endpoints.get(name) !== endpoint) return;
+                    endpoint.observed.set(field, (endpoint.observed.get(field) || 0) + 1);
+                    read(field, signal, value, baseline);
+                };
                 try {
                     await monitor(() => run(() => proxy.subscribe({ name: field, onReceive(value) {
-                        if (stopped || !endpoint.online || endpoints.get(name) !== endpoint) return;
-                        endpoint.observed.set(field, (endpoint.observed.get(field) || 0) + 1);
-                        read(field, signal, value);
+                        if (accepted) receive(value, false);
+                        else initial = value;
                     } })));
+                    accepted = true;
                     subscribed[field] = signal;
-                } catch (error) { /* Retry only failed subscriptions on an offered provider. */ }
+                    if (initial !== undefined) receive(initial, true);
+                } catch (error) { /* Retry rejected registrations on this offer. */ }
             }
             const known = Object.keys(subscribed);
-            const hasSetup = known.some((field) => ['statusMConfigurationMDrive', 'controlDisplayMSystems', 'statusMDriveTwo'].includes(field));
+            const hasSetup = known.some((field) => ['statusMConfigurationMDrive', 'controlDisplayMSystems'].includes(field));
             const hasMode = known.some((field) => ['controlDisplayMSystems', 'statusMDriveThree'].includes(field));
             endpoint.subscribed = subscribed;
             endpoint.operational = name === DRIVE
@@ -531,51 +565,131 @@ function createModeWorker(database, native, emit, options = {}) {
         } finally { endpoint.subscribing = false; }
     }
 
+    function retire(endpoint) {
+        if (!endpoint || endpoints.get(endpoint.name) !== endpoint) return;
+        endpoints.delete(endpoint.name);
+        endpoint.online = false;
+        endpoint.connection++;
+        repairs.set(endpoint.name, { endpoint, at: clock(), backoff: BASELINE_RETRY_MS });
+        if (endpoint.name === POWER) unknownPower();
+        if (endpoint.name === DRIVE) clearDrive();
+        if (endpoint.name === CLUSTER) {
+            clearCluster();
+            update({ type: 'cluster', standard: null });
+        }
+        report();
+    }
+
+    async function shutdown(endpoint) {
+        if (endpoint.closed) return;
+        endpoint.closed = true;
+        if (typeof endpoint.proxy.shutdown === 'function') {
+            await monitor(() => run(() => endpoint.proxy.shutdown())).catch(() => {});
+        }
+    }
+
+    async function repair(job) {
+        const { name, spec, config } = job.endpoint;
+        try {
+            await shutdown(job.endpoint);
+            if (!stopped) await attach(name, spec, config);
+            if (repairs.get(name) === job) repairs.delete(name);
+        } catch (error) {
+            const failed = endpoints.get(name);
+            if (failed) { retire(failed); await shutdown(failed); }
+            job.at = clock() + job.backoff;
+            job.backoff = Math.min(MAX_SUBSCRIPTION_RETRY_MS, job.backoff * 2);
+            repairs.set(name, job);
+        } finally { repairing.delete(name); }
+    }
+
+    function probeAvailability(endpoint) {
+        if (endpoint.probing || typeof endpoint.proxy.isAvailable !== 'function') return;
+        endpoint.probing = true;
+        const revision = endpoint.availabilityRevision;
+        monitor(() => run(() => endpoint.proxy.isAvailable())).then((online) => {
+            if (revision === endpoint.availabilityRevision) endpoint.availability(online);
+        }).catch(() => {}).then(() => { endpoint.probing = false; });
+    }
+
+    function recoverMissingNotifier(endpoint, now) {
+        if (!endpoint.operational || now < endpoint.checkBaselineAt) return false;
+        const vehicle = snapshot.get('vehicle');
+        const missing = endpoint.name === POWER ? !vehicle : endpoint.name === DRIVE && vehicle && vehicle.awake &&
+            (!snapshot.has('mode') || (!snapshot.has('setup') && lastPanel === null));
+        if (!missing) return false;
+        // A provider may acknowledge subscribe() without sending its initial notification.
+        // A real proxy replacement requests the event groups again, including on notifier-only firmware.
+        const backoff = quietRetries.get(endpoint.name) || BASELINE_RETRY_MS;
+        quietRetries.set(endpoint.name, Math.min(MAX_SUBSCRIPTION_RETRY_MS, backoff * 2));
+        retire(endpoint);
+        return true;
+    }
+
     async function attach(name, spec, config) {
         if (!config || Number(config.serviceId) !== SERVICES[name].id || !config.version ||
-            Number(config.version.major) !== 1 || idOf((config.instances || {})[spec.instance]) !== 1) return;
+            Number(config.version.major) !== 1 || idOf((config.instances || {})[spec.instance]) !== 1) {
+            if (name === DRIVE) incompatibleDrive = true;
+            return;
+        }
         const signals = signalsOf(name, config, spec);
-        if (!Object.keys(signals).length) return;
+        if (!Object.keys(signals).length) {
+            if (name === DRIVE) incompatibleDrive = true;
+            return;
+        }
         const proxy = await monitor(() => run(() => native.buildProxy(config, spec.instance)));
-        const endpoint = { name, proxy, signals, online: false, operational: false, connection: 0,
-            subscribeAt: Infinity, backoff: BASELINE_RETRY_MS,
+        const endpoint = { name, spec, config, proxy, signals, online: false, operational: false, connection: 0,
+            subscribeAt: Infinity, backoff: BASELINE_RETRY_MS, availabilityRevision: 0, initialized: false,
             command: commandFor(config, spec), observed: new Map() };
+        if (name === DRIVE) incompatibleDrive = !endpoint.command || typeof proxy[endpoint.command.operation] !== 'function' ||
+            !(signals.statusMConfigurationMDrive || signals.controlDisplayMSystems) ||
+            !(signals.statusMDriveThree || signals.controlDisplayMSystems);
         endpoints.set(name, endpoint);
         if (stopped) return;
         let availabilityReported = false;
         const changeAvailability = (available) => {
             if (endpoints.get(name) !== endpoint || typeof available !== 'boolean') return;
             availabilityReported = true;
-            const online = available === true && !stopped;
+            endpoint.availabilityRevision++;
+            if (stopped) return;
+            const online = available;
             if (online === endpoint.online) return;
-            endpoint.online = online;
-            endpoint.observed.clear();
-            endpoint.connection++;
             if (!online) {
-                if (name === DRIVE) clearDrive();
-                if (name === POWER) unknownPower();
-                if (name === CLUSTER) update({ type: 'cluster', standard: null });
+                quietRetries.delete(name);
+                retire(endpoint);
+                return;
             }
+            endpoint.online = true;
+            endpoint.checkBaselineAt = clock() + (quietRetries.get(name) || 2 * BASELINE_RETRY_MS);
+            endpoint.connection++;
             report();
-            if (online) refresh(endpoint);
+            if (endpoint.initialized) subscribeFields(endpoint).then(() => refresh(endpoint));
         };
-        await monitor(() => run(() => proxy.init()));
-        if (typeof proxy.subscribeToAvailability !== 'function') return;
-        await monitor(() => run(() => proxy.subscribeToAvailability(changeAvailability)));
-        // Some bindings notify only future changes. Read an already-offered provider on attachment.
-        if (!availabilityReported && typeof proxy.isAvailable === 'function') {
-            const offered = await monitor(() => run(() => proxy.isAvailable())).catch(() => undefined);
-            if (!availabilityReported) changeAvailability(offered);
-        }
-        await subscribeFields(endpoint);
-        await refresh(endpoint);
+        endpoint.availability = changeAvailability;
+        endpoint.attaching = true;
+        try {
+            await monitor(() => run(() => proxy.init()));
+            if (typeof proxy.subscribeToAvailability !== 'function') return;
+            await monitor(() => run(() => proxy.subscribeToAvailability(changeAvailability)));
+            // Some bindings notify only future changes. Read an already-offered provider on attachment.
+            if (!availabilityReported && typeof proxy.isAvailable === 'function') {
+                const offered = await monitor(() => run(() => proxy.isAvailable())).catch(() => undefined);
+                if (!availabilityReported) changeAvailability(offered);
+            }
+            endpoint.initialized = true;
+            await subscribeFields(endpoint);
+            await refresh(endpoint);
+        } finally { endpoint.attaching = false; }
     }
 
     async function initialize() {
         for (const name of [POWER, DRIVE, CLUSTER]) {
             if (stopped) return;
             const spec = serviceSpec(database, name);
-            if (!spec) continue;
+            if (!spec) {
+                if (name === DRIVE) incompatibleDrive = true;
+                continue;
+            }
             let config;
             try {
                 const generated = await monitor(() => generate(database, { [name]: spec.rule }));
@@ -597,7 +711,8 @@ function createModeWorker(database, native, emit, options = {}) {
                 }
             }
         }
-        if (!ready) send({ type: 'availability', ready: false });
+        scanned = true;
+        report();
     }
 
     async function pressButton(mode, isCurrent) {
@@ -671,12 +786,25 @@ function createModeWorker(database, native, emit, options = {}) {
             for (const call of reading) {
                 if (now - call.started >= READ_STALL_MS || now < call.started) return false;
             }
-            if (now - lastTick > WAKE_GAP_MS) unknownPower();
+            if (now < lastTick || now - lastTick > WAKE_GAP_MS) {
+                for (const job of repairs.values()) job.at = now;
+                for (const endpoint of endpoints.values()) retire(endpoint);
+                nextBaselineRead = now;
+            }
             lastTick = now;
+            if (!stopped && !inFlight) {
+                for (const [name, job] of repairs) {
+                    const old = job.endpoint;
+                    if (old.attaching || old.subscribing || old.refreshing || old.probing) continue;
+                    if (now >= job.at && !repairing.has(name)) repairing.set(name, repair(job));
+                }
+            }
             if (!stopped && !inFlight && now >= nextBaselineRead) {
                 nextBaselineRead = now + BASELINE_RETRY_MS;
                 for (const endpoint of endpoints.values()) {
-                    if (!endpoint.online || endpoint.subscribing || endpoint.refreshing) continue;
+                    if (!endpoint.initialized || endpoint.subscribing || endpoint.refreshing) continue;
+                    if (!endpoint.online) { probeAvailability(endpoint); continue; }
+                    if (recoverMissingNotifier(endpoint, now)) continue;
                     if (now >= endpoint.subscribeAt) {
                         subscribeFields(endpoint).then(() => refresh(endpoint, true));
                     } else if (endpoint.operational) refresh(endpoint, true);
@@ -688,9 +816,11 @@ function createModeWorker(database, native, emit, options = {}) {
             stopped = true;
             if (inFlight) await inFlight.catch(() => {});
             if (starting) await starting.catch(() => {});
-            for (const { proxy } of endpoints.values()) {
-                if (typeof proxy.shutdown === 'function') await run(() => proxy.shutdown()).catch(() => {});
-            }
+            await Promise.all(Array.from(repairing.values()));
+            await Promise.all(Array.from(reading, (call) => call.done.catch(() => {})));
+            for (const job of repairs.values()) await shutdown(job.endpoint);
+            for (const endpoint of endpoints.values()) await shutdown(endpoint);
+            repairs.clear();
             endpoints.clear();
         },
     };
