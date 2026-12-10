@@ -16,9 +16,10 @@ const PRESS_MS = 950;
 const HANDSHAKE_MS = 6000;
 const FRAME_ACK_MS = 4000;
 const HEAT_SPOTS = { 'driver.wheel': 20, 'driver.heat': 864, 'passenger.heat': 2486 };
-const SEAT_LINE_Y = 99;
-const LED_HEIGHT = 8;
-const LED_GAP = 8;
+const SEAT_LED_Y = 99;
+const SEAT_LED_WIDTH = 24;
+const SEAT_LED_HEIGHT = 8;
+const SEAT_LED_GAP = 8;
 
 function hitAreas(count, climate = {}) {
     const areas = positions(FULL, count).map((x, key) => ({ key, x: x + 4, y: 13, w: BUTTON_W - 8, h: HEIGHT - 26 }));
@@ -50,13 +51,9 @@ function drawControl(record, box, slot, heat, pictures, picture, pressed) {
         if (!pictures || !heat) return;
         if (box.key !== 'driver.wheel') {
             record.image(pictures[heat.level > 0 ? 1 : 0], x + 84 - OEM_SIZE / 2, y + 55 - OEM_SIZE / 2, OEM_SIZE, OEM_SIZE);
-            if (!heat.level) return;
-            const width = (w - (heat.max - 1) * LED_GAP) / heat.max;
-            for (let i = 0; i < heat.max; i++) {
-                const start = i * (width + LED_GAP);
-                const left = Math.round(start);
-                record.fillRect(x + left, y + SEAT_LINE_Y, Math.round(start + width) - left, LED_HEIGHT,
-                    i < heat.level ? OVERLAY_COLORS.strip.heat : OVERLAY_COLORS.strip.heatTrack);
+            for (let i = 0; i < heat.level; i++) {
+                const left = x + i * (SEAT_LED_WIDTH + SEAT_LED_GAP);
+                record.fillRect(left, y + SEAT_LED_Y, SEAT_LED_WIDTH, SEAT_LED_HEIGHT, OVERLAY_COLORS.strip.heat);
             }
             return;
         }

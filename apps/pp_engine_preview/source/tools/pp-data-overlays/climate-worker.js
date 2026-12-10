@@ -152,15 +152,20 @@ function steps(level, max) {
         ? { level, max } : null;
 }
 
+function masterSeatInterface(service) {
+    return service && service.available && service.config.methods.requestSeatClimateSeatHeating &&
+        fieldShape(service, 'statusAvailableSeatClimate') && fieldShape(service, 'statusSeatClimateHeating');
+}
+
+function heatingZones(service, value) {
+    const schema = nestedArraySchema(fieldShape(service, 'statusAvailableSeatClimate'), 3);
+    return ordered(value, schema, 2).filter((entry) => entry[0] === 1 && (entry[1] === 1 || entry[1] === 2))
+        .map((entry) => entry[1]);
+}
+
 function seatMaster(service, zone) {
-    const availableField = 'statusAvailableSeatClimate';
     const statusField = 'statusSeatClimateHeating';
-    const ready = field(service, availableField);
     const status = field(service, statusField);
-    if (ready === null || status === null || !service.config.methods.requestSeatClimateSeatHeating) return null;
-    const availability = nestedArraySchema(fieldShape(service, availableField), 3);
-    const available = ordered(ready, availability, 2).some((v) => v[0] === 1 && v[1] === zone);
-    if (!available) return null;
     const schema = fieldShape(service, statusField);
     for (const entry of structures(status)) {
         const where = memberScalar(entry, ['operationzone', 'zone'], schema);
@@ -239,7 +244,7 @@ function legacyValue(schema, zone, auto, level) {
     return fields.reduce((out, item, i) => Object.assign(out, { [item.n]: encodedNumber(item, values[i]) }), {});
 }
 
-function select(services, key) {
+function select(services, key, masterZones) {
     const master = services.get(MASTER);
     const legacy = services.get(LEGACY);
     const body = services.get(BODY);
@@ -250,7 +255,15 @@ function select(services, key) {
         return null;
     }
     const zone = key === 'driver.heat' ? 1 : 2;
-    if ((part = seatMaster(master, zone))) return { part, service: master, zone, expected: 'statusSeatClimateHeating' };
+    if (masterSeatInterface(master)) {
+        const availability = field(master, 'statusAvailableSeatClimate');
+        if (availability !== null && heatingZones(master, availability).includes(zone)) {
+            if (master.waitingForSeatLevel && master.waitingForSeatLevel.has(zone)) return null;
+            part = seatMaster(master, zone);
+            return part ? { part, service: master, zone, expected: 'statusSeatClimateHeating' } : null;
+        }
+    }
+    if (masterZones && masterZones.has(zone)) return null;
     if ((part = legacySeat(legacy, zone))) {
         return { part, service: legacy, zone, expected: part.max === 4 ? AUTO_STATUS :
             'statusSeatHeating' + (zone === 1 ? 'DR' : 'PS') };
@@ -290,13 +303,16 @@ function accepted(value, zone) {
     return true; // confirmation still requires the car's observed level
 }
 
-function createNativeClimate(configs, specs, native, notify, timed, loadConfig) {
+function createNativeClimate(configs, specs, native, notify, timed, loadConfig, previousMasterZones = []) {
     const services = new Map();
     const retryMs = 5000;
     const providers = Object.keys(specs).map((name) => ({ name, config: configs[name], spec: specs[name],
         retryAt: Infinity, backoff: retryMs, attaching: false }));
     const displayed = new Map();
     const revisions = {};
+    // Remember ownership only. A withdrawn or incomplete provider cannot supply a level or receive a tap.
+    const masterZones = new Set(previousMasterZones.filter((zone) => zone === 1 || zone === 2));
+    let publishedZoneCount = 0;
     let queries = [];
     let queued;
     let writing = false;
@@ -307,10 +323,10 @@ function createNativeClimate(configs, specs, native, notify, timed, loadConfig) 
 
     function publish() {
         if (stopped) return;
-        let changed = false;
+        let changed = publishedZoneCount !== masterZones.size;
         const next = unavailable();
         for (const key of KEYS) {
-            const route = ready ? select(services, key) : null;
+            const route = ready ? select(services, key, masterZones) : null;
             const previous = displayed.get(key);
             if (!displayed.has(key) || !!previous !== !!route || (route && (previous.service !== route.service ||
                 previous.expected !== route.expected || previous.part.level !== route.part.level || previous.part.max !== route.part.max))) {
@@ -320,7 +336,10 @@ function createNativeClimate(configs, specs, native, notify, timed, loadConfig) 
             }
             if (route) next[key] = route.part;
         }
-        if (changed) notify({ snapshot: next, revisions: Object.assign({}, revisions) });
+        if (changed) {
+            publishedZoneCount = masterZones.size;
+            notify({ snapshot: next, revisions: Object.assign({}, revisions), masterZones: Array.from(masterZones) });
+        }
     }
 
     function finish(work, success) {
@@ -334,7 +353,7 @@ function createNativeClimate(configs, specs, native, notify, timed, loadConfig) 
     function checkConfirmation() {
         if (!confirming) return;
         const work = confirming;
-        const route = select(services, work.key);
+        const route = select(services, work.key, masterZones);
         const current = route && route.service.values.get(route.expected);
         const same = sameRoute(route, work.route, work.epoch);
         const matched = same && current && current !== work.baseline && route.part.level === work.level &&
@@ -348,11 +367,36 @@ function createNativeClimate(configs, specs, native, notify, timed, loadConfig) 
         }
     }
 
+    function updateSeatAvailability(service, value) {
+        const zones = heatingZones(service, value);
+        for (const zone of [1, 2]) {
+            const wasAvailable = service.heatingZones.includes(zone);
+            const available = zones.includes(zone);
+            if (wasAvailable === available) continue;
+            service.seatOfferRevision++;
+            if (available) masterZones.add(zone);
+            else service.waitingForSeatLevel.add(zone);
+        }
+        service.heatingZones = zones;
+    }
+
     function acceptValue(service, name, value, fromGetter = false) {
         if (stopped || !service.available) return;
         const now = Date.now();
         const previous = service.values.get(name);
         service.values.set(name, { value, at: now });
+        let restoredLevel = false;
+        if (service.name === MASTER && masterSeatInterface(service)) {
+            if (name === 'statusAvailableSeatClimate') {
+                if (previous && !freshField(name, previous, now)) updateSeatAvailability(service, null);
+                updateSeatAvailability(service, value);
+            }
+            if (name === 'statusSeatClimateHeating' && field(service, 'statusAvailableSeatClimate') !== null) {
+                for (const zone of service.heatingZones) {
+                    if (service.waitingForSeatLevel.delete(zone)) restoredLevel = true;
+                }
+            }
+        }
         if (service.name === LEGACY && name === LEGACY_MODES) {
             for (const mode of ['statusModeAirConditioningDR', 'statusModeAirConditioningPS']) {
                 const valueForSeat = scalar(value, [normal(mode)], fieldShape(service, name));
@@ -361,7 +405,7 @@ function createNativeClimate(configs, specs, native, notify, timed, loadConfig) 
                 else if (fromGetter || valueForSeat !== 3) service.values.delete(mode);
             }
             publish();
-        } else if (!previous || !freshField(name, previous, now) || JSON.stringify(previous.value) !== JSON.stringify(value)) publish();
+        } else if (restoredLevel || !previous || !freshField(name, previous, now) || JSON.stringify(previous.value) !== JSON.stringify(value)) publish();
         checkConfirmation();
     }
 
@@ -443,6 +487,11 @@ function createNativeClimate(configs, specs, native, notify, timed, loadConfig) 
             if (!config) throw new Error('Climate interface configuration unavailable');
             const p = await timed(() => native.buildProxy(config, spec.instances[0]));
             const service = { provider, config, name, proxy: p, available: false, epoch: 0, values: new Map(), listeners: new Map() };
+            if (name === MASTER) {
+                service.heatingZones = [];
+                service.waitingForSeatLevel = new Set();
+                service.seatOfferRevision = 0;
+            }
             services.set(name, service);
             if (stopped) { await shutdown(service); return; }
             await timed(() => p.init());
@@ -482,10 +531,15 @@ function createNativeClimate(configs, specs, native, notify, timed, loadConfig) 
     async function query(fieldQuery) {
         const { service, name } = fieldQuery;
         const epoch = service.epoch;
+        const seatOfferRevision = service.seatOfferRevision;
         const baseline = service.values.get(name);
         fieldQuery.due = Date.now() + REFRESH_MS;
         try {
             const value = await timed(() => service.proxy.getValue(name, 1250));
+            if (name === 'statusSeatClimateHeating' && service.seatOfferRevision !== seatOfferRevision) {
+                fieldQuery.due = 0;
+                return;
+            }
             if (service.epoch === epoch && service.values.get(name) === baseline) acceptValue(service, name, value, true);
         } catch (error) {
             // A cold provider may reject its first read and never notify for an unchanged field.
@@ -499,7 +553,7 @@ function createNativeClimate(configs, specs, native, notify, timed, loadConfig) 
         let baseline;
         try {
             const response = await timed(() => {
-                const current = select(services, work.key);
+                const current = select(services, work.key, masterZones);
                 const age = Date.now() - work.at;
                 if (stopped || age < 0 || age > 3000 || revisions[work.key] !== work.revision || !sameRoute(current, route, epoch) ||
                     current.part.level !== route.part.level || current.part.max !== route.part.max) {
@@ -531,6 +585,7 @@ function createNativeClimate(configs, specs, native, notify, timed, loadConfig) 
         for (const service of services.values()) {
             for (const [name, entry] of service.values) {
                 if (!freshField(name, entry, now)) {
+                    if (service.name === MASTER && name === 'statusAvailableSeatClimate') updateSeatAvailability(service, null);
                     service.values.delete(name);
                     expired = true;
                 }
@@ -592,13 +647,13 @@ function createNativeClimate(configs, specs, native, notify, timed, loadConfig) 
                 finish(work || {}, false);
                 return;
             }
-            const route = select(services, work.key);
+            const route = select(services, work.key, masterZones);
             const now = Date.now();
-            const at = work.at === undefined ? now : work.at;
+            const at = work.at;
             const revision = revisions[work.key];
-            if (!route || (work.revision !== undefined && work.revision !== revision) ||
-                !Number.isFinite(at) || at < route.service.offeredAt || at > now || now - at > 3000 || (work.expected &&
-                    (work.expected.level !== route.part.level || work.expected.max !== route.part.max))) {
+            if (!route || !Number.isSafeInteger(work.revision) || work.revision !== revision ||
+                !Number.isFinite(at) || at < route.service.offeredAt || at > now || now - at > 3000 ||
+                !work.expected || work.expected.level !== route.part.level || work.expected.max !== route.part.max) {
                 finish(work, false);
                 return;
             }
@@ -681,7 +736,8 @@ if (require.main === module) {
             return;
         }
         climate = createNativeClimate({}, specs, require('/usr/lib/someip.node'), notify, timed,
-            async (name, spec) => (await generateConfigs(database, { [name]: spec }))[name]);
+            async (name, spec) => (await generateConfigs(database, { [name]: spec }))[name],
+            process.argv.slice(2).map(Number));
         await climate.start();
     }).catch((error) => {
         console.warn('PP DATA heat unavailable:', error.message);

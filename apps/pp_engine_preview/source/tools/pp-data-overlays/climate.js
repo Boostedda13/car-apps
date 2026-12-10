@@ -7,9 +7,9 @@ const KEYS = ['driver.heat', 'passenger.heat', 'driver.wheel'];
 const HEARTBEAT_TIMEOUT_MS = 6500;
 const empty = () => ({ 'driver.heat': null, 'passenger.heat': null, 'driver.wheel': null });
 
-function spawnWorker() {
+function spawnWorker(masterZones) {
     const env = Object.assign({}, process.env, { VSOMEIP_APPLICATION_NAME: 'pp-data-climate-' + process.pid });
-    return fork(path.join(__dirname, 'climate-worker.js'), [], { env });
+    return fork(path.join(__dirname, 'climate-worker.js'), masterZones.map(String), { env });
 }
 
 function createClimate(onChange, spawn = spawnWorker) {
@@ -24,6 +24,7 @@ function createClimate(onChange, spawn = spawnWorker) {
     let pending;
     let lastHeard = 0;
     let sequence = 0;
+    const masterZones = new Set();
 
     function publish(next) {
         if (announced && JSON.stringify(current) === JSON.stringify(next)) return;
@@ -63,7 +64,7 @@ function createClimate(onChange, spawn = spawnWorker) {
     function connect() {
         if (!live || child) return;
         let worker;
-        try { worker = spawn(); }
+        try { worker = spawn(Array.from(masterZones)); }
         catch (error) { publish(empty()); retry(); return; }
         child = worker;
         retiring = false;
@@ -87,6 +88,9 @@ function createClimate(onChange, spawn = spawnWorker) {
             lastHeard = now;
             if (pending && message.done === pending.id) finish();
             if (!message.snapshot) return;
+            if (Array.isArray(message.masterZones)) {
+                for (const zone of message.masterZones) if (zone === 1 || zone === 2) masterZones.add(zone);
+            }
             const next = empty();
             revisions = message.revisions || {};
             for (const key of KEYS) {
@@ -117,11 +121,11 @@ function createClimate(onChange, spawn = spawnWorker) {
         state() { return current; },
         tap(key) {
             const at = Date.now();
-            if (!live || !KEYS.includes(key) || !current[key] || !checkWorker(at) || pending || !child.connected) return false;
+            if (!live || !KEYS.includes(key) || !current[key] || !checkWorker(at) || pending || !child.connected ||
+                !Number.isSafeInteger(revisions[key])) return false;
             const id = ++sequence;
             pending = { id, timer: setTimeout(reset, 7000) };
-            const request = { key, id, expected: current[key], at };
-            if (Number.isSafeInteger(revisions[key])) request.revision = revisions[key];
+            const request = { key, id, expected: current[key], at, revision: revisions[key] };
             try {
                 child.send(request, (error) => {
                     if (error && pending && pending.id === id) reset();

@@ -79,11 +79,14 @@ class StorePackageTest(unittest.TestCase):
                 self.assertEqual(archive.extractfile(packed_icon).read(), icon)
                 for name in members:
                     self.assertTrue(name == "mgu-app.json" or name.startswith(("package/", "src/")), name)
+                    self.assertFalse({"tests", "fixtures"}.intersection(Path(name).parts), name)
                     self.assertNotIn("/node_modules/", name)
                     self.assertFalse(name.endswith("/javascript/app.js"), name)
 
             with tarfile.open(artifacts / companion["artifact"]["name"], "r:gz") as archive:
                 members = archive.getnames()
+                for name in members:
+                    self.assertFalse({"tests", "fixtures"}.intersection(Path(name).parts), name)
                 self.assertIn("files/tools/pp-data-overlays/strip.js", members)
                 self.assertIn("files/tools/pp-data-overlays/climate-worker.js", members)
                 self.assertIn("files/tools/pp-data-overlays/navigation-worker.js", members)

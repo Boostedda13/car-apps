@@ -10,6 +10,10 @@ const LEGACY = 'de.bmw.infotainment.climate.Climate';
 const struct = (...names) => ({ t: 'Struct', e: names.map((n) => ({ n, t: 'UInt8' })) });
 const array = (e) => ({ t: 'Array', e });
 
+function requestFor(message, id, key = DRIVER) {
+    return { id, key, at: Date.now(), expected: message.snapshot[key], revision: message.revisions[key] };
+}
+
 for (const backend of [MASTER, LEGACY]) {
     test(`${backend.split('.').pop()} confirms each seat heat step through four and wraps to off`, { timeout: 5000 }, async (t) => {
         const master = backend === MASTER;
@@ -40,6 +44,7 @@ for (const backend of [MASTER, LEGACY]) {
         const writes = [];
         let availability;
         let displayed;
+        let report;
         const publishLevel = (level) => {
             values[status] = seatState(level);
             subscriptions.get(status)(values[status]);
@@ -66,7 +71,7 @@ for (const backend of [MASTER, LEGACY]) {
         };
         const worker = createNativeClimate({ [backend]: { fields, methods: master ? { [setter]: {} } : {} } },
             { [backend]: { attributes, instances: ['1'] } }, { buildProxy: async () => proxy }, (message) => {
-                if (message.snapshot) displayed = message.snapshot;
+                if (message.snapshot) { report = message; displayed = message.snapshot; }
                 if (message.done && results.has(message.done)) {
                     results.get(message.done)(message.success);
                     results.delete(message.done);
@@ -76,7 +81,7 @@ for (const backend of [MASTER, LEGACY]) {
         const press = (id) => new Promise((resolve) => {
             results.set(id, resolve);
             // Worker requests arrive on the next event-loop turn through child-process IPC.
-            setImmediate(() => worker.enqueue({ id, key: DRIVER }));
+            setImmediate(() => worker.enqueue(requestFor(report, id)));
         });
 
         await worker.start();
@@ -165,7 +170,7 @@ test('legacy AUTO event-only subscriptions recover on startup and after a wake',
     oldListener({ autoSeatHeatDR: 1 });
     assert.equal(latest().snapshot[DRIVER].level, 2);
     const prior = latest().revisions[DRIVER];
-    worker.enqueue({ id: 1, key: DRIVER, expected: { level: 2, max: 4 }, revision: prior });
+    worker.enqueue(requestFor(latest(), 1));
     const first = connections[0];
     first.offer(false);
     first.offer(true);
@@ -190,7 +195,7 @@ test('legacy AUTO event-only subscriptions recover on startup and after a wake',
     // BMW applies the write without notifying. The replacement proxy's first subscription is silent.
     echo = false;
     silentSubscriptions = 1;
-    worker.enqueue({ id: 4, key: DRIVER });
+    worker.enqueue(requestFor(latest(), 4));
     await until(() => done(4));
     assert.equal(done(4).success, false);
     assert.equal(latest().snapshot[DRIVER], null, 'drop the unconfirmed event-only cache');
@@ -231,9 +236,10 @@ test('a pending seat command confirms from a second read after a delayed provide
         (message) => messages.push(message), (fn) => Promise.resolve().then(fn));
     t.after(() => worker.close());
     await worker.start();
-    worker.enqueue({ id: 1, key: DRIVER, expected: { level: 3, max: 4 } });
+    const report = messages.filter(m => m.snapshot).at(-1);
+    worker.enqueue({ ...requestFor(report, 1), expected: { level: 3, max: 4 } });
     assert.equal(messages.find((m) => m.done === 1).success, false);
-    worker.enqueue({ id: 2, key: DRIVER });
+    worker.enqueue(requestFor(report, 2));
     for (const ms of [1, 150, 150, 150, 150]) {
         t.mock.timers.tick(ms);
         await new Promise(setImmediate);
@@ -241,4 +247,176 @@ test('a pending seat command confirms from a second read after a delayed provide
     assert.deepEqual(messages.at(-1), { done: 2, success: true });
     assert.equal(writes, 1);
     assert.equal(reads, 2);
+});
+
+async function mixedClimate(t, previousMasterZones = []) {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
+    const available = 'statusAvailableSeatClimate', status = 'statusSeatClimateHeating';
+    const mode = 'statusACFunctionsAvailibility', aura = 'statusAURAPerso', setter = 'operationAURAPerso';
+    const shape = struct('autoSeatHeatDR', 'autoSeatHeatPS', ...Array.from({ length: 13 }, (_, i) => 'other' + i));
+    const master = { fields: {
+        [available]: { schema: array(struct('availabilitySeat', 'operationZone', 'priorityClientId')) },
+        [status]: { schema: array(struct('configuredIntensityLevel', 'operationZone', 'maxValue')) },
+    }, methods: { requestSeatClimateSeatHeating: {} } };
+    const legacy = { fields: { [mode]: { schema: struct('statusModeAirConditioningDR', 'statusModeAirConditioningPS') },
+        statusSeatHeatingDR: { schema: struct('statusSeatHeaterDR') }, statusSeatHeatingPS: { schema: struct('statusSeatHeaterPS') },
+        [aura]: { schema: shape }, [setter]: { schema: shape } }, methods: {} };
+    const specs = {
+        [MASTER]: { attributes: { [available]: 'rs', [status]: 'rs' }, instances: ['1'] },
+        [LEGACY]: { attributes: { [mode]: 'rs', statusSeatHeatingDR: 'rs', statusSeatHeatingPS: 'rs', [aura]: 's', [setter]: 'w' }, instances: ['1'] },
+    };
+    const messages = [], writes = [], proxies = new Map();
+    const masterValues = {};
+    const legacyValues = { [mode]: { statusModeAirConditioningDR: 1, statusModeAirConditioningPS: 1 },
+        statusSeatHeatingDR: { statusSeatHeaterDR: 0 }, statusSeatHeatingPS: { statusSeatHeaterPS: 0 },
+        [aura]: { autoSeatHeatDR: 1, autoSeatHeatPS: 1 } };
+    const native = { buildProxy(config) {
+        const values = config === master ? masterValues : legacyValues;
+        const listeners = new Map();
+        const proxy = {
+            init() {}, shutdown() {},
+            subscribeToAvailability(listener) { this.offer = listener; listener(config === legacy); },
+            subscribe({ name, onReceive }) {
+                listeners.set(name, onReceive);
+                if (values[name] !== undefined) onReceive(values[name]);
+            },
+            getValue(name) { return values[name]; },
+            publish(name, value) { values[name] = value; if (listeners.has(name)) listeners.get(name)(value); },
+            subscribed(name) { return listeners.has(name); },
+            callMethod(name, { seatClimateHeating: [change] }) {
+                assert.equal(name, 'requestSeatClimateSeatHeating');
+                writes.push([MASTER, change.operationZone, change.configuredIntensityLevel]);
+                this.publish(status, values[status].map(row => row.operationZone === change.operationZone ?
+                    Object.assign({}, row, { configuredIntensityLevel: change.configuredIntensityLevel }) : row));
+                return { accepted: 'IS_ACCEPTED' };
+            },
+            setValue(name, value) {
+                assert.equal(name, setter);
+                const zones = ['autoSeatHeatDR', 'autoSeatHeatPS'];
+                const index = zones.findIndex(k => value[k] !== 15);
+                assert.ok(index >= 0);
+                assert.equal(value[zones[1 - index]], 15);
+                writes.push([LEGACY, index + 1, value[zones[index]]]);
+                this.publish(aura, Object.assign({}, values[aura], { [zones[index]]: value[zones[index]] }));
+            },
+        };
+        proxies.set(config, proxy);
+        return proxy;
+    } };
+    const worker = createNativeClimate({ [MASTER]: master, [LEGACY]: legacy }, specs, native,
+        message => messages.push(message), fn => Promise.resolve().then(fn), undefined, previousMasterZones);
+    t.after(() => worker.close());
+    await worker.start();
+    const tick = async () => { t.mock.timers.tick(300); await new Promise(setImmediate); };
+    const until = async function(condition) {
+        for (let i = 0; i < 45 && !condition(); i++) await tick();
+        assert.ok(condition());
+    };
+    const tap = async function(id, key) {
+        worker.enqueue(requestFor(messages.filter(m => m.snapshot).at(-1), id, key));
+        await until(() => messages.some(m => m.done === id));
+        return messages.find(m => m.done === id).success;
+    };
+    return { worker, writes, until, tap, master: () => proxies.get(master),
+        latest: () => messages.filter(m => m.snapshot).at(-1), messages,
+        advertise(...zones) { proxies.get(master).publish(available, zones.map(z => ({ availabilitySeat: 1, operationZone: z, priorityClientId: 0 }))); },
+        heat(...zones) { proxies.get(master).publish(status, zones.map(z => ({ configuredIntensityLevel: 4, maxValue: 4, operationZone: z }))); } };
+}
+
+test('a seat advertised by ClimateMaster waits for its own fresh level through partial reports and withdrawal', async t => {
+    const psg = 'passenger.heat';
+    const { master, latest, until, tap, writes, advertise, heat, worker, messages } = await mixedClimate(t);
+    assert.ok(await tap(1, psg), 'a configured but unoffered Master does not block native Climate');
+    const first = master();
+    first.offer(true);
+    assert.equal(latest().snapshot[DRIVER].level, 1, 'a silent Master has not claimed the native Climate seat');
+    assert.equal(latest().snapshot[psg].level, 2);
+    advertise(1);
+    await until(() => first.subscribed('statusAvailableSeatClimate'));
+    assert.equal(latest().snapshot[DRIVER], null, 'the claimed seat waits for a Master intensity');
+    assert.equal(latest().snapshot[psg].level, 2, 'an unclaimed native seat keeps its live provider');
+    advertise(1, 2);
+    assert.equal(latest().snapshot[psg], null, 'advertised passenger heat needs a Master intensity');
+    heat(2, 1);
+    await until(() => latest().snapshot[DRIVER]?.level === 4);
+    assert.deepEqual(latest().snapshot[psg], { level: 4, max: 4 });
+    await until(() => first.subscribed('statusSeatClimateHeating') && first.subscribed('statusAvailableSeatClimate'));
+    heat(2);
+    assert.equal(latest().snapshot[DRIVER], null, 'a partial Master report cannot substitute a Climate level for the driver');
+    assert.equal(await tap(2, DRIVER), false);
+    assert.equal(latest().snapshot[psg].level, 4);
+    heat(1);
+    assert.equal(latest().snapshot[psg], null);
+    assert.equal(await tap(3, psg), false);
+    heat(1, 2);
+    advertise(2);
+    assert.equal(latest().snapshot[DRIVER], null);
+    assert.deepEqual(latest().snapshot[psg], { level: 4, max: 4 });
+    heat(2, 1);
+    advertise(1, 2);
+    assert.equal(latest().snapshot[DRIVER], null, 'a returning seat cannot reuse a status received before reannouncement');
+    heat(2);
+    assert.equal(latest().snapshot[DRIVER], null);
+    heat(2, 1);
+    assert.equal(latest().snapshot[DRIVER].level, 4);
+    for (const [i, field] of ['expected', 'revision', 'at'].entries()) {
+        const request = requestFor(latest(), 10 + i);
+        delete request[field];
+        worker.enqueue(request);
+        assert.deepEqual(messages.at(-1), { done: request.id, success: false });
+    }
+    worker.enqueue(requestFor(latest(), 4));
+    first.offer(false);
+    assert.equal(latest().snapshot[DRIVER], null);
+    assert.equal(latest().snapshot[psg], null);
+    first.publish('statusSeatClimateHeating', []);
+    await until(() => messages.some(m => m.done === 4));
+    assert.equal(messages.find(m => m.done === 4).success, false);
+    assert.equal(await tap(5, psg), false);
+    await until(() => master() !== first);
+    assert.equal(latest().snapshot[DRIVER], null);
+    master().offer(true);
+    heat(1, 2);
+    await until(() => latest().snapshot[DRIVER]?.level === 4);
+    assert.ok(await tap(6, DRIVER));
+    assert.ok(await tap(7, psg));
+    assert.deepEqual(writes, [[LEGACY, 2, 2], [MASTER, 1, 0], [MASTER, 2, 0]]);
+});
+
+test('a replacement worker preserves known Master ownership without restoring old levels', async t => {
+    const { latest, tap, writes } = await mixedClimate(t, [1]);
+    assert.equal(latest().snapshot[DRIVER], null);
+    assert.equal(await tap(1, DRIVER), false);
+    assert.ok(await tap(2, 'passenger.heat'));
+    assert.deepEqual(writes, [[LEGACY, 2, 2]]);
+});
+
+test('a delayed level read cannot revive a seat that lost and regained Master availability', async t => {
+    const { master, latest, until, tap, writes, advertise, heat } = await mixedClimate(t);
+    const proxy = master(), status = 'statusSeatClimateHeating';
+    proxy.offer(true);
+    advertise(1, 2);
+    heat(1, 2);
+    await until(() => latest().snapshot[DRIVER]?.level === 4 && proxy.subscribed(status) && proxy.subscribed('statusAvailableSeatClimate'));
+    const get = proxy.getValue;
+    let finishRead;
+    proxy.getValue = function(name) {
+        if (name !== status) return get.call(this, name);
+        const oldLevels = get.call(this, name);
+        return new Promise(resolve => { finishRead = () => resolve(oldLevels); });
+    };
+    t.mock.timers.tick(30001);
+    await new Promise(setImmediate);
+    await until(() => finishRead);
+    advertise(2);
+    advertise(1, 2);
+    assert.equal(latest().snapshot[DRIVER], null);
+    finishRead();
+    await new Promise(setImmediate);
+    assert.equal(latest().snapshot[DRIVER], null, 'the old getter cannot restore the driver after reannouncement');
+    assert.equal(latest().snapshot['passenger.heat'].level, 4);
+    assert.equal(await tap(9, DRIVER), false);
+    heat(2, 1);
+    assert.equal(latest().snapshot[DRIVER].level, 4);
+    assert.deepEqual(writes, []);
 });

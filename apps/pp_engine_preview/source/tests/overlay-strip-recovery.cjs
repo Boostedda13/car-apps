@@ -9,7 +9,6 @@ const test = require('node:test');
 const vm = require('node:vm');
 const { Canvas } = require('../package/renderer/kit/canvas');
 const { play } = require('../package/renderer/kit/record');
-const { OVERLAY_COLORS } = require('../package/renderer/theme');
 const createClimate = require('../tools/pp-data-overlays/climate');
 const { SIZE, makeIcons, dropIcons } = require('../tools/pp-data-overlays/oe-icons');
 
@@ -234,14 +233,13 @@ test('fast taps on two seat sockets can finish out of order without consuming a 
         assert.equal(driver.frames, 3, 'intermediate reports coalesce while waiting for the renderer');
         const canvas = play(driver.words, new Canvas(120, 120));
         const row = canvas.d.subarray(99 * 120 * 4, 100 * 120 * 4);
-        const colors = [15, 45, 75, 105].map((x) => '#' + Buffer.from(row.subarray(x * 4, x * 4 + 3)).toString('hex'));
-        const { heat, heatTrack } = OVERLAY_COLORS.strip;
-        assert.deepEqual(colors, [heat, heat, heatTrack, heatTrack].map((color) => color.toLowerCase()));
+        for (const x of [15, 45]) assert.deepEqual([...row.subarray(4 * x, 4 * x + 4)], [255, 48, 59, 255]);
+        for (const x of [75, 105]) assert.equal(row[x * 4 + 3], 0, 'unused positions stay transparent');
         assert.equal(passenger.frames, 1);
     } finally { run.strip.close(); dropIcons(icons); }
 });
 
-test('seat LED frames survive rapid taps and delayed renderer acknowledgements over a late factory accent', () => {
+test('seat frames paint only confirmed red LEDs through rapid taps and delayed renderer acknowledgements', () => {
     const key = 'driver.heat';
     const requests = [];
     const worker = new EventEmitter();
@@ -255,7 +253,7 @@ test('seat LED frames survive rapid taps and delayed renderer acknowledgements o
     const trim = new Canvas(122, 120).clear('#293848');
     trim.gradientRect(0, 96, 122, 15, [[0, '#1d314a'], [1, '#3c5369']]);
     trim.gradientRect(69, 96, 53, 15, [[0, '#243953'], [1, '#4d6179']]);
-    const red = '#ff303b', gray = '#363636';
+    const red = '#ff303b';
     const accent = new Canvas(122, 120).blit(trim, 0, 0).fillRect(1, 99, 120, 6, red);
     let revision = 0;
     function confirm(level) {
@@ -267,25 +265,26 @@ test('seat LED frames survive rapid taps and delayed renderer acknowledgements o
         seat.ack(); // May submit the next frame; the compositor still shows these saved pixels.
         return pixels;
     }
-    function composite(pixels, background) {
-        return new Canvas(122, 120).blit(background, 0, 0).blit(pixels, 1, 0);
-    }
-    function check(actual, level, phase) {
-        const expected = new Canvas(122, 120).blit(trim, 0, 0);
-        if (level > 0) {
-            for (const [i, x] of [0, 32, 64, 96].entries()) {
-                expected.fillRect(x + 1, 99, 24, 8, i < level ? red : gray);
-            }
-        }
+    function check(frame, level, background, phase) {
+        const actual = new Canvas(122, 120).blit(background, 0, 0).blit(frame, 1, 0);
+        const expected = new Canvas(122, 120).blit(background, 0, 0);
+        const starts = [0, 32, 64, 96].slice(0, level);
+        for (const x of starts) expected.fillRect(x + 1, 99, 24, 8, red);
         for (let y = 98; y <= 107; y++) {
-            for (let x = 0; x < 122; x++) {
-                const i = 4 * (y * actual.w + x);
-                const pixel = actual.d.subarray(i, i + 4);
-                const target = expected.d.subarray(i, i + 4);
-                if (!pixel.every((channel, j) => channel === target[j])) {
-                    assert.deepEqual([...pixel], [...target], phase + ' at seat pixel (' + (x - 1) + ', ' + y + ')');
+            for (let x = 0; x < 120; x++) {
+                const i = 4 * (y * frame.w + x);
+                const lit = y >= 99 && y < 107 && starts.some(start => x >= start && x < start + 24);
+                if (lit) {
+                    assert.deepEqual([...frame.d.subarray(i, i + 4)], [255, 48, 59, 255],
+                        phase + ' needs an opaque red LED at (' + x + ', ' + y + ')');
+                } else {
+                    assert.equal(frame.d[i + 3], 0, phase + ' needs transparent trim at (' + x + ', ' + y + ')');
                 }
             }
+            const begin = 4 * y * actual.w;
+            const end = begin + 4 * actual.w;
+            assert.deepEqual(actual.d.subarray(begin, end), expected.d.subarray(begin, end),
+                phase + ' must leave background pixels intact outside lit LEDs on row ' + y);
         }
     }
     try {
@@ -295,44 +294,34 @@ test('seat LED frames survive rapid taps and delayed renderer acknowledgements o
         const [seat] = run.clients;
         seat.handshake();
         run.advance(19);
-        const beforeTap = composite(present(seat), accent);
-        seat.tap(); seat.tap();
+        check(present(seat), 4, accent, 'Full heat before the tap');
+        seat.emit('touch', 'down', 10, 20);
+        run.advance(1);
+        assert.equal(requests.length, 0, 'holding the seat leaves the confirmed heat level on screen');
+        assert.equal(seat.frames, 1, 'holding the seat does not draw press artwork');
+        seat.emit('touch', 'up', 10, 20);
+        seat.tap();
         assert.deepEqual(requests.map((request) => request.expected.level), [4]);
         run.advance(2); // Submit a duplicate four-level frame and delay its acknowledgement.
         confirm(0);
         worker.emit('message', { done: requests[0].id, success: true });
         seat.tap();
         assert.equal(requests.length, 1, 'the old frame still shows four');
-        const queuedFour = composite(present(seat), accent);
+        check(present(seat), 4, accent, 'Queued full-heat frame');
         seat.tap();
         assert.equal(requests.length, 1, 'the zero frame is submitted but has not been presented');
         const off = present(seat);
-        const firstOff = composite(off, accent);
-        const settledOff = composite(off, trim);
+        check(off, 0, accent, 'First confirmed Off frame');
+        check(off, 0, trim, 'Off after the factory accent clears');
 
         seat.tap(); seat.tap();
         assert.deepEqual(requests.map((request) => request.expected.level), [4, 0]);
         run.advance(2); // This time the native HMI draws its red accent before the level-one report.
-        const beforeConfirmation = composite(off, accent);
+        check(off, 0, accent, 'Off while awaiting the next heat confirmation');
         confirm(1);
         worker.emit('message', { done: requests[1].id, success: true });
-        const queuedOff = composite(present(seat), accent);
-        const firstOn = composite(present(seat), accent);
-
-        // Give the symptom its own assertion independent of bar dimensions or gap styling.
-        const firstRow = 4 * (102 * firstOff.w + 1);
-        let redPixels = 0;
-        for (let i = firstRow; i < firstRow + 4 * 120; i += 4) {
-            if (firstOff.d[i] === 255 && firstOff.d[i + 1] === 48 && firstOff.d[i + 2] === 59) redPixels++;
-        }
-        assert.notEqual(redPixels, 120, 'the first visible Off frame must not flash a continuous 120 px red line');
-        check(firstOff, 0, 'the first visible Off frame must restore factory trim');
-        check(settledOff, 0, 'the settled Off frame must preserve factory trim');
-        check(beforeConfirmation, 0, 'the early native On accent must leave Off trim visible until confirmation');
-        check(queuedOff, 0, 'the outstanding Off frame must preserve factory trim');
-        check(firstOn, 1, 'the first confirmed On frame must have one hot block and three unlit blocks with factory trim in the gaps');
-        check(beforeTap, 4, 'full heat must have four flat blocks with factory trim in the gaps');
-        check(queuedFour, 4, 'the queued full-heat frame must preserve the four distinct blocks');
+        check(present(seat), 0, accent, 'Queued Off frame');
+        check(present(seat), 1, accent, 'First confirmed level-one frame');
     } finally { manager.close(); run.strip.close(); dropIcons(icons); }
 });
 

@@ -757,22 +757,19 @@ if (['signal', 'burst', 'missing-database', 'cluster-read', 'provider-wake'].inc
             if (fixtureButton) writes.push(fixtureButton);
             if (event && controller.view().mMode.active === 0 && controller.view().mMode.mode === 'road') started.finish();
         });
-        function waitForMessage(matches, limit) {
+        function waitForMessage(matches) {
             return new Promise((resolve) => {
-                function finish() {
-                    clearTimeout(timer);
+                function message(data) {
+                    if (!matches(data)) return;
                     child.removeListener('message', message);
                     resolve();
                 }
-                function message(data) { if (matches(data)) finish(); }
-                const timer = limit && setTimeout(finish, limit);
                 child.on('message', message);
             });
         }
         function heartbeat() { return waitForMessage((message) => message.pulse === true); }
         function pressM1() {
-            // If the old release never issues the button request, compare the recorded writes at the deadline.
-            const released = waitForMessage((message) => message.fixtureButton === 'NEUTRAL', 5000);
+            const released = waitForMessage((message) => message.fixtureButton === 'NEUTRAL');
             child.send({ fixtureCycle: 'press' });
             return released;
         }

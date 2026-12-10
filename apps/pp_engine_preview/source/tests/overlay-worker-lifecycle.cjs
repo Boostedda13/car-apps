@@ -36,7 +36,7 @@ test('worker disconnect clears climate state and rejects navigation before close
     const hmi = navigation(() => children[count++]);
     try {
         heat.start();
-        heater.emit('message', { snapshot: { [DRIVER]: { level: 1, max: 4 } } });
+        heater.emit('message', { snapshot: { [DRIVER]: { level: 1, max: 4 } }, revisions: { [DRIVER]: 1 } });
         assert.equal(heat.tap(DRIVER), true);
         heater.connected = false;
         heater.emit('disconnect');
@@ -92,6 +92,11 @@ function fixture(configs, callbacks = {}) {
     return { worker, messages, availability, subscriptions, beforeNextRequest(hook) { beforeRequest = hook; } };
 }
 
+function press(messages, id) {
+    const current = messages.filter(m => m.snapshot).at(-1);
+    return { id, key: DRIVER, at: Date.now(), expected: current.snapshot[DRIVER], revision: current.revisions[DRIVER] };
+}
+
 function waitForCompletion(messages, id) {
     return new Promise((resolve, reject) => {
         const deadline = Date.now() + 1000;
@@ -124,8 +129,8 @@ test('climate waits for startup, then ignores listeners and polls from a failed 
     t.after(() => { unblock(); worker.close(); });
     const start = worker.start();
     await waiting;
-    worker.enqueue({ id: 1, key: DRIVER });
-    assert.deepEqual(messages.map((message) => message.snapshot ? message.snapshot[DRIVER] : message.success), [null, false]);
+    worker.enqueue(press(messages, 1));
+    assert.deepEqual(messages.map((message) => message.snapshot ? message.snapshot[DRIVER] : message.success), [null, null, false]);
     unblock();
     await start;
     assert.deepEqual(shutDown, [WHEEL]);
@@ -155,7 +160,7 @@ test('a new climate provider epoch cannot complete the prior heater write', { ti
     });
     t.after(() => worker.close());
     await worker.start();
-    worker.enqueue({ id: 2, key: DRIVER });
+    worker.enqueue(press(messages, 2));
     assert.deepEqual(await waitForCompletion(messages, 2), { done: 2, success: false });
     assert.equal(messages.filter(({ snapshot }) => snapshot).at(-1).snapshot[DRIVER], null,
         'delayed callbacks on the withdrawn proxy cannot restore the control');
@@ -170,7 +175,7 @@ test('changes to a seat level or maximum before dispatch cancel the stale press'
     await worker.start();
     for (const [id, nextState] of [[3, seatHeat(2)], [4, seatHeat(2, 3)]]) {
         beforeNextRequest(() => subscriptions.get(HEAT)(nextState));
-        worker.enqueue({ id, key: DRIVER });
+        worker.enqueue(press(messages, id));
         assert.deepEqual(await waitForCompletion(messages, id), { done: id, success: false });
     }
     assert.equal(writes, 0);

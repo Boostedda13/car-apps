@@ -11,14 +11,8 @@ const { play } = require('../package/renderer/kit/record');
 
 const SEATS = [['driver.heat', 864], ['passenger.heat', 2486]];
 const SEAT_WIDTH = 120;
-const BLOCKS = {
-    1: [[0, 120]],
-    2: [[0, 56], [64, 120]],
-    3: [[0, 35], [43, 77], [85, 120]],
-    4: [[0, 24], [32, 56], [64, 88], [96, 120]],
-};
+const FACE_STARTS = [0, 32, 64, 96];
 const HEAT = [255, 48, 59];
-const TRACK = [54, 54, 54];
 const NATIVE = [16, 247, 147];
 
 class Renderer extends EventEmitter {
@@ -65,30 +59,29 @@ function factoryTrim() {
     return trim;
 }
 
-function assertSeatFrame(client, level, background, max = 4) {
-    const blocks = BLOCKS[max];
+function assertSeatFrame(client, level, background) {
+    const litFaces = FACE_STARTS.slice(0, level);
     const layered = new Canvas(background.w, HEIGHT).blit(background, 0, 0);
     const { canvas } = client;
     layered.blit(canvas, 1, client.placement.y - TOP);
-    if (level && max === 4) {
+    if (level) {
         assert.deepEqual(rgb(layered, 1, 101), HEAT, 'the original flat red seat block must reach its left edge');
     }
     for (let y = 0; y < HEIGHT; y++) {
         for (let x = 0; x < SEAT_WIDTH; x++) {
             const glyph = x >= 67 && x < 99 && y >= 36 && y < 76;
             const indicator = y >= 99 && y < 107;
-            const block = level && indicator ? blocks.findIndex(([left, right]) => x >= left && x < right) : -1;
-            if (!indicator) {
-                const expectedAlpha = glyph ? level ? 255 : 153 : 0;
-                const alpha = canvas.d[4 * (y * SEAT_WIDTH + x) + 3];
-                if (alpha !== expectedAlpha) assert.equal(alpha, expectedAlpha, `level ${level}, seat pixel (${x}, ${y})`);
-            }
+            const lit = indicator && litFaces.some(left => x >= left && x < left + 24);
             if (!glyph) {
-                const expected = block < 0 ? rgb(background, x + 1, y) : block < level ? HEAT : TRACK;
+                const expected = lit ? HEAT : rgb(background, x + 1, y);
                 if (!sameColor(layered, x + 1, y, expected)) {
                     assert.deepEqual(rgb(layered, x + 1, y), expected, `level ${level}, composited pixel (${x}, ${y})`);
                 }
             }
+            // A backing painted in precisely the trim color can pass the composite comparison.
+            const expectedAlpha = glyph ? (level ? 255 : 153) : lit ? 255 : 0;
+            const alpha = canvas.d[4 * (y * SEAT_WIDTH + x) + 3];
+            if (alpha !== expectedAlpha) assert.equal(alpha, expectedAlpha, `level ${level}, PP alpha at (${x}, ${y})`);
         }
     }
     const glyph = rgb(layered, 85, 55);
@@ -103,7 +96,7 @@ function assertSeatFrame(client, level, background, max = 4) {
     assert.deepEqual(rgb(layered, SEAT_WIDTH + 1, 103), rgb(background, SEAT_WIDTH + 1, 103));
 }
 
-test('rapid taps preserve flat seat blocks, visible trim in the gaps and a glyph-only Off frame', () => {
+test('each confirmed tap draws only the lit 24 px seat blocks and leaves every other indicator pixel transparent', () => {
     const worker = new EventEmitter();
     const requests = [];
     worker.connected = true;
@@ -120,8 +113,10 @@ test('rapid taps preserve flat seat blocks, visible trim in the gaps and a glyph
         return client;
     }, (key) => manager.tap(key), () => {}, () => now);
 
+    let revision = 0;
     function confirm(snapshot, id) {
-        worker.emit('message', { snapshot });
+        ++revision;
+        worker.emit('message', { snapshot, revisions: Object.fromEntries(SEATS.map(([key]) => [key, revision])) });
         if (id !== undefined) worker.emit('message', { done: id });
     }
 
@@ -144,36 +139,35 @@ test('rapid taps preserve flat seat blocks, visible trim in the gaps and a glyph
             client.touch(60, 107);
             assert.equal(requests.length, 0, 'surface margins leave factory touch routing alone');
 
-            for (const level of [0, 1, 2, 3, 4, 0]) {
-                const previousLevel = status[key].level;
-                client.touch(84, 55);
-                assert.equal(requests.length, 1);
-                const [request] = requests;
-                assert.equal(request.key, key);
-                assert.deepEqual(request.expected, { level: previousLevel, max: 4 });
-                assert.equal(manager.state()[key].level, previousLevel);
-                client.touch(84, 55);
-                assert.equal(requests.length, 1, 'a pending tap cannot submit a second write');
-                assertSeatFrame(client, previousLevel, trim);
-                requests.shift();
+            for (const max of [4, 1, 2, 3]) {
+                if (max < 4) {
+                    status[key] = { level: 0, max };
+                    confirm(status);
+                }
+                const cycle = Array.from({ length: max }, (_, i) => i + 1).concat(0);
+                if (max === 4) cycle.unshift(0); // Turn off the initial full-heat state.
+                for (const level of cycle) {
+                    const previous = status[key];
+                    client.touch(84, 55);
+                    assert.equal(requests.length, 1);
+                    const [request] = requests;
+                    assert.equal(request.key, key);
+                    assert.deepEqual(request.expected, previous);
+                    assert.deepEqual(manager.state()[key], previous);
+                    client.touch(84, 55);
+                    assert.equal(requests.length, 1, 'a pending tap cannot submit a second write');
+                    assertSeatFrame(client, previous.level, trim);
+                    requests.shift();
 
-                status[key] = { level, max: 4 };
-                confirm(status, request.id);
-                assert.equal(manager.state()[key].level, level);
-                assertSeatFrame(client, level, trim);
-                assert.deepEqual(client.placement, placement);
-                assert.deepEqual(client.claims, claims);
-                assert.equal(clients.length, SEATS.length, 'heat confirmation updates the original renderer');
-            }
-
-            for (const max of [1, 2, 3]) {
-                for (let level = max; level >= 0; level--) {
-                    confirm({ ...status, [key]: { level, max } });
-                    assertSeatFrame(client, level, trim, max);
+                    status[key] = { level, max };
+                    confirm(status, request.id);
+                    assert.deepEqual(manager.state()[key], status[key]);
+                    assertSeatFrame(client, level, trim);
+                    assert.deepEqual(client.placement, placement);
+                    assert.deepEqual(client.claims, claims);
+                    assert.equal(clients.length, SEATS.length, 'heat confirmation updates the original renderer');
                 }
             }
-            confirm(status);
-            assertSeatFrame(client, 0, trim);
         }
 
         const retired = clients[0];
@@ -200,8 +194,8 @@ for (const [label, gap, first] of [
     test('climate discards pre-wake state after ' + label, (t) => {
         t.mock.timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'], now: 100000 });
         const workers = [];
-        const manager = createClimate(() => {}, () => {
-            const child = Object.assign(new EventEmitter(), { connected: true, kills: [], requests: [],
+        const manager = createClimate(() => {}, (masterZones) => {
+            const child = Object.assign(new EventEmitter(), { masterZones, connected: true, kills: [], requests: [],
                 kill(signal) { this.kills.push(signal); },
                 send(request, done) { this.requests.push(request); done(); } });
             workers.push(child);
@@ -213,7 +207,8 @@ for (const [label, gap, first] of [
         const known = { level: 2, max: 4 };
         const snapshot = { [key]: known };
         const old = workers[0];
-        old.emit('message', { snapshot, revisions: { [key]: 35 } });
+        assert.deepEqual(old.masterZones, []);
+        old.emit('message', { snapshot, revisions: { [key]: 35 }, masterZones: [1] });
         t.mock.timers.setTime(Date.now() + gap);
         if (first === 'message') old.emit('message', { pulse: true });
         assert.equal(manager.tap(key), false);
@@ -225,7 +220,11 @@ for (const [label, gap, first] of [
         t.mock.timers.tick(5000);
         assert.equal(workers.length, 2);
         const replacement = workers[1];
+        assert.deepEqual(replacement.masterZones, [1], 'only the known native provider ownership crosses the wake');
+        assert.equal(manager.state()[key], null);
         assert.equal(manager.tap(key), false);
+        replacement.emit('message', { snapshot });
+        assert.equal(manager.tap(key), false, 'a report without a revision cannot authorize a write');
         replacement.emit('message', { snapshot, revisions: { [key]: 1 } });
         replacement.emit('message', { snapshot, revisions: { [key]: 2 } });
         assert.equal(manager.tap(key), true);
