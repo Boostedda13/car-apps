@@ -2,17 +2,19 @@
 
 ## Heated-seat release status
 
-**The Store ships PP DATA 0.2.41 with Overlays 0.1.19. The seat visual regression is open.** On four-level seats the owner wants the flat faces from 0.1.18. Each face is 24 × 8 px, with 8 px of visible factory trim between faces. While active, the confirmed level determines how many faces are red. On the fifth tap the first confirmed Off frame must show only the seat glyph over clean trim. A black backing, dim blocks at Off, and a red flash all fail the visual check.
+**PP DATA 0.2.42 requires Overlays 0.1.20. This release restores the heated-seat spacing. The fifth-tap flash is still open.** On four-level seats the overlay draws four flat 24 × 8 px faces with 8 px gaps, as in 0.1.18. The confirmed heat level determines how many faces are red. At Off, the overlay draws only the seat glyph. The first visible Off frame must show clean trim beneath it. A black backing, dim blocks at Off, and a red flash all fail the visual check.
 
 | Version | What the offline tests show |
 | --- | --- |
 | Overlays 0.1.18 | The faces have the requested dimensions. A dark fill covers the trim in the gaps. At Off, a simulated underlying red accent shows through for the full 120 px. |
-| Overlays 0.1.19 | Shaded faces touch. At Off, four gray blocks cover the underlying accent. The old delayed-frame test explicitly required those gray blocks, so all 202 tests could pass while the dash showed the wrong result. |
-| Unreleased spacing experiment | The faces and gaps match on clean trim, and Off clears the overlay LEDs. Holding the simulated factory accent on through the first Off frame still exposes the red line. |
+| PP DATA 0.2.41 / Overlays 0.1.19 | Shaded faces touch. At Off, four gray blocks cover the underlying accent. The old delayed-frame test explicitly required those gray blocks, so all 202 tests could pass while the dash showed the wrong result. |
+| Overlays 0.1.20 | The faces and gaps match on clean trim, and Off clears the overlay LEDs. Holding the simulated factory accent on through the first Off frame still exposes the red line. |
 
-With the revised tests, 200 of 203 pass on the 0.1.19 runtime. All three seat visual checks fail. On the local spacing experiment, 202 of 203 pass. The remaining failure is the first visible Off frame with a delayed renderer acknowledgement and a lingering factory accent. The release replay requires that frame to match clean trim pixel for pixel.
+The revised suite passes 200 of 203 tests on 0.1.19 and 202 of 203 on 0.1.20. The sole failure on 0.1.20 occurs when the renderer acknowledgement is delayed and the simulated factory accent remains red on the first visible Off frame. The owner approved shipping the spacing change in this release with that failure disclosed. Keep the release check active for subsequent versions. It requires that frame to match clean trim pixel for pixel. [0.1.20 Store release](https://github.com/Boostedda13/PP-ID8-APPS/commit/64f96579b78ff33193246c505fe33eb0fb351398)
 
-A separate experiment supplied the original 120 × 6 px clean trim for each seat. All 156 frames on mgu-render 0.6.10 and 0.6.33 matched their clean references, including when the test kept the red accent on. The fixture supplied those pixels. The source of the flash on the owner's head unit and a way to obtain matching live trim remain unverified. [Store release](https://github.com/Boostedda13/PP-ID8-APPS/commit/28ca82f378d1172c135edb1da1e1a697b1c889bf) · [Regression replay](WORKFLOW.md#replay-reported-regressions-before-release)
+The packaged 0.1.20 companion rendered 352 offline frames across both seats and supported heat-level counts on mgu-render 0.6.10 and 0.6.33. The four-level blocks measured 24 × 8 px with 8 px gaps. The overlay indicator was transparent at Off, so a lingering factory line could still show through.
+
+A separate experiment supplied the original 120 × 6 px clean trim for each seat. All 156 frames on mgu-render 0.6.10 and 0.6.33 matched their clean references, including when the test kept the red accent on. The fixture supplied those pixels. The source of the flash on the owner's head unit and a way to obtain matching live trim remain unverified. [0.1.19 Store release](https://github.com/Boostedda13/PP-ID8-APPS/commit/28ca82f378d1172c135edb1da1e1a697b1c889bf) · [Regression replay](WORKFLOW.md#replay-reported-regressions-before-release)
 
 **Still to verify on the car.** Cycle both seats while parked and after overnight sleep. Watch the first Off frame and the settled state. Both should show just the seat glyph and factory trim. Compare the heat level with the factory Climate Menu. Also check the first M1/M2 press after wake, the final cluster mode after a rapid switch, and fresh gauge updates during stationary Simulate. [On-car checklist](WORKFLOW.md#on-car-checks-when-a-change-affects-them)
 

@@ -43,8 +43,6 @@ const OVERLAY_COLORS = {
     },
     strip: {
         heat: PALETTE.red, heatTrack: '#363636',
-        litEdgeLight: '#ff696c', litEdgeDark: '#8c1e24',
-        unlitEdgeLight: '#585c61', unlitEdgeDark: '#202226',
     },
 };
 

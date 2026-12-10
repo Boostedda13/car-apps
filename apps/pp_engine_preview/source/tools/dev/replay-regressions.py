@@ -11,6 +11,7 @@ import xml.etree.ElementTree as ET
 
 
 SOURCE = Path(__file__).resolve().parents[2]
+OVERLAYS_020 = "64f96579b78ff33193246c505fe33eb0fb351398"
 RELEASE_0241 = "28ca82f378d1172c135edb1da1e1a697b1c889bf"
 OVERLAYS_018 = "5243934fa4dcac675c54709ec995d3b445862ac5"
 OVERLAYS_017 = "0e9d5cebb457d4db1c4703d09583e9207782e785"
@@ -108,6 +109,10 @@ def main():
         SEAT: "the original flat red seat block must reach its left edge",
         SEAT_ACK: "the first visible Off frame must restore factory trim at seat pixel (0, 99)",
         SEAT_TRIM: "driver level 0 must match the clean reference with the correct trim sample",
+    })
+    check_release(store, OVERLAYS_020, "Overlays 0.1.20", {
+        SEAT: None, SEAT_TRIM: None,
+        SEAT_ACK: "the first visible Off frame must not flash a continuous 120 px red line",
     })
     check_release(store, APP_0237, "PP DATA 0.2.37", {
         SIMULATE: "fresh Engine telemetry must produce a FRAME after the shift picture is refused",

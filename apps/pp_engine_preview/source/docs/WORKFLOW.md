@@ -53,7 +53,7 @@ Node 24 runs the tests, including the mock-timer API. Use the same page actions 
 
 ### Replay reported regressions before release
 
-The replay command uses the local Store checkout and its Git history. Adjust the path if the two repositories are in different locations. It runs current fixtures against pinned Store payloads and the development checkout. Historical releases must reproduce their recorded assertion or pass where a fix has shipped. Every workspace case must pass before release. The replay reports all candidate failures and exits unsuccessfully if any remain. A missing test, import failure, or timeout also fails the replay.
+The replay command uses the local Store checkout and its Git history. Adjust the path if the two repositories are in different locations. It runs current fixtures against pinned Store payloads and the development checkout. Historical releases must reproduce their recorded assertion or pass where a fix has shipped. The replay requires every workspace case to pass. It reports all candidate failures and exits unsuccessfully if any remain. A missing test, import failure, or timeout also fails the replay. The owner approved the 0.1.20 spacing release with its single fifth-tap failure disclosed. That approval applied only to 0.1.20. [Heated-seat release status](HANDOFF.md#heated-seat-release-status)
 
 | Scenario | Observable result |
 | --- | --- |
