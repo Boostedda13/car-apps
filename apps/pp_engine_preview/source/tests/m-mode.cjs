@@ -409,6 +409,43 @@ test('the latest M setup survives delayed feedback for a superseded ROAD press',
     }
 });
 
+test('rapid direct M1 and M2 changes restore the last selection after delayed display feedback', async () => {
+    const mapping = { 1: 'sport', 2: 'road' };
+    for (const first of [1, 2]) {
+        const last = 3 - first;
+        for (const switchAfterRelease of [false, true]) {
+            let release;
+            const state = fixture(mode => mode === mapping[first] ? new Promise(resolve => { release = resolve; }) : true);
+            state.configure({ enabled: true, m1: mapping[1], m2: mapping[2] });
+            state.ready(); state.awake(true); state.setup(0); state.mode(mapping[last]);
+
+            state.setup(first);
+            await state.tick(350);
+            assert.deepEqual(state.writes, [mapping[first]]);
+            if (!switchAfterRelease) state.setup(last);
+            await state.tick(450); // The first native press finishes its 500 ms hold at t=800.
+            release(true);
+            await state.tick(50);
+            if (switchAfterRelease) state.setup(last);
+            assert.equal(state.view().active, last);
+            assert.equal(state.view().mode, mapping[last]);
+            assert.deepEqual(state.writes, [mapping[first]], 'the last setup still matches the displayed mode');
+
+            state.mode(mapping[first]); // The first press only now reaches the display.
+            await state.tick(300);
+            const expected = [mapping[first], mapping[last]];
+            assert.deepEqual(state.writes, expected,
+                `after M${first} is superseded by M${last}, the display must return to ${mapping[last].toUpperCase()}`);
+            state.mode(mapping[last]);
+            await state.tick(5000);
+            assert.equal(state.view().active, last);
+            assert.equal(state.view().mode, mapping[last]);
+            assert.deepEqual(state.writes, expected, 'the confirmed correction sends no duplicate request');
+            assert.equal(state.pending.size, 0);
+        }
+    }
+});
+
 test('switching directly to another setup with the same pending SPORT mapping reuses its confirmation', async () => {
     const state = fixture();
     state.configure({ enabled: true, m1: 'sport', m2: 'sport' });

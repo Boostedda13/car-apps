@@ -19,6 +19,7 @@ const SEGMENTS = {
     4: [[0, 24], [32, 56], [64, 88], [96, 120]],
 };
 const HEAT = [...Buffer.from(OVERLAY_COLORS.strip.heat.slice(1), 'hex')];
+const TRACK = [...Buffer.from(OVERLAY_COLORS.strip.heatTrack.slice(1), 'hex')];
 const NATIVE = [16, 247, 147];
 
 class Renderer extends EventEmitter {
@@ -31,7 +32,8 @@ class Renderer extends EventEmitter {
     claim(claims) { this.claims = claims; }
     show(visible) { this.visible = visible; }
     frame(record) {
-        this.canvas = play(record.words(), new Canvas(record.w, record.h));
+        if (!this.canvas) this.canvas = new Canvas(record.w, record.h);
+        play(record.words(), this.canvas);
         this.imageCount = (record.imageAt || []).length;
     }
     touch(x, y) {
@@ -56,46 +58,38 @@ function sameColor(canvas, x, y, [r, g, b]) {
     return canvas.d[at] === r && canvas.d[at + 1] === g && canvas.d[at + 2] === b;
 }
 
-function bars(canvas, y) {
-    const lengths = [];
-    let width = 0;
-    for (let x = 1; x <= SEAT_WIDTH + 1; x++) {
-        if (sameColor(canvas, x, y, HEAT)) width++;
-        else if (width) { lengths.push(width); width = 0; }
-    }
-    return lengths;
+function factoryTrim() {
+    const trim = new Canvas(SEAT_WIDTH + 2, HEIGHT).clear('#3a5672');
+    trim.fillRect(0, 30, 52, 50, [...NATIVE, 255]);
+    // Model a charcoal footer with a blue highlight on part of the underlying HMI.
+    trim.gradientRect(0, 97, trim.w, 16, [[0, '#131820'], [1, '#353c46']]);
+    trim.gradientRect(72, 97, trim.w - 72, 16, [[0, '#273744'], [1, '#476781']]);
+    const withAccent = new Canvas(trim.w, trim.h).blit(trim, 0, 0);
+    withAccent.fillRect(1, 99, SEAT_WIDTH, 6, [...HEAT, 255]);
+    return { trim, withAccent };
 }
 
-function assertSeatFrame(client, level, max = 4) {
+function assertSeatFrame(client, level, background, max = 4) {
     const segments = SEGMENTS[max];
-    const background = new Canvas(SEAT_WIDTH + 2, HEIGHT).clear('#3a5672');
-    // Contrast beneath the glyph, between the segments, and below the bar.
-    background.fillRect(0, 30, 52, 50, [...NATIVE, 255]);
-    background.fillRect(0, 101, background.w, 16, '#4c9db3');
-    // During active heat, BMW can draw one continuous accent under our segments.
-    // At Off, two contrasting rows of trim expose any leftover dark overlay rectangle.
-    if (level > 0) background.fillRect(1, 99, SEAT_WIDTH, 6, [...HEAT, 255]);
     const layered = new Canvas(background.w, HEIGHT).blit(background, 0, 0);
     const { canvas } = client;
     layered.blit(canvas, 1, client.placement.y - TOP);
-    const litWidths = segments.slice(0, level).map(([left, right]) => right - left);
-    for (let y = 99; y < 107; y++) {
-        assert.deepEqual(bars(layered, y), litWidths, `level ${level}/${max}, composited bars at row ${y}`);
-    }
     for (let y = 0; y < HEIGHT; y++) {
         for (let x = 0; x < SEAT_WIDTH; x++) {
             const glyph = x >= 67 && x < 99 && y >= 36 && y < 76;
-            const segment = level > 0 && y >= 99 && y < 107 && segments.some(([left, right]) => x >= left && x < right);
-            const coveredAccent = level > 0 && y >= 99 && y < 105 && !segment;
-            const expectedAlpha = segment || coveredAccent ? 255 : glyph ? level ? 255 : 153 : 0;
+            const segment = level > 0 && y >= 99 && y < 107 ? segments.findIndex(([left, right]) => x >= left && x < right) : -1;
+            const coveredAccent = level > 0 && y >= 99 && y < 105 && segment === -1;
+            const expectedAlpha = segment >= 0 || coveredAccent ? 255 : glyph ? level ? 255 : 153 : 0;
             const alpha = canvas.d[4 * (y * SEAT_WIDTH + x) + 3];
             if (alpha !== expectedAlpha) {
                 assert.equal(alpha, expectedAlpha, `level ${level}, seat pixel (${x}, ${y})`);
             }
-            if (!expectedAlpha) {
-                assert.ok(sameColor(layered, x + 1, y, rgb(background, x + 1, y)));
-            } else if (coveredAccent) {
-                assert.deepEqual(rgb(layered, x + 1, y), [1, 4, 8], 'the factory accent is covered');
+            if (!glyph) {
+                const expectedColor = segment >= 0 ? (segment < level ? HEAT : TRACK) :
+                    coveredAccent ? [1, 4, 8] : rgb(background, x + 1, y);
+                if (!sameColor(layered, x + 1, y, expectedColor)) {
+                    assert.deepEqual(rgb(layered, x + 1, y), expectedColor, `level ${level}, composited pixel (${x}, ${y})`);
+                }
             }
         }
     }
@@ -112,7 +106,7 @@ function assertSeatFrame(client, level, max = 4) {
     assert.deepEqual(rgb(layered, SEAT_WIDTH + 1, 103), rgb(background, SEAT_WIDTH + 1, 103));
 }
 
-test('seat frames draw one glyph and separated heat bars on a transparent surface at every level', () => {
+test('rapid taps on either seat preserve factory trim at Off and mask the native line between active bars', () => {
     const worker = new EventEmitter();
     const requests = [];
     worker.connected = true;
@@ -120,6 +114,7 @@ test('seat frames draw one glyph and separated heat bars on a transparent surfac
     worker.kill = () => { worker.connected = false; };
     const clients = [];
     const icons = seatArtwork();
+    const { trim, withAccent } = factoryTrim();
     let now = 0;
     const manager = createClimate((snapshot) => strip.replace(0, [], snapshot), () => worker);
     const strip = startStrip(() => {
@@ -147,7 +142,7 @@ test('seat frames draw one glyph and separated heat bars on a transparent surfac
             const claims = [{ x: 0, y: 13, w: SEAT_WIDTH, h: HEIGHT - 26 }];
             assert.deepEqual(client.placement, placement);
             assert.deepEqual(client.claims, claims);
-            assertSeatFrame(client, 0);
+            assertSeatFrame(client, 0, trim);
             client.touch(60, 12);
             client.touch(60, 107);
             assert.equal(requests.length, 0, 'surface margins leave factory touch routing alone');
@@ -159,15 +154,17 @@ test('seat frames draw one glyph and separated heat bars on a transparent surfac
                 const [request] = requests;
                 assert.equal(request.key, key);
                 assert.equal(manager.state()[key].level, previousLevel);
-                assertSeatFrame(client, previousLevel);
                 client.touch(84, 55);
                 assert.equal(requests.length, 1, 'a pending tap cannot submit a second write');
+                // The native line can arrive before the first confirmation or linger after the last.
+                assertSeatFrame(client, previousLevel, withAccent);
                 requests.shift();
 
                 status[key] = { level, max: 4 };
                 confirm(status, request.id);
                 assert.equal(manager.state()[key].level, level);
-                assertSeatFrame(client, level);
+                assertSeatFrame(client, level, withAccent);
+                if (!level) assertSeatFrame(client, 0, trim);
                 assert.deepEqual(client.placement, placement);
                 assert.deepEqual(client.claims, claims);
                 assert.equal(clients.length, SEATS.length, 'heat confirmation updates the original renderer');
@@ -175,10 +172,10 @@ test('seat frames draw one glyph and separated heat bars on a transparent surfac
 
             for (const max of [1, 2, 3]) {
                 confirm({ ...status, [key]: { level: max, max } });
-                assertSeatFrame(client, max, max);
+                assertSeatFrame(client, max, withAccent, max);
             }
             confirm(status);
-            assertSeatFrame(client, 0);
+            assertSeatFrame(client, 0, trim);
         }
 
         const retired = clients[0];

@@ -46,6 +46,7 @@ From this source directory, run the tests with Node.js 24 and Python 3.
 ```sh
 node --test tests/*.cjs
 python3 -B tests/test_store_package.py
+python3 -B tools/dev/replay-regressions.py ../../../../PP-ID8-APPS
 ```
 
-[The runbook](docs/WORKFLOW.md) has the reproducible render preview, Node 8 runtime compatibility checks, archive validation, Store publishing steps, and on-car checklist.
+The last command uses the sibling Store checkout to reproduce reported seat, M Mode and Simulate failures on the affected releases and verify the fixes. See the runbook for local previews, Node 8 compatibility checks, archive validation, publishing and on-car checks. [Development runbook](docs/WORKFLOW.md)

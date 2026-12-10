@@ -166,12 +166,31 @@ function deferred() {
 }
 
 const childFixture = process.env.PP_MODE_WORKER_FIXTURE;
-if (['signal', 'burst', 'missing-database', 'cluster-read'].includes(childFixture)) {
+if (['signal', 'burst', 'missing-database', 'cluster-read', 'provider-wake'].includes(childFixture)) {
     const Module = require('node:module');
     const actual = Module._load;
     const holdCluster = childFixture === 'cluster-read';
     const { database, generate } = setup({ getter: holdCluster });
     const subscriptions = {};
+    const providerWake = childFixture === 'provider-wake';
+    let driveAvailability, retiredSetup;
+    if (providerWake) process.on('message', ({ fixtureCycle }) => {
+        if (fixtureCycle === 'wake') {
+            subscriptions[VEHICLE](WAITING);
+            // The previous native event group is gone. A positive offer alone cannot revive it.
+            retiredSetup = subscriptions[SETUP];
+            delete subscriptions[SETUP];
+            delete subscriptions[MODE];
+            driveAvailability(false);
+            subscriptions[VEHICLE](STARTING);
+            driveAvailability(true);
+        } else if (fixtureCycle === 'delayed') {
+            retiredSetup({ configuration: 'M1' });
+            process.send({ fixtureDelivered: 'delayed' });
+        } else if (fixtureCycle === 'press' && subscriptions[SETUP]) {
+            subscriptions[SETUP]({ configuration: 'M1' });
+        }
+    });
     if (childFixture === 'signal') process.on('message', ({ fixtureSetup }) => {
         if (fixtureSetup === 'M2') subscriptions[SETUP]({ configuration: fixtureSetup });
     });
@@ -188,11 +207,14 @@ if (['signal', 'burst', 'missing-database', 'cluster-read'].includes(childFixtur
         buildProxy(config) {
             return {
                 init() {},
-                subscribeToAvailability(fn) { fn(true); },
+                subscribeToAvailability(fn) {
+                    if (providerWake && config.serviceId === 0xb51f) driveAvailability = fn;
+                    fn(true);
+                },
                 subscribe({ name, onReceive }) {
                     subscriptions[name] = onReceive;
                     if (name === VEHICLE) onReceive(STARTING);
-                    if (name === SETUP && !holdCluster) onReceive({ configuration: 'M1' });
+                    if (name === SETUP && !holdCluster) onReceive({ configuration: providerWake ? 'NONE' : 'M1' });
                     if (name === MODE) onReceive({ other: 0, requestedMode: 'ROAD' });
                 },
                 getValue(field) {
@@ -205,7 +227,7 @@ if (['signal', 'burst', 'missing-database', 'cluster-read'].includes(childFixtur
                     return clusterReply.promise;
                 },
                 setValue(_, payload) {
-                    if (holdCluster && payload.selection === 'SPORT') {
+                    if ((holdCluster || providerWake) && payload.selection === 'SPORT' && subscriptions[MODE]) {
                         subscriptions[MODE]({ other: 0, requestedMode: 'SPORT' });
                     }
                     return new Promise((resolve, reject) => process.send({ fixtureButton: payload.selection },
@@ -709,6 +731,69 @@ if (['signal', 'burst', 'missing-database', 'cluster-read'].includes(childFixtur
             assert.deepEqual(f.calls.slice(-2).map(({ payload }) => payload.selection), [expected, 'NEUTRAL']);
         }
         assert.equal(f.calls.length, 4, 'each real setup change issues one press and release');
+    });
+
+    test('saved M1 switches ROAD to SPORT after a notifier-only provider wakes across real IPC', { timeout: 24000 }, async (t) => {
+        const { defaults } = require('../tools/pp-data-overlays/config');
+        const { createController } = require('../tools/pp-data-overlays/service');
+        const createTransport = require('../tools/pp-data-overlays/m-mode-transport');
+        const child = fork(__filename, [], {
+            env: { ...process.env, PP_MODE_WORKER_FIXTURE: 'provider-wake' }, execArgv: [], silent: true,
+        });
+        const saved = defaults();
+        saved.mMode = { ...saved.mMode, enabled: true, m1: 'sport', off: 'sport', bootSport: false };
+        const controller = createController(saved, () => assert.fail('wake must not rewrite the saved mapping'),
+            async () => [], {}, () => {}, Date.now, undefined, (mode) => transport.request(mode));
+        const transport = createTransport(controller.mModeEvent, controller.mModeDisconnected, () => child);
+        t.after(() => {
+            controller.close(); transport.close();
+            if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+        });
+        controller.start();
+        transport.start();
+        const writes = [];
+        const started = deferred();
+        child.on('message', ({ fixtureButton, event }) => {
+            if (fixtureButton) writes.push(fixtureButton);
+            if (event && controller.view().mMode.active === 0 && controller.view().mMode.mode === 'road') started.finish();
+        });
+        function waitForMessage(matches, limit) {
+            return new Promise((resolve) => {
+                function finish() {
+                    clearTimeout(timer);
+                    child.removeListener('message', message);
+                    resolve();
+                }
+                function message(data) { if (matches(data)) finish(); }
+                const timer = limit && setTimeout(finish, limit);
+                child.on('message', message);
+            });
+        }
+        function heartbeat() { return waitForMessage((message) => message.pulse === true); }
+        function pressM1() {
+            // If the old release never issues the button request, compare the recorded writes at the deadline.
+            const released = waitForMessage((message) => message.fixtureButton === 'NEUTRAL', 5000);
+            child.send({ fixtureCycle: 'press' });
+            return released;
+        }
+        await started.promise;
+        await pressM1();
+        assert.deepEqual(writes, ['SPORT', 'NEUTRAL'], 'the saved M1 mapping worked before standby');
+        writes.length = 0;
+        child.send({ fixtureCycle: 'wake' });
+        await heartbeat();
+        await heartbeat(); // The provider's current NONE / ROAD fields have had a full cycle to replay.
+        const delivered = waitForMessage((message) => message.fixtureDelivered === 'delayed');
+        child.send({ fixtureCycle: 'delayed' });
+        await delivered;
+        // Leave a full heartbeat interval for any spurious command before sending the fresh press.
+        await heartbeat();
+        await heartbeat();
+        assert.deepEqual(writes, [], 'neither restored Off mapped to SPORT nor the old M1 callback may press the button');
+
+        await pressM1();
+        assert.deepEqual(writes, ['SPORT', 'NEUTRAL'], 'one fresh M1 must issue the saved mapping and release');
+        assert.equal(controller.view().mMode.mode, 'sport', 'the native fixture acknowledged SPORT');
     });
 
     test('a failed cluster baseline on wake is retried before the startup SPORT window closes', async (t) => {

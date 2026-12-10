@@ -33,6 +33,7 @@ The commands below start in `car-apps/apps/pp_engine_preview/source` unless spec
 ```sh
 node --test tests/*.cjs
 python3 -B tests/test_store_package.py
+python3 -B tools/dev/replay-regressions.py ../../../../PP-ID8-APPS
 git diff --check
 ```
 
@@ -49,6 +50,21 @@ Node 24 runs the tests, including the mock-timer API. Use the same page actions 
 | App preferences, update records, and recovery client | `node --test tests/settings-recovery*.cjs tests/queued-settings-recovery.cjs` |
 | M Mode and worker lifecycle | `node --test tests/m-mode*.cjs tests/overlay-worker-lifecycle.cjs` |
 | Store layout, app archive, and companion | `python3 -B tests/test_store_package.py` |
+
+### Replay reported regressions before release
+
+The replay command uses the local Store checkout and its Git history. Adjust the path if the two repositories are in different locations. It runs the same named test against the affected Store payload, a published fix, and the development checkout. The affected release must fail at the recorded assertion. A missing test, import failure, or timeout fails the replay.
+
+| Scenario | Observable result |
+| --- | --- |
+| Both seats cycle rapidly through Off and four heat levels on the same surface | At Off, the underlying trim shows through. While active, the lit segments remain distinct even when BMW is still drawing one continuous line. |
+| Saved M1 → SPORT works before standby, then the M Drive provider withdraws and returns | Restored state and a delayed callback issue zero button writes. The first fresh M1 sends one SPORT press and one NEUTRAL release, and the acknowledged display mode becomes SPORT. |
+| M1 and M2 are mapped to different modes, and the driver selects the other setup before the previous display change arrives | Delayed ROAD or SPORT feedback cannot override the latest selection in either direction. |
+| Simulate receives a GPU refusal after its first picture at 850 RPM | A subsequent 2,750 RPM reading produces a new dashboard frame with the picture suppressed. A separate upload test checks a full 384 × 384 picture, including allocation count and premultiplied pixels. |
+
+For a new field report, record the installed versions, starting settings and exact action sequence. Exercise the normal touch, worker or renderer path and assert the first observable result that went wrong. When the symptom can be reproduced offline, keep that assertion and its affected release in the replay. Use the parked-car checks below for behavior that depends on the actual head unit.
+
+### Local screen preview
 
 The local iDrive preview is a fixture harness. It draws through the production `ContentGrid`, command recorder, and software Canvas. It supplies mock socket and RHMI events and validates touch target bounds, overlap, and knob reachability. It does not boot iDrive firmware, use the live GPU compositor, or connect to a vehicle.
 

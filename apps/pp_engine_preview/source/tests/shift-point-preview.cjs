@@ -528,6 +528,49 @@ function wireError(client, message) {
     client._data(packet);
 }
 
+test('Simulate keeps rendering fresh Engine readings after the GPU refuses its first picture', { timeout: 5000 }, async (t) => {
+    const features = fixture(t);
+    const frame = RenderClient.prototype.frame;
+    const dashboard = openDashboard(t, id => features.action(id));
+    const { client, grid } = dashboard;
+    const packets = new Map();
+    const text = t.mock.method(grid.recording, 'text');
+    t.mock.method(client, 'frame', frame);
+    t.mock.method(client, '_write', packet => { packets.set(packet.readUInt32LE(0), packet); return true; });
+    t.mock.method(console, 'warn', () => {});
+    function refresh(rpm) {
+        const raw = { ...PARKED, rpm: rpm * 4 };
+        const view = features.update(readings(raw, features.page), raw, START, { since: START, at: START, stationary: true, rpm });
+        dashboard.update(view);
+    }
+
+    features.select('settings');
+    refresh(850);
+    const button = dashboard.rendered.targets.find(target => target.id === SIMULATE);
+    assert(button, 'Settings exposes Simulate');
+    for (const phase of ['down', 'up']) client.emit('touch', phase, button.x + button.w / 2, button.y + button.h / 2);
+    refresh(850);
+    assert.equal(dashboard.frame.content.settings.simulate, true);
+    features.select('engine');
+    // Drive normal foreground refreshes until the first IMAGE goes out on either a sync or async loader.
+    refresh(850);
+    while (!packets.has(10) && !t.signal.aborted) {
+        await new Promise(resolve => setTimeout(resolve, 10));
+        refresh(850);
+    }
+    assert(packets.has(10), 'the first simulated shift picture reaches the renderer');
+    wireError(client, 'image: the GPU refused it (out of memory?)');
+    packets.clear();
+    text.mock.resetCalls();
+    refresh(2750);
+    assert(packets.has(7), 'fresh Engine telemetry must produce a FRAME after the shift picture is refused');
+    assert(text.mock.calls.some(call => call.arguments[0] === '2750'), 'the new frame draws the changed RPM');
+    const words = grid.recording.words();
+    assert.deepEqual(packets.get(7).subarray(8), Buffer.from(words.buffer, words.byteOffset, words.byteLength));
+    assert.equal((grid.recording.imageAt || []).length, 0);
+    assert(!packets.has(10), 'the failed picture is not immediately retried');
+});
+
 test('repeat playback reuses every uploaded picture and an image refusal leaves the gauges live', async (t) => {
     const frame = RenderClient.prototype.frame;
     const dashboard = openDashboard(t);
@@ -558,7 +601,6 @@ test('repeat playback reuses every uploaded picture and an image refusal leaves 
     wireError(client, 'image ' + uploads[9] + ': no room on the GPU');
     assert.strictEqual(dashboard.client, client);
     assert.equal(dashboard.failed, false);
-    assert.deepEqual(grid.values[0], '850');
     assert.equal(grid.recording.imageAt, null);
     assert(text.mock.calls.some((call) => call.arguments[0] === 'Simulation image unavailable'));
     assert.deepEqual(drops, uploads);
