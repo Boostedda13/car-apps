@@ -251,10 +251,12 @@ test('seat LED frames survive rapid taps and delayed renderer acknowledgements o
     const manager = createClimate((snapshot) => run.strip.replace(0, [], snapshot), () => worker);
     const run = fixture(true, 0, (key) => manager.tap(key));
     const icons = makeIcons({ [key]: Buffer.alloc(SIZE * SIZE, 255) });
+    // These are factory HMI surfaces, supplied only to the test compositor. The overlay receives no trim image.
     const trim = new Canvas(122, 120).clear('#293848');
-    const { heat, heatTrack } = OVERLAY_COLORS.strip;
-    const accent = new Canvas(122, 120).blit(trim, 0, 0).fillRect(1, 99, 120, 6, heat);
-    const row = (canvas, y) => canvas.d.subarray((y * canvas.w + 1) * 4, (y * canvas.w + 121) * 4);
+    trim.gradientRect(0, 96, 122, 15, [[0, '#1d314a'], [1, '#3c5369']]);
+    trim.gradientRect(69, 96, 53, 15, [[0, '#243953'], [1, '#4d6179']]);
+    const red = '#ff303b', gray = '#363636';
+    const accent = new Canvas(122, 120).blit(trim, 0, 0).fillRect(1, 99, 120, 6, red);
     let revision = 0;
     function confirm(level) {
         worker.emit('message', { snapshot: { [key]: { level, max: 4 } }, revisions: { [key]: ++revision } });
@@ -265,15 +267,26 @@ test('seat LED frames survive rapid taps and delayed renderer acknowledgements o
         seat.ack(); // May submit the next frame; the compositor still shows these saved pixels.
         return pixels;
     }
-    function check(pixels, level, background, phase) {
-        const composite = new Canvas(122, 120).blit(background, 0, 0).blit(pixels, 1, 0);
-        const centers = row(composite, 102);
-        const colors = [15, 45, 75, 105].map((x) => Buffer.from(centers.subarray(x * 4, x * 4 + 3)).toString('hex'));
-        const expected = Array.from({ length: 4 }, (_, index) => (index < level ? heat : heatTrack).slice(1).toLowerCase());
-        assert.deepEqual(colors, expected, phase);
-        const alternate = new Canvas(122, 120).blit(background === accent ? trim : accent, 0, 0).blit(pixels, 1, 0);
-        for (let y = 99; y < 105; y++) assert.deepEqual(row(composite, y), row(alternate, y), phase + ' across the whole native line');
-        for (const y of [98, 107]) assert.deepEqual(row(composite, y), row(background, y), 'factory trim outside the LEDs');
+    function composite(pixels, background) {
+        return new Canvas(122, 120).blit(background, 0, 0).blit(pixels, 1, 0);
+    }
+    function check(actual, level, phase) {
+        const expected = new Canvas(122, 120).blit(trim, 0, 0);
+        if (level > 0) {
+            for (const [i, x] of [0, 32, 64, 96].entries()) {
+                expected.fillRect(x + 1, 99, 24, 8, i < level ? red : gray);
+            }
+        }
+        for (let y = 98; y <= 107; y++) {
+            for (let x = 0; x < 122; x++) {
+                const i = 4 * (y * actual.w + x);
+                const pixel = actual.d.subarray(i, i + 4);
+                const target = expected.d.subarray(i, i + 4);
+                if (!pixel.every((channel, j) => channel === target[j])) {
+                    assert.deepEqual([...pixel], [...target], phase + ' at seat pixel (' + (x - 1) + ', ' + y + ')');
+                }
+            }
+        }
     }
     try {
         manager.start();
@@ -282,8 +295,7 @@ test('seat LED frames survive rapid taps and delayed renderer acknowledgements o
         const [seat] = run.clients;
         seat.handshake();
         run.advance(19);
-        let shown = present(seat);
-        check(shown, 4, accent, 'four active blocks precede the tap');
+        const beforeTap = composite(present(seat), accent);
         seat.tap(); seat.tap();
         assert.deepEqual(requests.map((request) => request.expected.level), [4]);
         run.advance(2); // Submit a duplicate four-level frame and delay its acknowledgement.
@@ -291,24 +303,36 @@ test('seat LED frames survive rapid taps and delayed renderer acknowledgements o
         worker.emit('message', { done: requests[0].id, success: true });
         seat.tap();
         assert.equal(requests.length, 1, 'the old frame still shows four');
-        shown = present(seat);
-        check(shown, 4, accent, 'the queued four-level frame stays intact');
+        const queuedFour = composite(present(seat), accent);
         seat.tap();
         assert.equal(requests.length, 1, 'the zero frame is submitted but has not been presented');
-        shown = present(seat);
-        check(shown, 0, accent, 'the first visible Off frame must hide a late factory red line under four unlit blocks');
-        check(shown, 0, trim, 'the same Off frame stays unlit when the factory HMI catches up');
+        const off = present(seat);
+        const firstOff = composite(off, accent);
+        const settledOff = composite(off, trim);
 
         seat.tap(); seat.tap();
         assert.deepEqual(requests.map((request) => request.expected.level), [4, 0]);
         run.advance(2); // This time the native HMI draws its red accent before the level-one report.
-        check(shown, 0, accent, 'the native HMI alone cannot light a block');
+        const beforeConfirmation = composite(off, accent);
         confirm(1);
         worker.emit('message', { done: requests[1].id, success: true });
-        shown = present(seat);
-        check(shown, 0, accent, 'the queued Off frame still covers the native accent');
-        shown = present(seat);
-        check(shown, 1, accent, 'the confirmed On frame lights only the first block');
+        const queuedOff = composite(present(seat), accent);
+        const firstOn = composite(present(seat), accent);
+
+        // Give the symptom its own assertion independent of bar dimensions or gap styling.
+        const firstRow = 4 * (102 * firstOff.w + 1);
+        let redPixels = 0;
+        for (let i = firstRow; i < firstRow + 4 * 120; i += 4) {
+            if (firstOff.d[i] === 255 && firstOff.d[i + 1] === 48 && firstOff.d[i + 2] === 59) redPixels++;
+        }
+        assert.notEqual(redPixels, 120, 'the first visible Off frame must not flash a continuous 120 px red line');
+        check(firstOff, 0, 'the first visible Off frame must restore factory trim');
+        check(settledOff, 0, 'the settled Off frame must preserve factory trim');
+        check(beforeConfirmation, 0, 'the early native On accent must leave Off trim visible until confirmation');
+        check(queuedOff, 0, 'the outstanding Off frame must preserve factory trim');
+        check(firstOn, 1, 'the first confirmed On frame must have one hot block and three unlit blocks with factory trim in the gaps');
+        check(beforeTap, 4, 'full heat must have four flat blocks with factory trim in the gaps');
+        check(queuedFour, 4, 'the queued full-heat frame must preserve the four distinct blocks');
     } finally { manager.close(); run.strip.close(); dropIcons(icons); }
 });
 

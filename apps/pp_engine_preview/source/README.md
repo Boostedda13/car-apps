@@ -49,4 +49,4 @@ python3 -B tests/test_store_package.py
 python3 -B tools/dev/replay-regressions.py ../../../../PP-ID8-APPS
 ```
 
-The last command uses the sibling Store checkout to reproduce reported seat, M Mode and Simulate failures on the affected releases and verify the fixes. See the runbook for local previews, Node 8 compatibility checks, archive validation, publishing and on-car checks. [Development runbook](docs/WORKFLOW.md)
+The last command checks known outcomes on the published seat, M Mode and Simulate versions, then requires the workspace to pass. The handoff records the open fifth-tap seat regression. See the runbook for local previews, Node 8 compatibility checks, archive validation, publishing and on-car checks. [Development runbook](docs/WORKFLOW.md)

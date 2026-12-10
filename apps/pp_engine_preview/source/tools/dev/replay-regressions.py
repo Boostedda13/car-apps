@@ -1,4 +1,4 @@
-"""Run current regression fixtures against the affected Store release, its fix and this checkout."""
+"""Reproduce recorded Store outcomes and require every current workspace regression to pass."""
 
 import argparse
 from pathlib import Path
@@ -17,23 +17,19 @@ OVERLAYS_017 = "0e9d5cebb457d4db1c4703d09583e9207782e785"
 APP_0237 = "68cef0b143a2be5b7f7e3e43c5e26106ae15e920"
 
 RAPID_M = ("m-mode.cjs",
-           "rapid direct M1 and M2 changes restore the last selection after delayed display feedback",
-           "after M1 is superseded by M2, the display must return to ROAD")
+           "rapid direct M1 and M2 changes restore the last selection after delayed display feedback")
 SEAT = ("seat-climate.cjs",
-        "both seats show only the LED blocks and glyph through rapid taps and a lingering factory accent",
-        "full heat must show a red LED face inside the former black band")
+        "rapid taps preserve flat seat blocks, visible trim in the gaps and a glyph-only Off frame")
 SEAT_ACK = ("overlay-strip-recovery.cjs",
-            "seat LED frames survive rapid taps and delayed renderer acknowledgements over a late factory accent",
-            "the first visible Off frame must hide a late factory red line under four unlit blocks")
+            "seat LED frames survive rapid taps and delayed renderer acknowledgements over a late factory accent")
+SEAT_TRIM = ("seat-trim-reference.cjs",
+             "a supplied clean trim sample restores the spaced indicators and Off over a lingering factory line")
 M_MODE = ("m-mode-worker.cjs",
-          "saved M1 switches ROAD to SPORT after a notifier-only provider wakes across real IPC",
-          "one fresh M1 must issue the saved mapping and release")
+          "saved M1 switches ROAD to SPORT after a notifier-only provider wakes across real IPC")
 SIMULATE = ("shift-point-preview.cjs",
-            "Simulate keeps rendering fresh Engine readings after the GPU refuses its first picture",
-            "fresh Engine telemetry must produce a FRAME after the shift picture is refused")
+            "Simulate keeps rendering fresh Engine readings after the GPU refuses its first picture")
 UPLOAD = ("renderd-image.cjs",
-          "a shift picture uploads once in one image-sized buffer with premultiplied pixels",
-          "a separate full-size premultiply or framing buffer doubles transient memory")
+          "a shift picture uploads once in one image-sized buffer with premultiplied pixels")
 
 
 def unpack(store, revision, app_version, target):
@@ -51,8 +47,8 @@ def unpack(store, revision, app_version, target):
     shutil.copytree(SOURCE / "tests", target / "tests")
 
 
-def check(case, root, label, expect_failure=False):
-    filename, title, symptom = case
+def check(case, root, label, expected_failure=None):
+    filename, title = case
     result = subprocess.run(
         ["node", "--test", "--test-reporter=junit", f"--test-name-pattern=^{re.escape(title)}$",
          f"tests/{filename}"], cwd=root, capture_output=True, text=True, timeout=45)
@@ -62,40 +58,70 @@ def check(case, root, label, expect_failure=False):
         tests = []
     if len(tests) == 1 and tests[0].get("name") == title:
         failure = tests[0].find("failure")
-        if expect_failure:
+        if expected_failure is not None:
             if (result.returncode == 1 and failure is not None
                     and failure.get("type") == "testCodeFailure"
-                    and failure.get("message", "").splitlines()[:1] == [symptom]
+                    and failure.get("message", "").splitlines()[:1] == [expected_failure]
                     and "AssertionError [ERR_ASSERTION]" in (failure.text or "")):
                 print(f"{label} failed as expected: {failure.get('message').strip()}", flush=True)
-                return
+                return True
         elif result.returncode == 0 and len(tests[0]) == 0:
             print(f"{label} passed: {title}", flush=True)
-            return
-    expected = f"the assertion '{symptom}'" if expect_failure else "one passing test"
-    raise SystemExit(f"{label}: expected {expected} for '{title}'.\n{result.stdout}{result.stderr}")
+            return True
+    expected = f"assertion '{expected_failure}'" if expected_failure is not None else "one passing test"
+    print(f"{label}: expected {expected} for '{title}'.", file=sys.stderr)
+    if len(tests) == 1 and tests[0].get("name") == title and tests[0].find("failure") is not None:
+        print(tests[0].find("failure").get("message"), file=sys.stderr)
+    else:
+        print(result.stdout, file=sys.stderr)
+    if result.stderr:
+        print(result.stderr, file=sys.stderr)
+    return False
 
 
-def check_release(store, revision, label, cases, app_version=None, expect_failure=False):
+def check_release(store, revision, label, cases, app_version=None):
     with tempfile.TemporaryDirectory(prefix="pp-regressions-") as tmp:
         root = Path(tmp)
         unpack(store, revision, app_version, root)
-        for case in cases:
-            check(case, root, label, expect_failure)
+        for case, expected_failure in cases.items():
+            if not check(case, root, label, expected_failure):
+                raise SystemExit(1)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("store", type=Path, help="local PP-ID8-APPS checkout with release history")
     store = parser.parse_args().store.resolve()
-    check_release(store, APP_0237, "Overlays 0.1.16", [RAPID_M], expect_failure=True)
-    check_release(store, OVERLAYS_017, "Overlays 0.1.17", [M_MODE], expect_failure=True)
-    check_release(store, OVERLAYS_018, "Overlays 0.1.18", [SEAT, SEAT_ACK], expect_failure=True)
-    check_release(store, RELEASE_0241, "Overlays 0.1.19", [RAPID_M, SEAT, SEAT_ACK, M_MODE])
-    check_release(store, APP_0237, "PP DATA 0.2.37", [SIMULATE, UPLOAD], app_version="0.2.37", expect_failure=True)
-    check_release(store, RELEASE_0241, "PP DATA 0.2.41", [SIMULATE, UPLOAD], app_version="0.2.41")
-    for case in [RAPID_M, SEAT, SEAT_ACK, M_MODE, SIMULATE, UPLOAD]:
-        check(case, SOURCE, "Workspace")
+    check_release(store, APP_0237, "Overlays 0.1.16", {
+        RAPID_M: "after M1 is superseded by M2, the display must return to ROAD",
+    })
+    check_release(store, OVERLAYS_017, "Overlays 0.1.17", {
+        M_MODE: "one fresh M1 must issue the saved mapping and release",
+    })
+    check_release(store, OVERLAYS_018, "Overlays 0.1.18", {
+        SEAT: "level 4, composited pixel (24, 99)",
+        SEAT_ACK: "the first visible Off frame must not flash a continuous 120 px red line",
+        SEAT_TRIM: "driver level 1 must match the clean reference with the correct trim sample",
+    })
+    check_release(store, RELEASE_0241, "Overlays 0.1.19", {
+        RAPID_M: None, M_MODE: None,
+        SEAT: "the original flat red seat block must reach its left edge",
+        SEAT_ACK: "the first visible Off frame must restore factory trim at seat pixel (0, 99)",
+        SEAT_TRIM: "driver level 0 must match the clean reference with the correct trim sample",
+    })
+    check_release(store, APP_0237, "PP DATA 0.2.37", {
+        SIMULATE: "fresh Engine telemetry must produce a FRAME after the shift picture is refused",
+        UPLOAD: "a separate full-size premultiply or framing buffer doubles transient memory",
+    }, app_version="0.2.37")
+    check_release(store, RELEASE_0241, "PP DATA 0.2.41", {SIMULATE: None, UPLOAD: None}, app_version="0.2.41")
+
+    # Run every candidate case, even when an open defect has already failed its gate.
+    failed = []
+    for case in (RAPID_M, M_MODE, SIMULATE, UPLOAD, SEAT, SEAT_TRIM, SEAT_ACK):
+        if not check(case, SOURCE, "Workspace"):
+            failed.append(case[1])
+    if failed:
+        raise SystemExit("Release blocked. Failing workspace tests:\n  " + "\n  ".join(failed))
 
 
 if __name__ == "__main__":
