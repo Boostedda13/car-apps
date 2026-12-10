@@ -11,7 +11,8 @@ import xml.etree.ElementTree as ET
 
 
 SOURCE = Path(__file__).resolve().parents[2]
-FIXED = "5243934fa4dcac675c54709ec995d3b445862ac5"
+RELEASE_0241 = "28ca82f378d1172c135edb1da1e1a697b1c889bf"
+OVERLAYS_018 = "5243934fa4dcac675c54709ec995d3b445862ac5"
 OVERLAYS_017 = "0e9d5cebb457d4db1c4703d09583e9207782e785"
 APP_0237 = "68cef0b143a2be5b7f7e3e43c5e26106ae15e920"
 
@@ -19,8 +20,11 @@ RAPID_M = ("m-mode.cjs",
            "rapid direct M1 and M2 changes restore the last selection after delayed display feedback",
            "after M1 is superseded by M2, the display must return to ROAD")
 SEAT = ("seat-climate.cjs",
-        "rapid taps on either seat preserve factory trim at Off and mask the native line between active bars",
-        "level 0, seat pixel (0, 99)")
+        "both seats show only the LED blocks and glyph through rapid taps and a lingering factory accent",
+        "full heat must show a red LED face inside the former black band")
+SEAT_ACK = ("overlay-strip-recovery.cjs",
+            "seat LED frames survive rapid taps and delayed renderer acknowledgements over a late factory accent",
+            "the first visible Off frame must hide a late factory red line under four unlit blocks")
 M_MODE = ("m-mode-worker.cjs",
           "saved M1 switches ROAD to SPORT after a notifier-only provider wakes across real IPC",
           "one fresh M1 must issue the saved mapping and release")
@@ -85,11 +89,12 @@ def main():
     parser.add_argument("store", type=Path, help="local PP-ID8-APPS checkout with release history")
     store = parser.parse_args().store.resolve()
     check_release(store, APP_0237, "Overlays 0.1.16", [RAPID_M], expect_failure=True)
-    check_release(store, OVERLAYS_017, "Overlays 0.1.17", [SEAT, M_MODE], expect_failure=True)
-    check_release(store, FIXED, "Overlays 0.1.18", [RAPID_M, SEAT, M_MODE])
+    check_release(store, OVERLAYS_017, "Overlays 0.1.17", [M_MODE], expect_failure=True)
+    check_release(store, OVERLAYS_018, "Overlays 0.1.18", [SEAT, SEAT_ACK], expect_failure=True)
+    check_release(store, RELEASE_0241, "Overlays 0.1.19", [RAPID_M, SEAT, SEAT_ACK, M_MODE])
     check_release(store, APP_0237, "PP DATA 0.2.37", [SIMULATE, UPLOAD], app_version="0.2.37", expect_failure=True)
-    check_release(store, FIXED, "PP DATA 0.2.40", [SIMULATE, UPLOAD], app_version="0.2.40")
-    for case in [RAPID_M, SEAT, M_MODE, SIMULATE, UPLOAD]:
+    check_release(store, RELEASE_0241, "PP DATA 0.2.41", [SIMULATE, UPLOAD], app_version="0.2.41")
+    for case in [RAPID_M, SEAT, SEAT_ACK, M_MODE, SIMULATE, UPLOAD]:
         check(case, SOURCE, "Workspace")
 
 

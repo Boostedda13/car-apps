@@ -1,6 +1,6 @@
 # PP DATA Overlays for iDrive 8
 
-PP DATA `0.2.40` requires the PP DATA Overlays tool `0.1.18` or later. The Store installs or updates the tool as part of installing PP DATA. PP DATA supplies the settings screen and the tool draws the shortcut and heat icons through Robert's mgu-render. The tool uses the installed iDrive firmware for screen navigation and climate requests.
+PP DATA `0.2.41` requires the PP DATA Overlays tool `0.1.19` or later. The Store installs or updates the tool as part of installing PP DATA. PP DATA supplies the settings screen and the tool draws the shortcut and heat icons through Robert's mgu-render. The tool uses the installed iDrive firmware for screen navigation and climate requests.
 
 Settings → Overlays shows three equal-width cards for shortcuts, M Mode mappings, and shift lights. The lower climate bar still shows the live seat and steering-wheel heat icons. Tap a shortcut slot to open its destination and icon controls inline. The picker and assigned slots show the artwork used on the lower bar. App previews load only for visible choices and slots.
 
@@ -28,21 +28,21 @@ PP DATA owns the Settings screen and its foreground socket connection. The compa
 
 Navigation and climate each allow one request in flight. A disconnected worker is retired before it can be replaced. While a heater change awaits confirmation, additional taps are ignored. A queued press expires if the provider or its reported level changes. After a vehicle wake or service disconnect, the companion waits for fresh seat status and retries missing firmware artwork. A shortcut reassignment cancels a delayed launch of the old destination. The strip recovers stalled surfaces one at a time and releases each retired surface's touch claim.
 
-## Store artifacts
+## Personal Store on GitHub
+
+The personal Store follows `main` in `Boostedda13/PP-ID8-APPS`. Its app directory contains `app.json`, `icon.png`, and the versioned app archive. The Store builds the Overlays companion from `native/pp-data-overlays/component.json` and its listed files. PP DATA declares the companion as a dependency. The Store prevents removing it alone while PP DATA requires it and offers to remove it alongside PP DATA when no other installed component needs it.
+
+From the PP DATA development source, run `python3 tools/pp-data-overlays/build.py --out <catalog-directory> --repo-out <staging-directory>`. The staging directory contains the GitHub branch files. Update the existing Store tree in one commit, keeping its root README and prior versioned packages. Remove retired files from the Store's companion source directory when its file list changes. [Development source](https://github.com/Boostedda13/car-apps/tree/main/apps/pp_engine_preview/source) · [Release runbook](https://github.com/Boostedda13/car-apps/blob/main/apps/pp_engine_preview/source/docs/WORKFLOW.md)
+
+## USB or HTTPS catalog
+
+The builder writes these files to `--out`. Keep them together under `mgu-repo/` on USB or serve them together as an HTTPS catalog. [Store catalog formats](https://github.com/robertnisipeanu/mgu-store/blob/main/docs/PUBLISHING.md#2-catalog)
 
 | File | Purpose |
 | --- | --- |
-| `pp_engine_preview@0.2.40.tgz` | PP DATA app source package. The Store builds it on the MGU with a stock BMW SDK donor. |
-| `pp-data-overlays@0.1.18.tgz` | Overlay companion. Requires mgu-deploy `0.7.11` or later and mgu-render `0.6.10` or later. |
+| `pp_engine_preview@0.2.41.tgz` | PP DATA app source package. The Store builds it on the MGU with a stock BMW SDK donor. |
+| `pp-data-overlays@0.1.19.tgz` | Overlay companion. Requires mgu-deploy `0.7.11` or later and mgu-render `0.6.10` or later. |
 | `catalog.json` and `PP.png` | Store listing, package sizes, SHA-256 hashes, and PP DATA artwork. |
-
-Keep the files together in the same Store catalog directory. They can be staged as a USB Store source under `mgu-repo/` or hosted together as an HTTPS catalog. Both provide the same app and tool versions. [Store catalog formats](https://github.com/robertnisipeanu/mgu-store/blob/main/docs/PUBLISHING.md#2-catalog)
-
-The build runs from the PP DATA [development source](https://github.com/Boostedda13/car-apps/tree/main/apps/pp_engine_preview/source). Use `python3 tools/pp-data-overlays/build.py --out <directory>` from that directory. See the [development runbook](https://github.com/Boostedda13/car-apps/blob/main/apps/pp_engine_preview/source/docs/WORKFLOW.md) for a clean checkout, the fixture preview, archive validation, and the personal Store release workflow.
-
-The personal Store follows `main` in `Boostedda13/PP-ID8-APPS`. Add `--repo-out <staging-directory>` to prepare the matching branch files. The output preserves the prebuilt-app layout and declares Overlays in PP DATA's Store requirements. Update the existing Store tree in one commit, keeping its root README and prior versioned packages. Remove retired files from the Store's companion source directory when its file list changes.
-
-The tool is listed separately. The Store prevents removing it alone while PP DATA requires it and offers to remove it alongside PP DATA when no other installed component needs it.
 
 ## Head-unit integration
 
@@ -54,6 +54,6 @@ The tool is listed separately. The Store prevents removing it alone while PP DAT
 - A touch outside the app's claims can make mgu-render send `CLOSED` while passing the touch through to the HMI. PP DATA immediately shows its retained frame if RHMI still has the app in front. Actual focus loss and renderer disconnections follow the normal teardown or reconnect paths.
 - The app launcher, Store listing, default shortcut, and picker thumbnail use the same `PP.png` with enlarged lettering and rounded corners. Its artwork is available while the installed app catalog is loading. Other installed-app shortcuts use the PNG or supported firmware glyph listed in the app's RHMI entry point. The companion checks the installed `rhmiData/resources/` directory and then the package's asset paths. Reassigning a shortcut uses the new destination's icon by default. Custom icons are still available in the picker. The strip holds textures for at most four active destinations and releases them when those slots change.
 - On release, an installed-app shortcut reads the app's live installed metadata. The companion's navigation worker waits for the HMI provider and uses the firmware's generated SOME/IP request and response schemas. It can try both supported applet addresses. If iDrive does not confirm the requested screen, the companion asks AppStart to start the app and retries after a two-second registration delay. A cancelled touch preserves the saved slot. Shortcut launches and failures appear in the `pp-data-overlays` service journal.
-- The companion handles driver-seat, passenger-seat, and steering-wheel heat through the installed BMW interfaces. It loads glyphs at runtime from the vehicle's firmware and colors them from confirmed live state. Each supported seat keeps one surface, a fixed glyph position, and its original touch area. At a confirmed level above zero, the overlay paints the 120 × 6 px factory accent in the climate-bar background color before drawing the separate bars. At Off, it draws the seat glyph and leaves the area beneath it transparent so the original trim shows through. The area around the glyph and below the bars stays transparent at every level. A missing glyph or unavailable control leaves the factory HMI in charge of that button.
+- The companion handles driver-seat, passenger-seat, and steering-wheel heat through the installed BMW interfaces. It loads glyphs at runtime from the vehicle's firmware and colors them from confirmed live state. Each supported seat keeps one surface, a fixed glyph position, and its original touch area. A four-level seat has four individual LEDs below the glyph. At Off, all four LEDs are dim. At levels 1–4, the corresponding number light from left to right and hold that state until the car reports another level. The individual LED blocks cover the 120 × 8 px indicator area, keeping any factory accent behind them. Seats with one, two, or three supported levels show that many LEDs. A missing glyph or unavailable control leaves the factory HMI in charge of that button.
 
 If Settings reports the companion is unreachable, `systemctl status pp-data-overlays.service` shows whether the installed unit is running and `journalctl -b -u pp-data-overlays.service` shows its initialization and authorization messages. MGU Store can record the package as installed before the first full head-unit restart starts the new unit. For overlapping climate artwork, `systemctl cat mgu-render.service` shows which `overlay_apps` setting each installed drop-in supplies. The renderer reads changes at startup.

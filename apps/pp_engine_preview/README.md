@@ -1,6 +1,6 @@
 # PP DATA
 
-Development source, tests, and notes for PP DATA `0.2.27` and PP DATA Overlays `0.1.11` are in the [source directory](source/README.md) on `main`.
+The development README lists the current PP DATA and Overlays versions and links to the source, tests, and release notes on `main`. [Development README](source/README.md)
 
 Add [Boostedda13/PP-ID8-APPS](https://github.com/Boostedda13/PP-ID8-APPS) to MGU Store and follow `main` to install. The Store updates the Overlays companion with PP DATA.
 

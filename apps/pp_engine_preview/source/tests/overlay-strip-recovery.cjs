@@ -10,6 +10,7 @@ const vm = require('node:vm');
 const { Canvas } = require('../package/renderer/kit/canvas');
 const { play } = require('../package/renderer/kit/record');
 const { OVERLAY_COLORS } = require('../package/renderer/theme');
+const createClimate = require('../tools/pp-data-overlays/climate');
 const { SIZE, makeIcons, dropIcons } = require('../tools/pp-data-overlays/oe-icons');
 
 class Renderer extends EventEmitter {
@@ -37,7 +38,7 @@ class Renderer extends EventEmitter {
     tap() { this.emit('touch', 'down', 10, 20); this.emit('touch', 'up', 10, 20); }
 }
 
-function fixture(connected = true, count = 1) {
+function fixture(connected = true, count = 1, onGesture) {
     const filename = path.resolve(__dirname, '../tools/pp-data-overlays/strip.js');
     const clients = [];
     const states = [];
@@ -54,7 +55,10 @@ function fixture(connected = true, count = 1) {
         const client = new Renderer(connected);
         clients.push(client);
         return client;
-    }, (...args) => taps.push(args), (state) => states.push(state), () => now);
+    }, (...args) => {
+        taps.push(args);
+        if (onGesture) onGesture(...args);
+    }, (state) => states.push(state), () => now);
     strip.replace(count, Array.from({ length: count }, () => ({ empty: true })));
     return {
         strip, clients, states, taps,
@@ -230,11 +234,82 @@ test('fast taps on two seat sockets can finish out of order without consuming a 
         assert.equal(driver.frames, 3, 'intermediate reports coalesce while waiting for the renderer');
         const canvas = play(driver.words, new Canvas(120, 120));
         const row = canvas.d.subarray(99 * 120 * 4, 100 * 120 * 4);
-        const colors = [0, 32, 64, 96].map((x) => '#' + Buffer.from(row.subarray(x * 4, x * 4 + 3)).toString('hex'));
+        const colors = [15, 45, 75, 105].map((x) => '#' + Buffer.from(row.subarray(x * 4, x * 4 + 3)).toString('hex'));
         const { heat, heatTrack } = OVERLAY_COLORS.strip;
         assert.deepEqual(colors, [heat, heat, heatTrack, heatTrack].map((color) => color.toLowerCase()));
         assert.equal(passenger.frames, 1);
     } finally { run.strip.close(); dropIcons(icons); }
+});
+
+test('seat LED frames survive rapid taps and delayed renderer acknowledgements over a late factory accent', () => {
+    const key = 'driver.heat';
+    const requests = [];
+    const worker = new EventEmitter();
+    worker.connected = true;
+    worker.send = (message, done) => { requests.push(message); done(); };
+    worker.kill = () => { worker.connected = false; };
+    const manager = createClimate((snapshot) => run.strip.replace(0, [], snapshot), () => worker);
+    const run = fixture(true, 0, (key) => manager.tap(key));
+    const icons = makeIcons({ [key]: Buffer.alloc(SIZE * SIZE, 255) });
+    const trim = new Canvas(122, 120).clear('#293848');
+    const { heat, heatTrack } = OVERLAY_COLORS.strip;
+    const accent = new Canvas(122, 120).blit(trim, 0, 0).fillRect(1, 99, 120, 6, heat);
+    const row = (canvas, y) => canvas.d.subarray((y * canvas.w + 1) * 4, (y * canvas.w + 121) * 4);
+    let revision = 0;
+    function confirm(level) {
+        worker.emit('message', { snapshot: { [key]: { level, max: 4 } }, revisions: { [key]: ++revision } });
+    }
+    function present(seat) {
+        assert.ok(seat.waiting, 'a submitted frame is ready for the compositor');
+        const pixels = play(seat.words, new Canvas(120, 120));
+        seat.ack(); // May submit the next frame; the compositor still shows these saved pixels.
+        return pixels;
+    }
+    function check(pixels, level, background, phase) {
+        const composite = new Canvas(122, 120).blit(background, 0, 0).blit(pixels, 1, 0);
+        const centers = row(composite, 102);
+        const colors = [15, 45, 75, 105].map((x) => Buffer.from(centers.subarray(x * 4, x * 4 + 3)).toString('hex'));
+        const expected = Array.from({ length: 4 }, (_, index) => (index < level ? heat : heatTrack).slice(1).toLowerCase());
+        assert.deepEqual(colors, expected, phase);
+        const alternate = new Canvas(122, 120).blit(background === accent ? trim : accent, 0, 0).blit(pixels, 1, 0);
+        for (let y = 99; y < 105; y++) assert.deepEqual(row(composite, y), row(alternate, y), phase + ' across the whole native line');
+        for (const y of [98, 107]) assert.deepEqual(row(composite, y), row(background, y), 'factory trim outside the LEDs');
+    }
+    try {
+        manager.start();
+        run.strip.setHeatIcons(icons);
+        confirm(4);
+        const [seat] = run.clients;
+        seat.handshake();
+        run.advance(19);
+        let shown = present(seat);
+        check(shown, 4, accent, 'four active blocks precede the tap');
+        seat.tap(); seat.tap();
+        assert.deepEqual(requests.map((request) => request.expected.level), [4]);
+        run.advance(2); // Submit a duplicate four-level frame and delay its acknowledgement.
+        confirm(0);
+        worker.emit('message', { done: requests[0].id, success: true });
+        seat.tap();
+        assert.equal(requests.length, 1, 'the old frame still shows four');
+        shown = present(seat);
+        check(shown, 4, accent, 'the queued four-level frame stays intact');
+        seat.tap();
+        assert.equal(requests.length, 1, 'the zero frame is submitted but has not been presented');
+        shown = present(seat);
+        check(shown, 0, accent, 'the first visible Off frame must hide a late factory red line under four unlit blocks');
+        check(shown, 0, trim, 'the same Off frame stays unlit when the factory HMI catches up');
+
+        seat.tap(); seat.tap();
+        assert.deepEqual(requests.map((request) => request.expected.level), [4, 0]);
+        run.advance(2); // This time the native HMI draws its red accent before the level-one report.
+        check(shown, 0, accent, 'the native HMI alone cannot light a block');
+        confirm(1);
+        worker.emit('message', { done: requests[1].id, success: true });
+        shown = present(seat);
+        check(shown, 0, accent, 'the queued Off frame still covers the native accent');
+        shown = present(seat);
+        check(shown, 1, accent, 'the confirmed On frame lights only the first block');
+    } finally { manager.close(); run.strip.close(); dropIcons(icons); }
 });
 
 test('a seat tap requires its own confirmed level to be on screen from press to release', () => {

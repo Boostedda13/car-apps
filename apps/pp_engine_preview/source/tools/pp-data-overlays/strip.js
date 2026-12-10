@@ -17,8 +17,8 @@ const HANDSHAKE_MS = 6000;
 const FRAME_ACK_MS = 4000;
 const HEAT_SPOTS = { 'driver.wheel': 20, 'driver.heat': 864, 'passenger.heat': 2486 };
 const SEAT_LINE_Y = 99;
-const CLIMATE_ACCENT_HEIGHT = 6;
-const SEAT_GAP = 8;
+const LED_HEIGHT = 8;
+const LED_EDGE = 2;
 
 function hitAreas(count, climate = {}) {
     const areas = positions(FULL, count).map((x, key) => ({ key, x: x + 4, y: 13, w: BUTTON_W - 8, h: HEIGHT - 26 }));
@@ -50,15 +50,16 @@ function drawControl(record, box, slot, heat, pictures, picture, pressed) {
         if (!pictures || !heat) return;
         if (box.key !== 'driver.wheel') {
             record.image(pictures[heat.level > 0 ? 1 : 0], x + 84 - OEM_SIZE / 2, y + 55 - OEM_SIZE / 2, OEM_SIZE, OEM_SIZE);
-            if (!heat.level) return;
-            // Cover BMW's continuous accent behind the active bars. Off shows the factory trim.
-            record.fillRect(x, y + SEAT_LINE_Y, w, CLIMATE_ACCENT_HEIGHT, OVERLAY_COLORS.strip.climateBarBackground);
-            const barWidth = (w - (heat.max - 1) * SEAT_GAP) / heat.max;
-            for (let level = 0; level < heat.max; level++) {
-                const start = level * (barWidth + SEAT_GAP);
-                const left = Math.round(start);
-                record.fillRect(x + left, y + SEAT_LINE_Y, Math.round(start + barWidth) - left, 8,
-                    level < heat.level ? OVERLAY_COLORS.strip.heat : OVERLAY_COLORS.strip.heatTrack);
+            // The LED faces and their own edges tile BMW's accent, including after a transition to Off.
+            const colors = OVERLAY_COLORS.strip;
+            const top = y + SEAT_LINE_Y;
+            for (let i = 0; i < heat.max; i++) {
+                const left = x + Math.round(i * w / heat.max);
+                const right = x + Math.round((i + 1) * w / heat.max);
+                const lit = i < heat.level;
+                record.fillRect(left, top, LED_EDGE, LED_HEIGHT, lit ? colors.litEdgeLight : colors.unlitEdgeLight);
+                record.fillRect(left + LED_EDGE, top, right - left - 2 * LED_EDGE, LED_HEIGHT, lit ? colors.heat : colors.heatTrack);
+                record.fillRect(right - LED_EDGE, top, LED_EDGE, LED_HEIGHT, lit ? colors.litEdgeDark : colors.unlitEdgeDark);
             }
             return;
         }

@@ -145,7 +145,7 @@ def build(out, repo_out=None):
     (out / icon_name).write_bytes(icon)
     app_component = {
         "id": app["id"], "kind": "app", "version": app["version"], "title": "PP DATA",
-        "description": "Live engine readings, fault diagnostics, and climate-bar shortcuts for iDrive 8. Installs the PP DATA Overlays companion.",
+        "description": "Live engine readings, fault diagnostics, and climate-bar shortcuts for iDrive 8. The included Overlays companion shows confirmed seat heat with individual LEDs.",
         "build": "unit", "requires": app_requires, "mguNeeds": ["renderer"], "mguHmi": app["mguHmi"],
         "uninstallable": True, "icon": icon_name, "iconSha256": sha256(icon).hexdigest(),
         "artifact": app_archive,
