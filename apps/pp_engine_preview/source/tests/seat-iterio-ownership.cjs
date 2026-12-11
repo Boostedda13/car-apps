@@ -182,3 +182,20 @@ test('a tool that applies one of two changes is not taken as confirmed', async t
     assert.deepEqual(requests[1], { op: 'set', settings: { show: { [DRIVER]: 'off', [PASSENGER]: 'off' } } });
     assert.deepEqual([snapshot.settings.show[DRIVER], snapshot.settings.show[PASSENGER]], ['off', 'on']);
 });
+
+test('a request that fails after the change was sent says which buttons that tool was asked to switch off', async t => {
+    const snapshot = state();
+    // That tool may still apply a change it has received. The journal then shows that its buttons had been on.
+    const late = await endpoint(t, snapshot, (message, send) => { if (message.op === 'get') send(snapshot); });
+    await assert.rejects(hideIterioSeatButtons([DRIVER, PASSENGER], { socketPath: late.socketPath, timeoutMs: 300 }),
+        { message: 'IterioDev Overlays did not confirm seat setup; asked to switch off driver.heat, passenger.heat' });
+    snapshot.settings.show[DRIVER] = 'off'; // Off already: not asked for, so not named.
+    const gone = await endpoint(t, snapshot, (message, send, client) => { if (message.op === 'get') send(snapshot); else client.destroy(); });
+    await assert.rejects(hideIterioSeatButtons([DRIVER, PASSENGER], { socketPath: gone.socketPath, timeoutMs: 300 }),
+        { message: 'IterioDev Overlays disconnected before confirming seat setup; asked to switch off passenger.heat' });
+
+    const silent = await endpoint(t, snapshot, () => {}); // It greets and then says nothing: no change is sent.
+    await assert.rejects(hideIterioSeatButtons([PASSENGER], { socketPath: silent.socketPath, timeoutMs: 300 }),
+        { message: 'IterioDev Overlays did not confirm seat setup' });
+    assert.deepEqual(silent.requests, [{ op: 'get' }]);
+});

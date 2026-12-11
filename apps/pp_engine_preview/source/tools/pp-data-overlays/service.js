@@ -37,6 +37,12 @@ const SEAT_CHECK_MS = 1000;
 const SEAT_REQUEST_MS = 2500;
 const SEAT_REPLY_MS = 3500;
 
+// Milliseconds as timers count them. Setting the car's clock does not move them.
+function monotonic() {
+    const [seconds, nanos] = process.hrtime();
+    return seconds * 1000 + nanos / 1000000;
+}
+
 function createPreviewQueue(load, send) {
     let request = null;
     let running = false;
@@ -398,7 +404,7 @@ async function run() {
     function hideSeats(keys, isReady, timeoutMs, answerBy = Infinity) {
         const work = seatWork.then(() => {
             if (!keys.some(isReady)) return { present: false, changed: [] };
-            const limit = Math.min(timeoutMs, answerBy - Date.now());
+            const limit = Math.min(timeoutMs, answerBy - monotonic());
             if (!(limit > 0)) throw new Error('IterioDev Overlays did not confirm seat setup');
             return hideIterioSeatButtons(keys, { isReady, timeoutMs: limit });
         });
@@ -511,7 +517,7 @@ async function run() {
 
     async function hideSeatButtons(isCurrent) {
         try {
-            const result = await hideSeats(SEATS, isCurrent, SEAT_REQUEST_MS, Date.now() + SEAT_REPLY_MS);
+            const result = await hideSeats(SEATS, isCurrent, SEAT_REQUEST_MS, monotonic() + SEAT_REPLY_MS);
             let notice = 'IterioDev seat buttons hidden';
             if (!result.present) notice = 'IterioDev Overlays is not running';
             else if (!result.changed.length) notice = 'No active IterioDev seat buttons';

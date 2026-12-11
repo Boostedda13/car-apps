@@ -57,6 +57,8 @@ async function hideIterioSeatButtons(keys, options = {}) {
                 finished = true;
                 clearTimeout(timer);
                 client.destroy();
+                // That tool may still apply a change it was sent. The failure names the buttons asked for.
+                if (error && phase === 'confirm') error = new Error(error.message + '; asked to switch off ' + changed.join(', '));
                 if (error) reject(error);
                 else resolve({ present: true, changed });
             }

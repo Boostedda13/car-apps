@@ -573,31 +573,146 @@ test('a seat taken away and offered again after the car answered its tap returns
     } finally { run.strip.close(); dropIcons(icons); }
 });
 
-test('the hold of a seat that is away is not carried across a backwards clock correction', () => {
-    const run = fixture(true, 0, () => true);
-    const icons = makeIcons({ 'driver.heat': Buffer.alloc(SIZE * SIZE) });
-    const stripAlpha = (client) => play(client.words, new Canvas(120, 120)).d[(102 * 120 + 60) * 4 + 3];
+const SEAT_OFF = { level: 0, max: 4 };
+// The middle of a seat surface's strip row: 255 where the plain strip is painted, 0 where it is clear.
+const stripPainted = (client) => play(client.words, new Canvas(120, 120)).d[(102 * 120 + 60) * 4 + 3];
+const seatIcons = () => makeIcons({ 'driver.heat': Buffer.alloc(SIZE * SIZE), 'passenger.heat': Buffer.alloc(SIZE * SIZE),
+    'driver.wheel': Buffer.alloc(SIZE * SIZE) });
+// Offers these controls and answers the handshake of every surface made for them.
+function offer(run, count, climate) {
+    const before = run.clients.length;
+    run.strip.replace(count, Array.from({ length: count }, () => ({ empty: true })), climate);
+    const made = run.clients.slice(before);
+    for (const client of made) client.handshake();
+    return made;
+}
+// A seat at Off on the screen, tapped, with the tap sent to the car.
+function tappedSeat(run, key, count = 0) {
+    const seat = offer(run, count, { [key]: SEAT_OFF }).at(-1);
+    run.advance(19);
+    for (const client of run.clients) client.ack();
+    seat.tap();
+    assert.equal(stripPainted(seat), 255);
+    seat.ack();
+    return seat;
+}
+
+for (const key of ['driver.heat', 'passenger.heat']) {
+    test('the hold of ' + key + ' while it is away is not carried across a backwards clock correction', () => {
+        const run = fixture(true, 0, () => true);
+        const icons = seatIcons();
+        try {
+            run.strip.setHeatIcons(icons);
+            tappedSeat(run, key);
+            run.strip.replace(0, [], {}); // The seat is away when the clock is set back.
+            run.rewind();
+            const [again] = offer(run, 0, { [key]: SEAT_OFF });
+            assert.ok(!again.visible, 'hidden while the head unit wakes');
+            run.advance(19);
+            assert.equal(again.visible, true);
+            assert.equal(stripPainted(again), 0, 'a hold timed on the old clock would keep the strip painted for half a minute');
+        } finally { run.strip.close(); dropIcons(icons); }
+    });
+}
+
+test('a clock correction first noticed by a touch discards the hold of a seat that is away', () => {
+    const run = fixture(true, 1, () => true);
+    const icons = seatIcons();
     try {
         run.strip.setHeatIcons(icons);
-        run.strip.replace(0, [], { 'driver.heat': { level: 0, max: 4 } });
-        const [seat] = run.clients;
-        seat.handshake();
-        run.advance(19);
-        seat.ack();
-        seat.tap();
-        assert.equal(stripAlpha(seat), 255);
-        seat.ack();
-        run.strip.replace(0, [], {}); // The seat is away when the clock is set back.
-        run.rewind();
-        run.strip.replace(0, [], { 'driver.heat': { level: 0, max: 4 } });
-        const again = run.clients[1];
-        again.handshake();
-        assert.ok(!again.visible, 'hidden while the head unit wakes');
+        const [shortcut] = run.clients;
+        shortcut.handshake();
+        tappedSeat(run, 'driver.heat', 1);
+        run.strip.replace(1, [{ empty: true }], {}); // The seat is away when the clock is set back,
+        run.pause(-30000);
+        shortcut.tap(); // and a touch on the shortcut comes before the strip's timer.
+        assert.equal(shortcut.visible, false, 'the touch began the wake');
+        const [again] = offer(run, 1, { 'driver.heat': SEAT_OFF });
         run.advance(19);
         assert.equal(again.visible, true);
-        assert.equal(stripAlpha(again), 0, 'a hold timed on the old clock would keep the strip painted for half a minute');
+        assert.equal(stripPainted(again), 0);
     } finally { run.strip.close(); dropIcons(icons); }
 });
+
+test('a seat that was away across a tick of the strip returns with the strip painted', () => {
+    const run = fixture(true, 0, () => true);
+    const icons = seatIcons();
+    try {
+        run.strip.setHeatIcons(icons);
+        tappedSeat(run, 'driver.heat');
+        run.strip.replace(0, [], {});
+        run.advance(1);
+        const [again] = offer(run, 0, { 'driver.heat': SEAT_OFF });
+        assert.equal(stripPainted(again), 255);
+    } finally { run.strip.close(); dropIcons(icons); }
+});
+
+test('a seat taken away a second time returns with the strip painted again', () => {
+    const run = fixture(true, 0, () => true);
+    const icons = seatIcons();
+    try {
+        run.strip.setHeatIcons(icons);
+        tappedSeat(run, 'driver.heat');
+        run.strip.replace(0, [], {});
+        run.pause(400);
+        const [again] = offer(run, 0, { 'driver.heat': SEAT_OFF });
+        assert.equal(stripPainted(again), 255);
+        again.ack();
+        run.advance(5);
+        again.ack();
+        assert.equal(stripPainted(again), 0, 'the first hold has run out');
+        again.tap(); // Tapped again, and withdrawn again.
+        again.ack();
+        run.strip.replace(0, [], {});
+        run.pause(400);
+        const [third] = offer(run, 0, { 'driver.heat': SEAT_OFF });
+        assert.equal(stripPainted(third), 255);
+    } finally { run.strip.close(); dropIcons(icons); }
+});
+
+test('an Off report that arrives while the seat surface is hidden still holds the strip of the returning seat', () => {
+    const run = fixture(true, 0);
+    const icons = seatIcons();
+    try {
+        run.strip.setHeatIcons(icons);
+        const [seat] = offer(run, 0, { 'driver.heat': { level: 1, max: 4 } });
+        run.advance(19);
+        seat.ack();
+        seat.emit('close'); // The renderer drops the surface.
+        assert.equal(seat.visible, false);
+        run.strip.replace(0, [], { 'driver.heat': SEAT_OFF }); // The heat goes off meanwhile,
+        run.strip.replace(0, [], {}); // and the car withdraws the seat for a moment.
+        run.pause(400);
+        const [again] = offer(run, 0, { 'driver.heat': SEAT_OFF });
+        assert.equal(stripPainted(again), 255);
+    } finally { run.strip.close(); dropIcons(icons); }
+});
+
+for (const [tapped, other] of [['driver.heat', 'passenger.heat'], ['passenger.heat', 'driver.heat']]) {
+    test('the hold of ' + tapped + ' stays with that seat while other controls come and go', () => {
+        const run = fixture(true, 0, () => true);
+        const icons = seatIcons();
+        const wheel = { level: 0, max: 1 };
+        const all = { 'driver.wheel': wheel, 'driver.heat': SEAT_OFF, 'passenger.heat': SEAT_OFF };
+        const seats = (made) => ({ 'driver.heat': made[1], 'passenger.heat': made[2] }); // In screen order after the wheel.
+        try {
+            run.strip.setHeatIcons(icons);
+            const first = offer(run, 0, all);
+            run.advance(19);
+            for (const client of first) client.ack();
+            seats(first)[tapped].tap();
+            for (const client of first) client.ack();
+            run.strip.replace(0, [], { 'driver.wheel': wheel }); // Both seats are withdrawn in one report.
+            run.pause(100);
+            offer(run, 1, {}); // The wheel goes too and a shortcut is added.
+            run.pause(100);
+            const back = offer(run, 1, all);
+            assert.equal(back.length, 3, 'the wheel and both seats return on new surfaces');
+            assert.equal(stripPainted(seats(back)[tapped]), 255, 'the tapped seat returns painted');
+            assert.equal(stripPainted(seats(back)[other]), 0, 'the other seat returns clear');
+        } finally { run.strip.close(); dropIcons(icons); }
+    });
+}
 
 test('the strip says which seat buttons are on the screen and tells when one appears', () => {
     const appeared = [];
