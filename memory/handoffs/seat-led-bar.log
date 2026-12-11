@@ -1200,3 +1200,10 @@ D7 (low) service.js:365-376: if strip.replace throws part-way, `geometry` is cle
 - tools/dev/seat-native-replay.cjs: cannot run natively here (no mgu-render binary). Dry run with a software stand-in renderer, strip rows only:
   new build "matched 30 complete native seat surfaces and 90 ... bands. A full-length red line under 22 painted strips stayed hidden";
   0.1.25 build fails with "driver level 1 differs at seat byte 47616" (first gap pixel).
+
+## fix:verification-node24 (claude, 2026-12-11, commit 0e3f2c3)
+- Node v24.24.0 from nodejs.org (sha256 of node-v24.24.0-linux-x64.tar.xz checked against SHASUMS256.txt), run in a scratch copy of the source tree:
+  - node --test tests/*.cjs -> 233 tests, 233 pass, 0 fail, 0 skipped
+  - python3 -B tests/test_store_package.py -> OK
+  - python3 -B tools/dev/replay-regressions.py -> exit 0, 32 suite runs passed (source and packaged pp_engine_preview@0.2.48 / pp-data-overlays@0.1.26)
+- Same three commands had passed on Node v22.23.5 before the commit.
