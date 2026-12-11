@@ -338,3 +338,38 @@ test('the Settings socket hides only the two IterioDev seat buttons on an explic
         assert.deepEqual(await command(), { error: 'Could not confirm IterioDev seat button settings' });
     } finally { await new Promise(resolve => iterio.close(resolve)); }
 });
+
+test('the service tells the strip whether a seat tap was sent to the car', async () => {
+    const config = load('./config');
+    const proc = new EventEmitter();
+    const server = Object.assign(new EventEmitter(), { listen(_, ready) { ready(); }, close() {} });
+    const succeeded = (...args) => args.pop()();
+    const asked = [];
+    let sent = true;
+    let seatGesture;
+    const dependencies = {
+        net: { createServer: () => server },
+        fs: { chmod: succeeded, chown: succeeded, unlink: (_, done) => done(Object.assign(new Error('absent'), { code: 'ENOENT' })) },
+        './config': { ...config, load: async () => config.defaults(), registryUid: async () => 12227, installedApps: async () => [] },
+        './navigation': () => ({ close() {} }),
+        './m-mode-transport': () => ({ start() {}, close() {}, request() {} }),
+        './app-icons': { createAppIcons: () => ({ replace() { return []; }, close() {} }) },
+        './oe-icons': { scan: async () => {}, makeIcons: glyphs => glyphs, dropIcons() {} },
+        './climate': () => ({ start() {}, close() {}, revision() {}, tap(key) { asked.push(key); return sent; } }),
+        '/var/opt/mgu-render/current/mgu_render_client.js': { RenderClient: class {} },
+        './strip': { startStrip: (createClient, onGesture) => {
+            seatGesture = onGesture;
+            return { setHeatIcons() {}, setAppIcons() {}, replace() {}, close() {} };
+        } },
+    };
+    const start = serviceEntry({ process: proc, module: { exports: {} }, console, setTimeout, clearTimeout,
+        setInterval, clearInterval, require: id => dependencies[id] || load(id) });
+    await start();
+    try {
+        // The strip paints over a seat's LED strip the moment this answer is true.
+        assert.equal(seatGesture('driver.heat', false), true);
+        sent = false; // Another request is still open, or the car is not ready.
+        assert.equal(seatGesture('passenger.heat', false), false);
+        assert.deepEqual(asked, ['driver.heat', 'passenger.heat']);
+    } finally { proc.emit('SIGTERM'); }
+});

@@ -13,6 +13,8 @@ const SEATS = [['driver.heat', 864], ['passenger.heat', 2486]];
 const SEAT_WIDTH = 120;
 const FACE_STARTS = [0, 32, 64, 96];
 const HEAT = [255, 48, 59];
+const UNLIT = [54, 54, 54];
+const STRIP = [1, 4, 8];
 const NATIVE = [16, 247, 147];
 
 class Renderer extends EventEmitter {
@@ -59,8 +61,9 @@ function factoryTrim() {
     return trim;
 }
 
-function assertSeatFrame(client, level, background) {
-    const litFaces = FACE_STARTS.slice(0, level);
+// max: how many LEDs the seat has. painted: whether the seat's strip is painted. It always is
+// while heat is on; at Off it is only while a tap or a change of level settles.
+function assertSeatFrame(client, level, background, max = 4, painted = level > 0) {
     const layered = new Canvas(background.w, HEIGHT).blit(background, 0, 0);
     const { canvas } = client;
     layered.blit(canvas, 1, client.placement.y - TOP);
@@ -70,16 +73,19 @@ function assertSeatFrame(client, level, background) {
     for (let y = 0; y < HEIGHT; y++) {
         for (let x = 0; x < SEAT_WIDTH; x++) {
             const glyph = x >= 67 && x < 99 && y >= 36 && y < 76;
-            const indicator = y >= 99 && y < 107;
-            const lit = indicator && litFaces.some(left => x >= left && x < left + 24);
+            const strip = painted && y >= 99 && y < 107;
+            const face = FACE_STARTS.findIndex(left => x >= left && x < left + 24);
             if (!glyph) {
-                const expected = lit ? HEAT : rgb(background, x + 1, y);
+                // Every pixel of a painted strip is the seat's own: a lit LED, an unlit LED or the strip colour.
+                const expected = !strip ? rgb(background, x + 1, y)
+                    : face !== -1 && face < level ? HEAT
+                    : face !== -1 && face < max && level ? UNLIT : STRIP;
                 if (!sameColor(layered, x + 1, y, expected)) {
                     assert.deepEqual(rgb(layered, x + 1, y), expected, `level ${level}, composited pixel (${x}, ${y})`);
                 }
             }
-            // A backing painted in precisely the trim color can pass the composite comparison.
-            const expectedAlpha = glyph ? (level ? 255 : 153) : lit ? 255 : 0;
+            // Outside its glyph and its painted strip the surface stays fully clear, whatever the trim colour.
+            const expectedAlpha = glyph ? (level ? 255 : 153) : strip ? 255 : 0;
             const alpha = canvas.d[4 * (y * SEAT_WIDTH + x) + 3];
             if (alpha !== expectedAlpha) assert.equal(alpha, expectedAlpha, `level ${level}, PP alpha at (${x}, ${y})`);
         }
@@ -96,7 +102,7 @@ function assertSeatFrame(client, level, background) {
     assert.deepEqual(rgb(layered, SEAT_WIDTH + 1, 103), rgb(background, SEAT_WIDTH + 1, 103));
 }
 
-test('each confirmed tap draws only the lit 24 px seat blocks and leaves every other indicator pixel transparent', () => {
+test('each confirmed tap lights one more 24 px block on the seat strip, and a settled Off hands the strip back', () => {
     const worker = new EventEmitter();
     const requests = [];
     worker.connected = true;
@@ -143,6 +149,8 @@ test('each confirmed tap draws only the lit 24 px seat blocks and leaves every o
                 if (max < 4) {
                     status[key] = { level: 0, max };
                     confirm(status);
+                    // The fifth tap of the cycle before is still settling: only the plain strip shows.
+                    assertSeatFrame(client, 0, trim, max, true);
                 }
                 const cycle = Array.from({ length: max }, (_, i) => i + 1).concat(0);
                 if (max === 4) cycle.unshift(0); // Turn off the initial full-heat state.
@@ -156,18 +164,24 @@ test('each confirmed tap draws only the lit 24 px seat blocks and leaves every o
                     assert.deepEqual(manager.state()[key], previous);
                     client.touch(84, 55);
                     assert.equal(requests.length, 1, 'a pending tap cannot submit a second write');
-                    assertSeatFrame(client, previous.level, trim);
+                    // The strip is painted from the moment the request leaves, even at Off.
+                    assertSeatFrame(client, previous.level, trim, max, true);
                     requests.shift();
 
                     status[key] = { level, max };
                     confirm(status, request.id);
                     assert.deepEqual(manager.state()[key], status[key]);
-                    assertSeatFrame(client, level, trim);
+                    assertSeatFrame(client, level, trim, max, true);
                     assert.deepEqual(client.placement, placement);
                     assert.deepEqual(client.claims, claims);
                     assert.equal(clients.length, SEATS.length, 'heat confirmation updates the original renderer');
                 }
             }
+            // Four seconds after the last Off the strip is clear again. Both seats together stay
+            // inside the ten seconds the strip tolerates between its own timer ticks.
+            now += 4000;
+            strip.replace(0, [], manager.state());
+            assertSeatFrame(client, 0, trim, 3, false);
         }
 
         const retired = clients[0];
@@ -236,7 +250,7 @@ test('a seat press at three or four cannot cross a provider revision with identi
             snapshot[key] = { level: next, max: 4 };
             ++revisions[key];
             report(request.id);
-            assertSeatFrame(client, next, trim);
+            assertSeatFrame(client, next, trim, 4, true);
         }
     }
 });

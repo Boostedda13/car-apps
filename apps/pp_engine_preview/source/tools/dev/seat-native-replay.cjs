@@ -14,6 +14,10 @@ const path = require('node:path');
 const seats = ['driver.heat', 'passenger.heat'];
 const origins = [864, 2486];
 const face = [255, 48, 59];
+const unlit = [54, 54, 54];
+const stripColor = [1, 4, 8];
+// At Off the seat keeps its strip painted this long after a tap or a change of level.
+const coverMs = 3200;
 const sideWidth = 120;
 const frameBytes = sideWidth * sideWidth * 4;
 const screenWidth = 2880;
@@ -53,7 +57,7 @@ function replay(renderer, wirePath) {
 async function record(companion, renderer, directory, icons) {
     const { RenderClient } = require(path.join(path.dirname(renderer), 'mgu_render_client.js'));
     const kit = companion('package/renderer/kit/record');
-    const requests = [], clients = [], states = [[], []], levels = [0, 0];
+    const requests = [], clients = [], states = [[], []], levels = [0, 0], touched = [-Infinity, -Infinity];
     const revisions = Object.fromEntries(seats.map(key => [key, 1]));
     let now = 0, pulse;
     const worker = new EventEmitter();
@@ -82,7 +86,8 @@ async function record(companion, renderer, directory, icons) {
         };
         const frame = client.frame;
         client.frame = function (recorder) {
-            states[side].push({ level: levels[side], now });
+            const covered = levels[side] > 0 || now - touched[side] < coverMs;
+            states[side].push({ level: levels[side], covered, now });
             return frame.call(this, recorder);
         };
         clients.push(client);
@@ -111,6 +116,7 @@ async function record(companion, renderer, directory, icons) {
         for (const level of [1, 2, 3, 4, 0]) {
             for (const [side, key] of seats.entries()) {
                 const before = requests.length;
+                touched[side] = now; // The tap and the car's answer both land in this step.
                 clients[side].emit('touch', 'down', 84, 55);
                 clients[side].emit('touch', 'up', 84, 55);
                 assert.equal(requests.length, before + 1);
@@ -136,7 +142,7 @@ async function record(companion, renderer, directory, icons) {
     });
 }
 
-function expectedPlane(alpha, level) {
+function expectedPlane(alpha, level, covered) {
     const plane = Buffer.alloc(frameBytes);
     const tint = level ? face : [255, 255, 255];
     // The OE glyph starts at (42,13). Its right edge is clipped by the seat surface.
@@ -146,9 +152,11 @@ function expectedPlane(alpha, level) {
         for (let c = 0; c < 3; c++) plane[p + c] = Math.round(tint[c] * a / 255);
         plane[p + 3] = a;
     }
-    for (let y = 99; y < 107; y++) for (let i = 0; i < level; i++) {
-        const start = (y * sideWidth + i * 32) * 4;
-        plane.fill(Buffer.from([...face, 255]), start, start + 24 * 4);
+    // A painted strip is opaque across all 120 x 8 pixels: lit LEDs, unlit LEDs and the strip between them.
+    for (let y = 99; covered && y < 107; y++) for (let x = 0; x < sideWidth; x++) {
+        const led = x % 32 < 24 ? Math.floor(x / 32) : 4;
+        const color = led < level ? face : led < 4 && level ? unlit : stripColor;
+        plane.set([...color, 255], (y * sideWidth + x) * 4);
     }
     return plane;
 }
@@ -177,41 +185,42 @@ function composeBand(background, plane) {
 }
 
 function verify(frames, planes) {
-    let compositions = 0, total = 0;
+    let compositions = 0, total = 0, hidden = 0;
     for (const [side, { states, pixels }] of frames.entries()) {
         const name = seats[side].split('.')[0];
         assert.ok(states.find((s, i) => s.level === 0 && i > 0 && states[i - 1].level === 4), 'missing first Off');
         for (const level of [1, 2, 3, 4]) assert.ok(states.filter(s => s.level === level).length >= 2);
-        assert.deepEqual(states.slice(-2).map(s => s.level), [0, 0], 'missing settled Off');
+        assert.ok(states.some(s => s.level === 0 && s.covered), 'missing covered Off');
+        assert.deepEqual(states.slice(-2).map(s => [s.level, s.covered]), [[0, false], [0, false]], 'missing settled Off');
         const backgrounds = ['day', 'night', 'gray'].map(style => scene(side, style));
-        for (const [index, { level }] of states.entries()) {
+        for (const [index, { level, covered }] of states.entries()) {
             const actual = pixels.subarray(index * frameBytes, (index + 1) * frameBytes);
-            const expected = expectedPlane(planes[seats[side]], level);
+            const expected = expectedPlane(planes[seats[side]], level, covered);
             const mismatch = actual.findIndex((value, i) => value !== expected[i]);
             assert.equal(mismatch, -1, name + ' level ' + level + ' differs at seat byte ' + mismatch);
             total++;
             for (const background of backgrounds) {
-                checkSeatFrame(name, level, background, composeBand(background, actual));
+                checkSeatFrame(name, level, background, composeBand(background, actual), { covered });
                 compositions++;
             }
-            if (level === 2) {
-                // An independently drawn accent, including a tip outside PP's seat surface,
-                // remains visible through the transparent gaps. It fails the physical display contract.
-                const native = Buffer.from(backgrounds[0]);
+            if (!covered) continue;
+            // A full-length red line on the screen under a painted strip must stay out of sight.
+            const lined = width => {
+                const screen = Buffer.from(backgrounds[0]);
                 for (let y = 1; y <= 6; y++) {
                     const start = (y * 136 + 8) * 3;
-                    native.fill(Buffer.from([255, 0, 0]), start, start + 122 * 3);
+                    screen.fill(Buffer.from([255, 0, 0]), start, start + width * 3);
                 }
-                const stillVisible = composeBand(native, actual);
-                for (const x of [24, 119, 120, 121]) {
-                    const pos = (136 + 8 + x) * 3;
-                    assert.deepEqual([...stillVisible.subarray(pos, pos + 3)], [255, 0, 0]);
-                }
-                assert.throws(() => checkSeatFrame(name, level, backgrounds[0], stillVisible), /continuous red line/);
-            }
+                return composeBand(screen, actual);
+            };
+            checkSeatFrame(name, level, backgrounds[0], lined(120), { covered });
+            hidden++;
+            // Negative control: the seat owns 120 px. A longer line still shows its tip, and the check reports it.
+            assert.throws(() => checkSeatFrame(name, level, backgrounds[0], lined(122), { covered }),
+                /shows red outside its lit LEDs/);
         }
     }
-    return { compositions, total };
+    return { compositions, total, hidden };
 }
 
 async function main() {
@@ -229,15 +238,17 @@ async function main() {
         const artwork = companion('tools/pp-data-overlays/oe-icons');
         const icons = artwork.makeIcons(planes);
         try {
-            let count = 0, surfaces = 0;
+            let count = 0, surfaces = 0, lines = 0;
             for (const renderer of renderers) {
                 const frames = await record(companion, renderer, directory, icons);
-                const { compositions, total } = verify(frames, planes);
+                const { compositions, total, hidden } = verify(frames, planes);
                 count += compositions;
                 surfaces += total;
+                lines += hidden;
             }
             console.log(manifest.id + ' ' + manifest.version + ' matched ' + surfaces + ' complete native seat surfaces and ' +
-                count + ' padded day, night and gray screen bands. A separate red underline remained visible in the negative control.');
+                count + ' padded day, night and gray screen bands. A full-length red line under ' + lines +
+                ' painted strips stayed hidden.');
         } finally { artwork.dropIcons(icons); }
     } finally { fs.rmSync(directory, { force: true, recursive: true }); }
 }

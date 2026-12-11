@@ -1,6 +1,6 @@
 # PP DATA development
 
-This source builds PP DATA `0.2.47` with PP DATA Overlays `0.1.25`. In MGU Store, add `Boostedda13/PP-ID8-APPS` manually and follow `main`. The Store installs the companion as a dependency. [Personal Store](https://github.com/Boostedda13/PP-ID8-APPS)
+This source builds PP DATA `0.2.48` with PP DATA Overlays `0.1.26`. In MGU Store, add `Boostedda13/PP-ID8-APPS` manually and follow `main`. The Store installs the companion as a dependency. [Personal Store](https://github.com/Boostedda13/PP-ID8-APPS)
 
 Development source, tests, and notes live on `main` in `Boostedda13/car-apps`, under `apps/pp_engine_preview/source`. Change the source there and use the separate Store repository for installable packages.
 

@@ -25,15 +25,17 @@ class SeatSurface extends EventEmitter {
     tap() { this.emit('touch', 'down', 84, 55); this.emit('touch', 'up', 84, 55); }
 }
 
-// Inspect the submitted RGBA surface itself, including the entire row to the right
-// of the last active face and the area above and below it. A captured opaque pixel
-// could match a sample background but will fail here regardless of its RGB value.
-function verifySurface(frame, glyph, level) {
+// Inspect every byte of the submitted RGBA surface, alpha included. While the strip is
+// painted (heat on, or Off still settling) all 120 x 8 of its pixels are opaque: a lit LED,
+// an unlit LED or the dark strip between them. Everything else outside the glyph stays clear.
+function verifySurface(frame, glyph, level, painted = level > 0) {
     assert.deepEqual([frame.w, frame.h], [120, 120]);
     const expected = new Canvas(120, 120).image(glyph, 42, 13, 84, 84);
-    for (const left of [0, 32, 64, 96].slice(0, level)) {
-        for (let y = 99; y < 107; y++) {
-            for (let x = left; x < left + 24; x++) expected.d.set([255, 48, 59, 255], (120 * y + x) * 4);
+    for (let y = 99; painted && y < 107; y++) {
+        for (let x = 0; x < 120; x++) {
+            const led = x % 32 < 24 ? Math.floor(x / 32) : 4;
+            const color = led < level ? [255, 48, 59, 255] : led < 4 && level ? [54, 54, 54, 255] : [1, 4, 8, 255];
+            expected.d.set(color, (120 * y + x) * 4);
         }
     }
     const i = frame.d.findIndex((value, index) => value !== expected.d[index]);
@@ -44,7 +46,7 @@ function verifySurface(frame, glyph, level) {
 }
 
 for (const [key, origin] of [['driver.heat', 864], ['passenger.heat', 2486]]) {
-    test(key + ' has exactly its glyph and active LED pixels on first, settled and released frames', t => {
+    test(key + ' has exactly its glyph and its own LED strip on first, settled and released frames', t => {
         const alpha = Buffer.alloc(SIZE * SIZE);
         for (let i = 0; i < alpha.length; i++) alpha[i] = (i * 37) % 256;
         const icons = makeIcons({ [key]: alpha });
@@ -55,7 +57,7 @@ for (const [key, origin] of [['driver.heat', 864], ['passenger.heat', 2486]]) {
         t.after(() => { strip.close(); dropIcons(icons); });
         strip.setHeatIcons(icons);
         const confirm = level => strip.replace(0, [], { [key]: { level, max: 4 } });
-        const check = level => verifySurface(surface.frames.at(-1), icons[key][level > 0 ? 1 : 0], level);
+        const check = (level, painted) => verifySurface(surface.frames.at(-1), icons[key][level > 0 ? 1 : 0], level, painted);
 
         now = 16000;
         confirm(0);
@@ -83,12 +85,16 @@ for (const [key, origin] of [['driver.heat', 864], ['passenger.heat', 2486]]) {
             assert.equal(surface.frames.length, count);
             surface.ack();
             assert.equal(surface.frames.length, count + 1);
-            check(level);
+            check(level, true); // The first Off frame still paints the plain strip.
             surface.ack();
             previous = level;
         }
         now += 1600;
         confirm(0);
-        check(0);
+        check(0, true);
+        surface.ack();
+        now += 1600; // 3.2 s after the Off report the strip is handed back.
+        confirm(0);
+        check(0, false);
     });
 }

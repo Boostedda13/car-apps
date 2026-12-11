@@ -1,0 +1,1202 @@
+## audit:strip-surfaces
+
+Scope: tools/pp-data-overlays/strip.js (all), package/renderer/kit/record.js, package/data/shortcut-layout.js,
+package/renderer/shortcut-icons.js, tests/overlay-strip-recovery.cjs, tests/seat-draw-commands.cjs.
+Paths relative to apps/pp_engine_preview/source unless marked "repo root:". Read-only; nothing in the repo changed.
+Method: read the code, then (a) dumped the recorded words for every control/state through the exported paint(),
+(b) drove startStrip() with a logging fake render client (same shape as the test fixture). Scratch scripts were
+kept outside the repo. Baseline: node --test tests/overlay-strip-recovery.cjs tests/seat-draw-commands.cjs -> 14 pass, 0 fail.
+
+### 1. Every draw op strip.js can emit
+
+All frames start with CLEAR #00000000 (strip.js:116 in frame(), :82 in paint()). Colours: red = OVERLAY_COLORS.strip.heat
+= #ff303b, track = #363636 (package/renderer/theme.js:44-45), teal = #00d6b7, disabled = #888888, text = #ffffff.
+
+SEAT (key driver.heat / passenger.heat; surface 120x120 at screen (864,840) / (2486,840); strip.js:52-58)
+  level 0        CLEAR | IMAGE x42 y13 w84 h84 (off glyph, white at 60% alpha)
+  level 1        CLEAR | IMAGE x42 y13 w84 h84 (on glyph, #ff303b) | RECT x0 y99 w24 h8 #ff303bff
+  level 2        ... + RECT x32 y99 w24 h8
+  level 3        ... + RECT x64 y99 w24 h8
+  level 4        ... + RECT x96 y99 w24 h8
+  no icons or no heat entry   CLEAR only (strip.js:51 returns before glyph AND LEDs)
+  pressed        byte-identical to not pressed at every level (checked 0..4 and odd values)
+  Screen rects: glyph driver (906,853) 84x84, passenger (2528,853) 84x84; LEDs (864+32i, 939) 24x8 and (2486+32i, 939) 24x8.
+  Glyph spans local cols 42-125 on a 120-wide surface: 6 columns fall outside the surface (clipped).
+  Non-transparent pixels in local rows 97-119 (rendered with play() to a Canvas):
+    level 0: none; level 1: cols 0-23; level 2: 0-23,32-55; level 3: +64-87; level 4: +96-119; all rows 99-106 only.
+  => strip.js itself never emits anything in the band except the 24x8 faces. Every other band pixel is alpha 0.
+
+WHEEL (key driver.wheel; surface 120x94 at screen (20,853); strip.js:60-69)
+  level 0        CLEAR | IMAGE x36 y0 w84 h84 (off glyph)          pressed: IMAGE x39 y3 w78 h78
+  level 1 max 1  + RRECT x1.5 y86 w117 h6 r2 #ff303bff              (screen x 21.5-138.5, rows 939-944)
+  level 1 max 2  + RRECT x1.5 w57 red, RRECT x61.5 w57 #363636
+  level 2 max 3  + RRECT x1.5/41.5 w37 red, x81.5 w37 #363636
+  level 4 max 4  + four RRECT w27 red at x1.5/31.5/61.5/91.5
+  max NaN -> no bar (roundRect guard w>0); max 0.5 -> one 237-wide rect clipped to the surface.
+  This is the only continuous red bar strip.js can draw. It is the same 6 rows (939-944) as the band in the photo
+  but it lives on the wheel surface at x 20-139.
+
+SHORTCUT (numeric key; surface 132x94 at screen y 853; x 1059/1204/1544/1689 for four, 1132/1617 for two,
+  1059/1204/1617 for three, 1132 for one; strip.js:70-78, shortcut-icons.js:3-46)
+  with picture   CLEAR | IMAGE fitted to 68 px (62 pressed) centred at local (66,41)
+  no picture     4 px LINE / ARC / RRECT / RSTROKE symbol within about +-20 px of local (66,44); white, #888888 when
+                 slot.missing, teal #00d6b7 while pressed. Lowest pixel seen: local row 63 (screen 916).
+  Rightmost shortcut pixel is screen x 1820; seats start at 864 and 2486. No overlap with either seat.
+
+### 2. Why this matches the photo
+
+The photo: continuous red band about 6 rows tall, bottom 2 rows of the four faces visible below it.
+Faces are local rows 99-106. A 6-row band over rows 99-104 leaves exactly rows 105-106 of each face below it.
+Release 0.1.18 hid the band with an opaque fill over exactly rows 99-104 x 120 px.
+repo root: tools/iteriodev-overlays/overlays.js:54 has lineY: 99, lineH: 6 for the same 120-wide button at the same
+x (864 / 2486, :53), and :382-383 says its backing is drawn "so the ... full line under it doesn't show through";
+:394 draws that backing across the whole button width.
+So a 120 px line sits under our surface on rows 99-104 while heat is on, and strip.js leaves these pixels alpha 0:
+  - the three gaps, local cols 24-31, 56-63, 88-95, rows 99-104, at every level;
+  - every unlit face position at levels 1-3 (so the line runs full length past the lit faces);
+  - the entire band at level 0 (strip.js:54 loop runs zero times) -> anything still lit underneath right after the
+    fifth tap is visible, which is the 0.1.18 "red stripe at Off".
+Under the owner's rule this is our defect: the band is ours and we leave it transparent.
+
+Tests lock the defect in. tests/seat-draw-commands.cjs:9-19 expects exactly clear + glyph + lit faces.
+tests/overlay-strip-recovery.cjs:238 asserts "unused positions stay transparent"; :327 asserts "needs transparent trim";
+:252 and :300-302 composite onto a clean trim with nothing lit beneath, and tests/support/check-seat-frame.cjs
+compares against that clean trim. No test puts a red line under the surface, so none can reproduce the bar,
+and all of them fail as soon as the band is painted opaque.
+
+### 3. Surface lifecycle (logging fake client)
+
+A start, seat level 4:   place 864,840 120x120 -> (15 s boot delay, strip.js:92,153) -> claim 1 -> show true -> frame [glyph, 4 LEDs]
+                         No PP pixels for the first 15 s (t=14400 ms: 0 frames; t=15200 ms: first frame).
+B no icons:              claim 1 -> show true -> frame [CLEAR only]; a tap is then accepted: [["driver.heat",false]]
+                         (presentedData is set even though nothing was drawn, strip.js:130-133).
+                         On the car service.js:385 removes the seat instead when its glyph is missing.
+C wake (clock jump >10 s or backwards, strip.js:44-46,305-312): claim 0 -> show false; still hidden 14.4 s later;
+                         then claim 1 -> show true -> frame. show(true) is sent BEFORE the new frame (strip.js:157-162).
+D renderer CLOSED event: claim 0 -> show false -> status restart-needed. After 160 s simulated: still one client,
+                         no recovery (stalled() returns false for a hidden control, strip.js:297-300).
+E level change with a frame in flight: two replace() calls send nothing; on the tick one frame goes out with the
+                         newest level only. Frames are sent only when no frame is in flight (strip.js:112), each
+                         recorded from the current confirmed snapshot (strip.js:115-118). An older level cannot
+                         follow a newer one on a connection.
+F recorder buffer:       while waiting, the buffer handed to client.frame() is not rewritten (guard strip.js:112:
+                         client.waiting || sock.bufferSize > 0). After the tick the same ArrayBuffer is rewritten in
+                         place (record.js:98-112). A view kept from the level-4 frame then reads
+                         new CLEAR + new off-glyph + the OLD four RECT words.
+                         The packaged client copies synchronously (package/renderer/kit/renderd.js:72-78, 368).
+                         The car uses /var/opt/mgu-render/current/mgu_render_client.js (service.js:25), not in the repo.
+G stalled (no tick for 4 s): old client claim 0 -> show false -> close; new client connect -> place -> claim 1 ->
+                         show true -> frame [current level]. One control per key in the Map at any time
+                         (strip.js:181, 261, 354); stale callbacks are dropped by current() (strip.js:182).
+H seat key missing from one snapshot (climate.js:96-102 drops an invalid reading; worker reset publishes empty):
+                         claim 0 -> show false -> close; the seat surface does not exist until the key returns,
+                         then a new connection is made.
+I wheel press:           frame with 78 px glyph, then frame with 84 px glyph; bar unchanged.
+J seat press (down/move/up): no frame at all; tap forwarded once.
+
+Two PP surfaces for one seat: not possible inside this process. At the renderer it depends on the old connection
+being dropped: remove() calls show(false) then close() back to back (strip.js:264-266); if the socket was
+backpressured (the reason for a stall) the SHOW 0 may never be delivered and only the disconnect removes the layer.
+All controls connect with the same app id 'pp-data-overlays' (service.js:438).
+
+### 4. Wheel versus seat
+
+hitAreas() takes x from HEAT_SPOTS by key (strip.js:18, 26-31): wheel 20, driver seat 864, passenger seat 2486.
+replace() only ever assigns a box to the control with the same key (strip.js:352-359); the stalled path re-adds
+the same box (strip.js:322-324). drawControl picks the seat branch for every string key except 'driver.wheel'
+(strip.js:52). Each control has its own Recorder and client (strip.js:176-177). No path places the wheel at a
+seat x or lets a seat run the wheel branch.
+
+### 5. level / max
+
+Seat: count = Math.min(4, heat.level) (strip.js:54). undefined / null / NaN / negative -> 0 faces and the off glyph.
+5 or Infinity -> 4 faces (not Off). 2.5 -> 3 faces. '3' -> 3. true -> 1. heat.max is not read by the seat branch:
+level 4 with max 1, 2 or 3 still draws 4 faces. max only decides whether the surface exists (strip.js:27).
+No value produces a wide rect on a seat: width is the constant 24.
+climate.js:98-99 only passes integers with 0 <= level <= max <= 4, so the odd values need a direct paint() caller;
+only tests call paint().
+## audit:climate-state
+
+Scope: tools/pp-data-overlays/service.js, climate.js, climate-worker.js; tests/seat-climate.cjs, tests/seat-climate-worker.cjs,
+tests/seat-fourth-tap.cjs (paths relative to apps/pp_engine_preview/source). Read-only. No repo file changed.
+Checked offline only (Node v22.23.5; repo asks for Node 24). Nothing here was run on the car.
+Baseline: `node --test tests/seat-climate.cjs tests/seat-climate-worker.cjs tests/seat-fourth-tap.cjs` -> 16 pass, 0 fail.
+Scratch simulations (not in the repo) drove the real modules with fake proxies/renderers and mock timers:
+/tmp/claude-0/s/476802446402/scratchpad/sim-worker.cjs, sim-worker2.cjs, sim-strip.cjs. Results are quoted below as [sim].
+
+### Headline
+- The state layer cannot ask for a bar. Every value that reaches strip.replace() is {level, max} with max 1..4 and
+  0 <= level <= max (three independent checks: climate-worker.js:150-153 steps(), climate.js:98-99, strip.js:27).
+  strip.js:54 then lights min(4, level) faces. So the continuous band is not a wrong level; it is pixels we do not paint.
+- What the state layer DOES cause: the seat surface is destroyed whenever a seat's state is null, and it does not exist
+  for 15 s after start/wake. In those windows we draw nothing at all, so the area is not covered in "any state".
+- Tap 5 returns to Off: confirmed for max=4 (code + [sim] + existing tests).
+
+### Data path
+vehicle -> climate-worker.js select() :247-272 -> publish() :324-343 -> IPC {snapshot, revisions, masterZones}
+-> climate.js message handler :84-104 (validates, :98-99) -> publish() :29-34 (JSON dedup)
+-> service.js:419-423 (confirmedHeat = state; publishHeat; discoverIcons)
+-> service.js:381-388 publishHeat: supported[key] = heatIcons[key] ? confirmedHeat[key] || null : null
+-> controller.climate() service.js:322 -> publish() :100-108 -> changed() :363-379
+-> service.js:365-369: strip.replace(view.count, view.slots, view.climate, icons, destinations) only when the JSON key changed
+-> strip.js:341-375 replace(): hitAreas() strip.js:24-34 keeps a seat only if climate[key] && max > 0; missing key -> remove() :260-267
+   (claim([]), show(false), client.close()); present key -> add() (new RenderClient) or mark dirty and frame.
+
+### Q1 - which {level,max} can reach strip.replace() for driver.heat / passenger.heat
+| source | where | values |
+| ClimateMaster 0xb09a statusSeatClimateHeating (zone 1/2) | climate-worker.js:166-179 seatMaster | level = configuredIntensityLevel, max = maxValue AS REPORTED BY THE CAR; any max 1..4, level 0..max. Anything else (max 0, max > 4, level > max, zone missing from the report) -> null |
+| legacy Climate 0xb511 manual (mode 0) statusSeatHeatingDR/PS | climate-worker.js:199-212 legacySeat | {0..3, max 3} only |
+| legacy Climate AUTO (mode 1) statusAURAPerso | climate-worker.js:213-219 | {0..4, max 4}; raw 5 -> 4, raw 4 -> 4 (both show four), raw > 5 -> null. Needs the manual stage to be a valid 0..3 as well (:208) |
+Provider choice (select, :257-271): Master wins for a zone once it advertises it; once a zone was ever advertised
+(masterZones, kept across worker restarts climate.js:91-93) legacy is never used for it again.
+Extra gate in service.js:385: the state is forwarded only when the firmware glyph for that key has been found
+(discoverIcons service.js:390-417, retry backoff 5 s doubling to 300 s :409-414). No glyph -> null -> no seat surface.
+The owner's photo showed four lit faces at full heat, so the owner's car reports max=4 (Master with maxValue 4 or legacy AUTO).
+
+### Q2 - tap walk
+Next level is computed in the worker only: climate-worker.js:552  level = part.level >= part.max ? 0 : part.level + 1.
+[sim] real createNativeClimate, Master fake proxy, six taps from Off:
+  max=4 writes=[1,2,3,4,0,1] strip told: {1,4} {2,4} {3,4} {4,4} {0,4} {1,4}
+  max=3 writes=[1,2,3,0,1,2] strip told: {1,3} {2,3} {3,3} {0,3} {1,3} {2,3}
+  max=2 writes=[1,2,0,...]   max=1 writes=[1,0,1,0,...]
+- max=4: taps 1-4 request 1,2,3,4; tap 5 requests 0. "Tap 5 returns to Off" CONFIRMED (also tests/seat-climate-worker.cjs:90-97,
+  tests/seat-fourth-tap.cjs:52-65, tests/seat-climate.cjs:143-166).
+- At Off the strip is told {level:0,max:4}, NOT null: the surface stays, glyph switches to the off picture, zero faces.
+- max=3 seat (legacy manual, or a Master reporting maxValue 3): at most THREE LEDs ever; tap 4 is Off. The fourth face is never
+  drawn in any form because strip.js:54 draws lit faces only. Same for max 2 / 1.
+- Legacy AUTO: tap 4 writes raw 4 (legacyValue :243) while the test models the car's status for step four as raw 5
+  (tests/seat-climate-worker.cjs:33). Works in the fake; unverified on a car.
+
+### Q3 - between touch-up and confirmation; failures
+- Touch-up -> strip.js:249-251 onGesture -> service.js:438-441 -> climate.tap() climate.js:123-136. Return value is ignored.
+- The strip shows the PREVIOUS confirmed level, unchanged, with no press feedback at all: strip.js:138-143 pressChanged()
+  returns early for seats. Nothing moves until a new snapshot arrives.
+- Success: worker acceptValue() publishes the snapshot first (:408) then checkConfirmation() sends done (:409, :366).
+  climate.js:89 clears `pending` on done; :103 publishes -> strip.replace -> new frame.
+- Failure (done success:false): climate.js:89 only clears `pending`; `success` is never read. [sim] "[fail] state={level:2,max:4}
+  replace calls=0 new frames=0". The owner sees nothing happen and gets no cue that the tap was lost.
+  Worker failure reasons: RPC throws/times out (1500 ms, :278-288), Master answers not accepted (:565), level not observed
+  within 2200 ms of the write (:576, :359-361), state changed before the write (:558-561).
+  [sim] car accepts but never reports: done false after 2400 ms, snapshot unchanged.
+- 7 s without done (climate.js:128) -> reset() climate.js:42-50: SIGKILL worker, revisions = {}, publish(empty()).
+  empty() nulls driver.heat, passenger.heat AND driver.wheel -> strip.replace removes all three surfaces.
+  [sim] t=123000 worker kill SIGKILL / strip.replace climate=null / client show(false) / client close() / t=128000 spawn worker
+  -> seat control is gone for >= 5 s (retry climate.js:61) plus database load, proxy setup, subscriptions, and a brand-new
+  RenderClient handshake (strip.js add() :175-258).
+- Same reset() path, same disappearance: heartbeat silent > 6.5 s or clock went backwards (climate.js:52-57, checked every 1.5 s
+  and on every tap/message), worker 'error' / 'disconnect' / 'close' (climate.js:72-83), send error (:131-134), spawn failure (:68).
+  The worker kills ITSELF when any native call takes > 2700 ms (climate-worker.js:705-714 timed -> process.exit(1)).
+- YES, a null state removes the surface, and a one-notification null is enough:
+  [sim] "[null blip] strip.replace climate=null / client#8 show(false) / client#8 close() / strip.replace climate={3,4} / client#9 show(true)".
+  The old renderer client is closed and a new one connects; the worker's IPC coalescing (climate-worker.js:692-701) does not merge
+  the two snapshots because the first is already in flight.
+- Worker-side sources of a null for a seat (select() :247-272):
+  * provider availability false (offered() :412-428 clears all values);
+  * a field older than 60 s (freshField :140-143, expiry sweep :585-594);
+  * Master advertised the zone but no level yet (waitingForSeatLevel :261, :378);
+  * Master report without this zone's entry (seatMaster :166-179 reads only the latest report);
+  * legacy mode getter returns 3/unknown (:405 deletes the mode), AURA value missing (notifier-only, no getter :29);
+  * legacy AUTO tap not confirmed: checkConfirmation :363-365 and tap() catch :568-570 call offered(service,false), which retires
+    the whole legacy service -> BOTH seats null until the proxy is rebuilt and resubscribed (one listener per 300 ms cycle);
+  * recoverSilentAuto :455-466 does the same once after a silent AUTO subscription.
+- Not from a null, but the same visible effect: strip.js:92 bootUntil = start + 15 s, and strip.js:305-312 beginWake() after any
+  clock jump > 10 s (strip.js:44-46). setVisible() strip.js:152-167 keeps every surface hidden and unclaimed until then.
+  [sim] "[boot] at +14 s visible=false frames=0; at +15.6 s visible=true frames=1".
+
+### Q4 - can a confirmed level regress or oscillate
+- Getter racing a notification: guarded. query() :531-548 accepts a read only if epoch is unchanged and
+  service.values.get(name) === baseline (:543), so a read that was in flight when a notification landed is discarded.
+  Not guarded: a read that STARTS after the notification and still returns older data would be accepted (no ordering
+  information exists). No evidence this happens; noted as theoretical.
+- 30 s refresh (REFRESH_MS :9, query :536). A failed read with an existing value is NOT retried for another 30 s (:545-546 only
+  retries when there was no baseline). The value then crosses the 2*REFRESH limit before the next read.
+  [sim, 307 ms cycle to model timer slop] one failed statusSeatClimateHeating read:
+    reads: t=31700 FAIL, t=61786 ok
+    snapshots: t=61786 driver=null psg=null rev 3 -> t=61786 driver={2,4} psg={2,4} rev 4
+  i.e. BOTH seat surfaces are torn down and recreated about 60 s after a single failed background read, with the heat level
+  unchanged. Two failed reads: null at t=61786, restored t=67005 (5.2 s with no seat control).
+  With exactly 300 ms cycles and zero RPC latency the sweep and the re-read land on the same millisecond and nothing is
+  published, which is why the existing mock-timer tests never see it.
+- Partial Master report. [sim, steady state] passenger tap with a status notification that lists only the changed zone:
+    +307 ms driver=null psg={3,4}; done success:true; driver restored only at the next 30 s read (+27630 ms).
+  tests/seat-climate-worker.cjs:344-349 assert exactly this behaviour ("a partial Master report cannot substitute..."), so it is
+  intended, but if the owner's car reports per-zone it makes the other seat's control vanish after every tap. Unknown on the car.
+- Legacy mode flip AUTO <-> manual switches both the level source and max (4 <-> 3) (:209-219): LED count can jump without a tap.
+- Level oscillation itself: none found. acceptValue() :383-410 republishes only when the JSON differs; climate.js:30 and
+  service.js:365-366 dedup again. Each publish that changes a key's route bumps its revision (:331-336).
+
+### Q5 - gates that silently drop a tap
+Strip (strip.js touch(), :222-253):
+ 1. :223 control hidden or off screen; includes the 15 s bootUntil after start/wake (touch claim is empty then, :157).
+ 2. :226-229 clock jump -> beginWake: tap dropped AND all surfaces hidden 15 s.
+ 3. :237 presentedData !== data: the frame for the newest confirmed state has not been acknowledged by the renderer yet
+    (presentedData is nulled on every state change, :366; set on tick :214-217 or at once if the client is not waiting :130-133).
+ 4. :366-367 replace() cancels a press in progress when the state changes; its release is then ignored (:246 press is null).
+ 5. :249 revision changed between down and up (provider change with identical LEDs; tests/seat-climate.cjs:189-239).
+ 6. :233/:236 touch outside local rows 13-106.
+Manager (climate.js:125-126): not live, no current state, heartbeat stale (this one also RESETS everything), `pending`
+ (a previous tap has no done yet: normally one car round trip, up to ~3.7 s on a failed confirm, 7 s worst case),
+ worker disconnected, revision missing.
+Worker (climate-worker.js enqueue :645-665, tap :550-573): not ready (still starting), already queued/writing/confirming,
+ no route, revision mismatch, at < offeredAt, age > 3000 ms (twice: :655 and :558), expected level/max mismatch,
+ Master response not accepted (:565).
+What the owner would feel as "needs extra touches":
+ - `pending` (climate.js:125): any tap made before the car confirmed the previous one. There is no queue and no feedback.
+   [sim] five taps 150 ms apart with no confirmation yet -> requests sent = 1; after the confirmation the strip shows {1,4}; four taps lost.
+   tests/seat-climate.cjs:155-156 assert the drop ("a pending tap cannot submit a second write").
+ - gate 3 (presentedData): [sim] tap right after the confirmation but before the renderer tick -> not sent; after tick -> sent.
+ - gate 4: [sim] finger down before the confirmation, up after it -> not sent.
+ - failed confirmation (car accepted, report later than 2.2 s): nothing changes for ~2.4 s, taps in that window are dropped,
+   then the level may change late by itself.
+ - bootUntil: the first 15 s after start or wake.
+ Rare / not felt as extra touches: revision gate, 3 s age, offeredAt.
+ Net effect: walking Off -> 4 -> Off needs each tap to wait for the car's confirmation AND the frame ack of the previous step.
+
+### Tests in this slice that lock in the transparent drawing
+- tests/seat-climate.cjs:84  expectedAlpha = glyph ? ... : lit ? 255 : 0  -> every non-lit indicator pixel MUST be alpha 0
+  (test name :99 "...leaves every other indicator pixel transparent").
+- tests/seat-fourth-tap.cjs:66-69 composes our frame over a made-up "clean" gradient and requires gaps to equal it;
+  :82-84 treats an opaque backing in the gaps as a failure ("changed the trim"); :87 shows the raw frame is not opaque.
+  tests/support/check-seat-frame.cjs:53-60 is the comparer.
+  The background model contains nothing red under the faces, so these tests cannot fail on the reported bar, and they
+  will fail on any fix that paints rows 99-106 opaque. They have to be rewritten with the fix, not worked around.
+- Not covered anywhere in the three files: a null blip, the 7 s reset on the strip, the 60 s expiry after a failed read,
+  rapid taps as a user-visible count, the 15 s hidden window with heat on.
+
+### Notes for the fix (state side)
+- The strip receives only {level,max}; there is no "just turned off" marker and no delay. Off is forwarded the instant the car
+  reports level 0 (climate-worker.js:408 -> climate.js:103 -> service.js:369). 0.1.18's "red stripe at Off right after the fifth
+  tap" fits a cover that was dropped on that same frame; if the cover must outlast Off briefly, the strip has to time it itself
+  (it has the 800 ms timer strip.js:314-331 and per-control state).
+- Reference only (repo root tools/iteriodev-overlays/overlays.js:381-398): that tool paints an opaque 120x6 backing at bar rows
+  99-104 before its segments, with the comment that otherwise the full line under it shows through. Same rows and height as the
+  band in the owner's photo; supports "paint the whole band opaque", which is the pending decision in the handoff.
+- If IterioDev Overlays is installed with its seat buttons on, it draws at the same two spots; PP only turns that off on the
+  explicit app action (service.js:446-457, :488-492; iterio-seats.js). Whether it is installed on the owner's car is unknown.
+- Memory: this session had no stored notes; nothing in this section comes from memory.
+
+## audit:foreground-app
+
+Scope: src/main.js, src/telemetry.js, package/renderer/{dashboard,pages,overlays,settings-controls,shift-artwork,
+m-mode-settings,shift-light-settings,tab-controls,dial}.js, package/renderer/kit/renderd.js, package/data/overlays.js,
+package/data/language.js (seat strings). Paths relative to apps/pp_engine_preview/source unless marked "repo root:".
+Read-only; nothing in the repo changed (git status: only the untracked memory/ folder).
+Method: read every file in the slice, then drove the real Features / MetricGrid / ContentGrid / Overlays classes from
+scratch scripts kept outside the repo, played each recorded frame into a full 2880x960 Canvas (no surface clipping) and
+scanned the pixels. Baseline: node --test tests/overlays.cjs tests/overlays-settings.cjs tests/hmi-visibility.cjs
+-> 25 pass, 0 fail.
+
+Verdict for this slice: the foreground app cannot put a pixel or a touch claim on screen rows >= 840 on the 2880x960
+display, it holds one renderer client that it hides and closes on leaving, and it has no seat drawing code at all.
+It is not the source of the red bar. What it does contribute is wording that points at other painters.
+
+### 1. Surface placement and touch claim
+
+One surface, one client. The only `new RenderClient` in the app is package/renderer/dashboard.js:346
+(`new RenderClient(this.appId)`, appId = 'pp_engine_preview' from src/engine-config.js:3, passed at src/main.js:116).
+src/telemetry.js has no renderer, climate, heat, seat or overlay reference (grep: 0 hits).
+
+Constants: package/renderer/pages.js:9-10
+    const SCREEN = { w: 2880, h: 960 };
+    const APP = { y: 76, h: 764 };
+Placement: package/renderer/dashboard.js:19-31
+    function appPlacement(w, h) {
+        const scale = Math.min(w / SCREEN.w, h / SCREEN.h);
+        ...
+        const x = Math.floor(left);
+        const y = Math.ceil(top + APP.y * scale);
+        return { x, y, w: Math.ceil(left + SCREEN.w * scale) - x,
+            h: Math.floor(top + (APP.y + APP.h) * scale) - y, scale, ox: left - x, oy: top - y };
+Applied at package/renderer/dashboard.js:370-378 (in the 'ready' handler, w/h = the size the renderer reports):
+    const placement = appPlacement(w, h);
+    client.place(placement);
+    if (this.onAction) client.claim([{ x: 0, y: APP.y, w: SCREEN.w, h: APP.h }]);
+Sent on the wire by package/renderer/kit/renderd.js:254-259 (PLACE x,y,w,h,scale,ox,oy) and :279-284 (CLAIM, logical px).
+
+Computed (node, real appPlacement):
+    2880x960  -> x0 y76 w2880 h764 scale1 oy-76   => screen rows 76-839, cols 0-2879
+    1920x720  -> rows 91-599     2880x1080 -> rows 136-899     2880x900 -> rows 72-786, cols 90-2789
+On the owner's 2880x960 display the surface is rows 76-839 and the claim is logical y 76..839, full width.
+Seat surfaces are rows 840-959. The two rectangles share an edge (839 | 840) and do not overlap by one pixel.
+The app surface does cover the seat COLUMNS (864-983, 2486-2605), but only in rows 76-839.
+Only if the renderer reported a taller screen (example 2880x1080 -> rows 136-899) would the app's opaque black reach
+rows 840-899 (the seat glyph, not the LED rows 939-946). The seat tool hardcodes y 840, the app derives its rows from
+READY. Not the case on this car per the task geometry; listed as a low-severity fragility.
+tests/overlays.cjs:184-195 locks the 2880x960 placement (its title says "ends before the factory climate bar").
+
+Draw extents, measured without clipping (every page, both layouts, en/es, SAE/metric, shift encouragement on, dial
+edit hint on, Overlays panels: connecting / settings / reset / targets / icons / keyboard):
+    opaque pixels: rows 76-839 on every frame; pixels at rows >= 840: 0 on every frame
+    lowest non-black pixel: row 815 on every page (card borders end at GRID.y+GRID.h = 177+639 = 816, pages.js:14)
+    lowest touch target bottom: 786 (Settings), 796 (Fault Codes action buttons, pages.js:282 -> y 706, h 90)
+Opaque black background: pages.js:331 `canvas.fillRect(0, APP.y, SCREEN.w, APP.h, COLOR.background)` and
+dashboard.js:269-272 + :290 (cached layer 2880x764 cleared to black, blitted at (0, 76)).
+Touch hit-testing uses only rendered.targets (dashboard.js:384-399); nothing is hit-tested below row 796.
+
+### 2. Settings -> Overlays: everything about seats
+
+There is exactly one seat-related control and no seat drawing in the foreground app.
+  package/renderer/overlays.js:182   button('hide-iterio-seat-buttons', 'Hide IterioDev seat buttons', 630, 141, 650, { enabled: !busy });
+      -> a 650x50 teal outlined button at screen (630,141), shown only on the overview panel.
+  package/data/overlays.js:390-391   sends {"op":"hide-iterio-seat-buttons"} on /run/pp-data-overlays/ctl.sock and waits
+      for that reply (pending = the command name; 4 s timeout :189-194).
+  package/data/overlays.js:16, 273-276   accepts three results, anything else becomes
+      'Could not confirm IterioDev seat button settings'.
+  package/renderer/overlays.js:146-150   the result is shown top right; `healthy` is true for all three results, so
+      'No active IterioDev seat buttons' and 'IterioDev Overlays is not running' are drawn in green (METRIC_COLORS.coolant).
+  package/data/language.js:16-20   Spanish for the label, the three results and the failure text.
+What the op does on the companion side (outside this slice, read to answer the question):
+  tools/pp-data-overlays/service.js:446-457, 488-492 -> tools/pp-data-overlays/iterio-seats.js:30-104. It opens
+  /run/iteriodev-overlays/ctl.sock, reads the IterioDev tool's settings and writes show['driver.heat'] = 'off' and
+  show['passenger.heat'] = 'off'. Socket missing -> 'IterioDev Overlays is not running'; both already off ->
+  'No active IterioDev seat buttons'. It changes nothing in PP's own seat painter and sends no vehicle command.
+  repo root: tools/iteriodev-overlays/overlays.js:314 drops a button whose show value is 'off'.
+Seat state is not shown anywhere in the app: the service puts `climate` in every state message
+(tools/pp-data-overlays/service.js:112) and package/data/overlays.js:447-477 view() never copies it, so the page
+cannot show the confirmed level next to the LED count.
+
+Wording, against the owner's rule ("this area is ours"):
+  - No string shown to the owner in this slice says BMW draws or owns the seat area. Grep for factory/BMW/native in
+    the slice: the user-visible hits are all M Mode / shift-light texts (m-mode-settings.js:12,17,20,21,67,
+    shift-light-settings.js:56), none about seats.
+  - The seat wording names a different painter, IterioDev: the button label and the three results. The two "nothing
+    to do" results are shown as healthy, which reads as "seat drawing is fine" while PP's own surface is the one
+    leaving the band transparent.
+  - Code comments that call the bar factory-owned: package/renderer/dashboard.js:410 "...any unclaimed HMI touch,
+    including the factory climate bar"; package/renderer/overlays.js:164 "Preserve the two sides of the factory
+    Climate Menu"; test title tests/overlays.cjs:184.
+  - Outside this slice but found while tracing the button, and directly contrary to the owner's rule:
+    tools/pp-data-overlays/README.md (Heat indicators bullets: "use the live background from the dash", "A factory
+    indicator at the same position can remain visible in the transparent area"); docs/HANDOFF.md:9 ("BMW can display
+    its own active heat indicator. A transparent overlay leaves that underlying indicator visible."); 
+    docs/HEATED-SEAT-DRAWING.md painter table row "BMW climate HMI" ("An independent native mark remains visible
+    through transparent PP pixels"). These record transparency as the intended design.
+
+### 3. Red drawing near the bottom of the app area
+
+All of it is inside rows 76-839 and exists only while the app surface is shown.
+  - Engine tab, oil gauge: METRIC_COLORS.oil = PALETTE.red = #ff303b (theme.js:10, 31), the SAME red as
+    OVERLAY_COLORS.strip.heat (theme.js:44). Slanted progress bar 9 px tall, dashboard.js:62-63 + FOOTER :41 + :203.
+    Measured: red rows 753-761, cols ~83-560 (plus the red "Engine oil" label / unit at rows 690-729).
+  - Alarm threshold marks: THRESHOLD_COLORS.alarm = #ff3030, 2-3 px lines above and below each gauge track from the
+    alarm point to the end of the scale (dashboard.js:99-123). Footer cards put them at about rows 750-751 and
+    763-765; the coolant card spans cols 660-1140, which crosses the driver seat columns 75+ rows above the bar.
+  - Fault Codes tab: 'Clear Unit' / 'Clear All' / 'Confirm Clear' use FAULT_TONES.error (#ff3030 4 px outline,
+    #2c0707 fill; pages.js:238-252, package/data/faults.js:290-295), rows 706-796, cols 64-762. Fault severity
+    markers are 4x80 vertical bars (pages.js:311).
+  - Shift encouragement artwork: one 384x384 picture drawn at (40, 154) scaled to 468 (420 in the strip layout),
+    rows 154-622 (dashboard.js:295-299, shift-artwork.js:9). Released on tab exit / hide (dashboard.js:478, 486).
+  - Settings -> Overlays: M Mode 'request-failed' status text uses alarm red (m-mode-settings.js:35-36), mid card.
+  Lowest red pixel found on any page: row 761 (oil bar). None is a 120 px bar, none is at rows 939-946.
+
+### 4. Retained frame / second client after leaving the app
+
+  - One client at a time: dashboard.js:339-346 returns early when this.client exists; hide() (:472-482) clears
+    this.client, then `client.show(false); client.close();`. close() (kit/renderd.js:170-175) sets closed, cancels
+    the 3 s reconnect timer and destroys the socket, so no reconnect loop survives.
+  - Leaving the app: src/main.js:45-51 (changeVisibility), :146-149 (screen visible), :150-156 + :235-249 (focus loss,
+    300 ms grace) all end in updateTelemetry() (:333-355) whose inactive branch calls dashboard.hide(),
+    features.pause() and telemetry.hide(). stop() (:413-426) does the same before process.exit(0).
+  - The "retained frame" is only reused while the app is still in front: dashboard.js:407-415, on the renderer's
+    CLOSED event (a touch outside the claim, for example on a seat control) it calls client.show(true) only if
+    canRestore() (= isActive() && !focusTimer, src/main.js:115). Otherwise the layer stays hidden.
+  - Socket loss (dashboard.js:416-422, src/main.js:116-119, :357-364): the same client object reconnects itself
+    (kit/renderd.js:166) and re-sends HELLO, PLACE, SHOW 1 (:140-143) before the first frame of the new connection.
+  - Weak spot: hide() writes SHOW 0 and destroys the socket in the same tick. If the socket was backpressured the
+    SHOW 0 can be lost and removal of the layer then depends on the renderer dropping a disconnected app's surface
+    (renderer code is not in this repo). Worst case the leftover is the app's own frame in rows 76-839, never the
+    climate bar.
+  - Fallback painter when the renderer is unavailable: RHMI text cells METRIC_* (src/main.js:142-145, :396-407),
+    drawn by the HMI inside the app's own screen state, not in the climate bar.
+  - The control socket to the companion (package/data/overlays.js:81, 207-243) carries settings only; no op in
+    applyAction (:374-445) changes how a seat is drawn. It is dropped on suspend()/leave() (:111-148).
+
+### 5. Consequence for the fix
+
+Nothing has to change in the foreground app to remove the bar. Three things in this slice should follow the
+strip.js fix so the app stops contradicting the owner's rule: the healthy-green treatment of the two "nothing to
+do" IterioDev results, the comments/test title that call the bar factory-owned, and (outside the slice) the three
+documents that describe transparency as intended.
+Not checked on the car: what the renderer reports in READY, whether a touch on the companion's seat claim raises
+CLOSED for the foreground app, and whether a dropped connection always removes the app layer.
+## audit:other-painters
+
+Scope: tools/pp-data-overlays/{oe-icons,app-icons,shift-lights,shift-renderer,shift-worker,navigation,navigation-worker,
+m-mode,m-mode-transport,m-mode-worker,settings-recovery,iterio-seats,config}.js, systemd/*, component.json, build.py.
+Paths relative to apps/pp_engine_preview/source unless marked "repo root:". Read-only; nothing in the repo changed
+(git status: only untracked memory/). Baseline run: node --test tests/seat-iterio-ownership.cjs tests/shift-lights.cjs
+-> 8 pass, 0 fail.
+
+### Q1. Who in this slice creates a renderer client or draws
+
+Method: grep for require(), RenderClient/ClusterRender, render.sock, .effect/.set/.uniform/.image/.fillRect, makeImage,
+Canvas in every module, then read each hit.
+
+| module | renderer client? | draws? | where |
+| --- | --- | --- | --- |
+| shift-renderer.js | YES: ClusterRender('pp-data-overlays') from /var/opt/cluster-render/current/cluster_render_client.js (:42-45) | two shader effects, klass 'overlay' (:50-52) | INSTRUMENT CLUSTER target 'guide' x18 y64 w666 h68 and HEAD-UP target 'hud' x7 y150 w339 h40 (:7-10). Different daemon (cluster-render), not mgu-render. |
+| shift-lights.js | no (uses shift-renderer's openClient, :6, :139-141) | drives u_seg / u_flash / visible (:50-67) | same cluster/HUD layers; hidden unless Shift lights is on and RPM is fresh |
+| shift-worker.js | no | no | SOME/IP reads (CDS RPM, MDrive notifier), IPC to parent only |
+| oe-icons.js | no | no; builds two 84x84 RGBA images per glyph via makeImage (:142-159) | images are placed only by strip.js |
+| app-icons.js | no | no; decodes shortcut PNG / firmware glyph into an image <=84 px (:179-184, :187-208); the Canvas at :182-183 is an off-screen downscale buffer | images are placed only by strip.js in shortcut surfaces (screen x 1059-1820) |
+| navigation.js / navigation-worker.js | no | no | SOME/IP "open screen" / "start app" / "current screen" calls (navigation-worker.js:318-331) |
+| m-mode.js / m-mode-transport.js / m-mode-worker.js | no | no | SOME/IP MDrive, VehicleCondition, Vehicle2.statusDisplayKombi; 'cluster' there is a status read, not a drawing |
+| settings-recovery.js | no | no | read-only file walk under /var/opt/mgu-deploy/id8 and the app home |
+| config.js | no | no | settings.json load/save, registry read |
+| iterio-seats.js | no | no | Unix-socket client to the IterioDev tool (see Q3) |
+| systemd/pp-data-overlays.service | - | - | starts node service.js as root; nothing graphical |
+| systemd/pp-data-overlays.conf | - | - | renderer registration (see Q4) |
+
+Shift-light colours for completeness (shift-renderer.js:31-37): flash and segments 7-8 use METRIC_COLORS.oil = #ff303b,
+the SAME red as the seat LEDs, but only on the cluster guide / HUD canvases.
+The only mgu-render client factory in the companion is service.js:438 (handed to strip.js startStrip); no module in
+this slice opens /run/mgu-render/render.sock.
+RESULT: CONFIRMED - nothing in this slice can put a pixel on the centre display's climate bar (rows 840-959).
+
+### Q2. oe-icons.js: glyph alpha planes -> images
+
+- scan() (:85-140) walks /mnt/dataro/data/hmi8/bmw/id8/assetDB (icons/class_default depth 1, icons depth 2, climate
+  depth 2, root depth 3; budget 4500 directories; files 90..65536 bytes named wbitmaps.res).
+- inspect() (:58-83) finds every 84x84 texture descriptor (marker bytes 00 01 02 03, width/height at -12/-8), LZ4-style
+  inflates it (inflateBlock :25-56), takes the LAST channel of each pixel as alpha and flips rows bottom-to-top (:72-75).
+- A plane is accepted only if SHA-256(alpha plane) equals one of three EXPECTED hashes (:14-18, :107-108). rest.delete(
+  undefined) is false, so an unknown plane is skipped. => the accepted plane is byte-identical to the known seat shape.
+- Verified here with PIL on repo root: tools/iteriodev-overlays/icons/*.png (alpha SHA-256 == EXPECTED for all three):
+    hmi-heat-driver    nonzero rows 18..69, cols 17..65, 838 nonzero px (326 fully opaque)
+    hmi-heat-passenger nonzero rows 18..68, cols 15..64, 824 nonzero px
+    hmi-wheel          nonzero rows 14..69, cols 20..62
+  (Rows 18 and 69 carry only faint anti-alias values; the brief's "19..68" is the solid part.)
+  Seat glyph is drawn at surface-local (42,13) (strip.js:53) => ink at local rows 31..82, cols 57..107.
+  The LED band is local rows 99..106: 16 clear rows between glyph ink and band. The 6 image columns that fall off the
+  120-wide surface (local 120..125) are alpha 0 anyway (ink ends at image col 65 = local 107).
+- monoIcon() (:142-151): every pixel gets the SAME RGB; A = alpha[i] * color[3] (fraction truncated by Buffer).
+  Probe: alpha 0,1,128,255 -> hot A 0,1,128,255 ; idle (0.6) A 0,0,76,153. Straight (non-premultiplied) RGBA; pixels
+  with A=0 still carry RGB 255,48,59. record.js:65 documents images as "straight RGBA". If a renderer ever treated the
+  image as premultiplied, the result would be a red 84x84 SQUARE, not a 120x6 bar, so this cannot be the bar.
+- makeIcons() (:153-159): [0] = white at 60 % alpha (off), [1] = OVERLAY_COLORS.strip.heat at alpha 1 (hot).
+- Glyph red == LED red: both read OVERLAY_COLORS.strip.heat = PALETTE.red = #ff303b (package/renderer/theme.js:7, :45;
+  oe-icons.js:154; strip.js:56). They cannot be told apart by colour in a photo, only by position.
+  (IterioDev's accent red is [255,48,49] = #ff3031, repo root: tools/iteriodev-overlays/overlays.js:85 - also not
+  distinguishable from ours by eye.)
+RESULT: the hot glyph image can contain nothing but the seat shape; it is not the bar.
+
+Side effect worth knowing (service.js:383-386 + strip.js:51): a seat is only handed to the strip when its glyph has
+been found (supported[key] = heatIcons[key] ? ... : null). Until scan() succeeds (first scan, or after a failed scan
+with back-off 30 s doubling to 300 s, service.js:407-415) the seat surface draws NOTHING and claims nothing - no
+glyph, no LEDs, no cover. The LED indicator therefore depends on a firmware file lookup that has nothing to do with LEDs.
+
+### Q3. iterio-seats.js and its use
+
+- What it is: a client for the SEPARATE tool "IterioDev Overlays" (repo root: tools/iteriodev-overlays), socket
+  /run/iteriodev-overlays/ctl.sock (:9). It checks the directory and socket are owned by our euid and not
+  group/world writable (:39-45), waits for the tool's unsolicited snapshot, sends {"op":"get"} (:67), then
+  {"op":"set","settings":{"show":{"driver.heat":"off","passenger.heat":"off"}}} for each seat not already 'off'
+  (:69-80), and waits until the tool echoes both as 'off' (:81-83). Timeout 2500 ms (:11).
+- Effect in that tool: repo root overlays.js:311-325 buttons(): show[key]==='off' removes that button from Iterio's
+  draw list and touch claims. It is persistent (their slots.json). Only the two HEAT buttons; Iterio's wheel and
+  ventilation buttons are untouched (SEATS :10; service.js:24).
+- When it runs: ONLY on the control-socket op 'hide-iterio-seat-buttons' (service.js:488-492 -> hideSeatButtons :446-457),
+  sent by the Settings button "Hide IterioDev seat buttons" (package/renderer/overlays.js:182, package/data/overlays.js:390).
+  Never at service start, never on a heat change, never on install.
+- Tool not installed / not running: lstat ENOENT -> { present:false, changed:[] } (:46-49) -> notice "IterioDev Overlays
+  is not running" (service.js:450). Nothing else happens.
+- What Iterio draws at the same seat spot when its button is ON and heat > 0 (repo root overlays.js:385-399, layout :52-54):
+  one layer 2880x120 at screen (0,840); per button 120 px wide at x 864 / 2486; an OPAQUE backing BAR_BG = rgb(1,4,8)
+  over bar rows 99-104 (6 rows) x 120 px, then n = max segments, lit = RED, unlit = rgb(80,86,94), 6 px gaps.
+  n=3 -> 0-35, 42-77, 84-119. n=4 -> 0-25, 32-56, 63-88, 95-119. n=1 (max missing) -> ONE 120x6 red line.
+  Their own comment (:382-383, :48-49) says the backing exists so "the HMI's full line under it doesn't show through"
+  and gives that line as bar rows 99-104, 120 px wide - the same 6 rows as the band in the owner's photo.
+  Consequence for us, stated under the owner's rule: the reference tool keeps that band clean by painting all 120x6
+  pixels opaque; ours leaves the three 8 px gaps and every unlit face alpha 0, so whatever is under rows 99-104
+  shows through. Fix belongs in strip.js (opaque band), not here.
+- Two-tool interaction: if IterioDev Overlays is installed with its seat buttons still on and it stacks ABOVE us, its
+  6-row backing + segments would cover the top 6 rows of our 8-row faces and leave our bottom 2 rows visible - the same
+  silhouette as the photo, but segmented (3 or 4 pieces) unless its max is 1. If it stacks BELOW us, its segments show
+  through our gaps. Either way two painters on one seat is a state the code allows and only a manual button removes.
+
+### Q4. systemd drop-in
+
+systemd/pp-data-overlays.conf (4 lines): "ExecStart=" reset, then mgu-render ... -s overlay_apps=pp-data-overlays,iteriodev-overlays.
+- Drop-ins for one unit apply in file-name order; pp-data-overlays.conf sorts after Iterio's iteriodev-overlays.conf
+  (repo root: tools/iteriodev-overlays/mgu-render-overlays.conf, overlay_apps=iteriodev-overlays), so OUR ExecStart is
+  the effective one while both are installed. That is what the comment on line 2 means ("Sort after the stock IterioDev
+  drop-in"). Removing our tool restores Iterio's single-entry line.
+- The line lists BOTH ids, so both tools keep overlay rights: always shown, touch first, may claim the climate bar
+  (wording from repo root overlays.js:4-5). README.md:50 (tool) says the same: "so both tools can retain input ownership".
+- What the ORDER inside the list means (z-order? touch priority?) is NOT stated anywhere in this repository. The
+  mgu-render source and its client (/var/opt/mgu-render/current/mgu_render_client.js) are not vendored here. The only
+  test, tests/test_store_package.py:108-109, compares the value as a SET, so the order is not pinned.
+- So from the repo alone: both can draw the same seat rectangle and both can claim the same 120 px touch rectangle;
+  which one is on top and which one receives the tap is decided by mgu-render and is unknown here. A doubled tap
+  (both tools stepping the level on one touch) cannot be excluded either.
+- README.md:51: an overlay_apps value in /var/opt/mgu-render/mgu-render.local.conf (read last on mgu-render >= 0.6.11)
+  can override the drop-in entirely.
+
+### Q5. Version carriers
+
+Companion (PP DATA Overlays) release - one source of truth:
+  tools/pp-data-overlays/component.json:4  "version": "0.1.25"
+  consumed by build.py:139 (read), :144 (archive name pp-data-overlays@<v>.tgz), :46 (manifest inside the archive),
+  :153-155 (catalog.json tool entry), :105-118 (Store native/pp-data-overlays/component.json).
+  component.json:10-13 "requires" (mgu-deploy 0.7.11, mgu-render 0.6.10) are platform minimums, not release numbers.
+  Any NEW runtime file must also be added to component.json "files" (:14-41) or it is not shipped.
+App (PP DATA) release that depends on it - build.py:72-76 refuses to build unless these four agree:
+  mgu-app.json:4                               "version": "0.2.47"
+  package/package.json:3                       "version": "0.2.47"
+  package/npm-shrinkwrap.json:3                "version": "0.2.47"
+  package/rhmiData/application.json:8          "version": "0.2.47"
+  and the dependency pin:
+  package/package.json:14                      "mguRequires": { "pp-data-overlays": "0.1.25" }
+  (build.py:86 -> :149 catalog "requires" -> :94-97 Store apps/pp_engine_preview/app.json; archive name :143.)
+Prose that repeats the numbers (docs/WORKFLOW.md:150 "Update live version references when releasing"):
+  README.md:3 ; tools/pp-data-overlays/README.md:3, :43, :44 ; docs/HANDOFF.md:5 ; docs/HEATED-SEAT-DRAWING.md:11
+Text that describes the seat drawing and must follow the fix (not version numbers):
+  build.py:148 (catalog description "...shows confirmed seat heat with individual LEDs"), component.json:6,
+  tools/pp-data-overlays/README.md:58-60, docs/HEATED-SEAT-DRAWING.md:13-22.
+docs/WORKFLOW.md:150 rule: a companion-only fix still bumps the app and its mguRequires pin, so both numbers move.
+
+### Things in this slice that conflict with the owner's rule
+
+- tools/pp-data-overlays/README.md:56 "A missing glyph or unavailable control leaves the factory HMI in charge of that button."
+- tools/pp-data-overlays/README.md:57 "Heat indicators use the live background from the dash."
+- tools/pp-data-overlays/README.md:60 "All other indicator pixels have zero alpha on every frame ... A factory indicator at
+  the same position can remain visible in the transparent area."
+- docs/HEATED-SEAT-DRAWING.md:20, :22 (native mark "remains visible through transparent PP pixels"; "no supported setting
+  for suppressing").
+  These describe the transparent-band design as intended. Per the owner they are wrong as a goal: the band is ours and
+  must be fully painted. They need rewriting together with the strip.js fix.
+
+## audit:iterio-reference
+
+Scope: read-only upstream reference at the REPO ROOT. Files read in full: tools/iteriodev-overlays/overlays.js (990 lines),
+seats.js (216), hmiicons.js (183), component.json, mgu-render-overlays.conf, iteriodev-overlays.service;
+tools/iteriodev-turnview/cluster_render_client.js (542); apps/iteriodev_overlays/README.md (54).
+Compared against apps/pp_engine_preview/source/tools/pp-data-overlays/strip.js, iterio-seats.js, systemd/*.
+`node overlays.js --test` in the reference folder prints "seats self-check ok / shiftlights self-check ok / overlays
+self-check ok" (pure, no car, writes nothing in the repo). Paths below without a prefix are repo-root paths.
+
+### Q1. What the reference draws for one seat-heat button
+
+Layout constants, tools/iteriodev-overlays/overlays.js:
+  :48-51  "// screen px. The M4's bar (screenshots 2026-11-02 / -03): temperatures 365-843 | 1987-2465, CLIMATE MENU 1386-1495.
+           // The HMI's seat buttons are 120 px wide, their accent line at y 99-104 of the bar, and the icon sits ICON_DX right of
+           // the button's centre on every button (not mirrored): heat 864-983 (21 px right of a temperature), ventilation
+           // 222-341 / 1844-1963 (24 px left of one), measured with the HMI's own icons on; passenger heat by the driver's"
+  :52-54  LAYOUT = { x: 0, y: 840, w: 2880, h: 120, ..., buttonW: 120,
+           buttons: { 'driver.wheel': 20, 'driver.cool': 222, 'driver.heat': 864, 'passenger.cool': 1844, 'passenger.heat': 2486 },
+           iconY: 55, lineY: 99, lineH: 6 }
+  :55     ICON_DX = 24
+  :85-86  RED = [255, 48, 49], BLUE = [29, 120, 223], WHITE = [255, 255, 255]; OFF_ALPHA = 0.6
+  :46     HOLD_MS = 1000, PENDING_MS = 3000, REREAD_MS = 60000
+Stated reason for the opaque backing (the only place the reference explains it):
+  :381    "/* one seat / wheel button (buttonW x h): the icon off its centre, the accent line when on */"
+  :382-383 "/* on, the accent line shows the level: `max` segments, `level` of them lit, the rest dim; over the bar's own colour,
+            * so the HMI's full line under it doesn't show through (one segment: the whole line, the wheel's on / off) */"
+  :384    const BAR_BG = [1, 4, 8], DIM_SEG = [80, 86, 94], SEG_GAP = 6;
+  :973    "// the level: 3 segments of 36 px, 6 px apart (0-35, 42-77, 84-119); the gaps the bar's colour (the HMI's line hidden)"
+  :9-10   header: "the HMI's own icons at their size: off white, on red / blue with the HMI's accent line under the button"
+drawButton(px, L, kind, img, level, pressed, max), :385-399, button-local pixels on a 120x120 buffer:
+  1. pressed  (:387): pill(120,120, inset 6, r 16, alpha 0.18) white, i.e. a rounded rect x 6-113, y 6-113 at 18 % white.
+     It spans the indicator rows; when the button is on, steps 3-4 are drawn after it at alpha 1 and replace it there.
+  2. icon     (:388-391): centre x = 60 + 24 = 84, centre y = 55; the 84 px HMI glyph -> x 42-125 (clipped at 119), y 13-96.
+     Tint RED (heat) / BLUE (cool) at alpha 1 when on, WHITE at alpha 0.6 when off.
+  3. off      (:392 `if (!on) return;`): NOTHING in rows 97-119. Test :978 "off: no line" expects [0,0,0,0] at (0,99).
+  4. on, backing (:394): pill(BW, L.lineH, 0, 0, 1, BAR_BG) at (0,99): opaque rgb(1,4,8), x 0-119, rows 99-104 (6 rows).
+  5. on, segments (:393,:395-398): n = max(1, max); sw = (120 - (n-1)*6)/n; segment i spans
+     round(i*(sw+6)) .. round(i*(sw+6)+sw)-1, rows 99-104, opaque; i < level -> RED/BLUE, else DIM_SEG rgb(80,86,94).
+       n = 3 (manual seat): 0-35, 42-77, 84-119 (36 px each)
+       n = 4 (AUTO seat):   0-25, 32-56, 63-88, 95-119 (26/25/26/25 px)
+       n = 1 (wheel):       0-119, one whole 120x6 line (":977 the wheel: one segment, the whole line")
+     Unlit segments ARE painted (dim grey), gaps ARE painted (BAR_BG): every one of the 720 px in rows 99-104 is opaque
+     whenever level > 0. Rows 105-119 and 97-98 are never painted by the reference.
+Provisional ("pending") level, :415, :452-455, :521-529, :710-720:
+  :452-455 shown(key): "the level to show: the asked one until the car answers" -> pending.level while until > now and it
+           differs from the car's level, else the car's level.
+  :713     buttonTap: pending[key] = { level, until: now + PENDING_MS }; :714 a timer redraws after 3050 ms ("nothing back:
+           show the car's level again"); :715 redraws the button AT ONCE with the asked level.
+  :523-525 seatChanged: "the car took (or refused) the asked level" -> pending dropped when the car's level equals it or it expired.
+  Consequence: on the tap that goes max -> off the reference stops painting rows 99-104 immediately (before the car
+  confirms), so its own backing is gone for the request's latency. The reference has no cover for the Off transition.
+  This is the same exposure PP 0.1.18 was reported for (red stripe at Off right after the fifth tap).
+
+### Q2. Control-socket protocol (as used by PP iterio-seats.js)
+
+Server, overlays.js:723-793. Unix socket CTL = /run/iteriodev-overlays/ctl.sock (:40), chmod 0666 (:792), directory from
+RuntimeDirectory=iteriodev-overlays mode 0755 (iteriodev-overlays.service:8-9). JSON lines, 64 KiB cap (:780).
+  on connect (:789)  one unsolicited status line.
+  status (:726-729)  { state: { settings, slots[4], car: { backend, seats: { driver: {heat,cool}, passenger: {heat,cool} },
+                     wheel, mcar, mfound, setups }, shift, notice } }
+  op 'set' (:742-746) settings = mergeSettings(settings, q.settings); save(); redrawAll(); push() to EVERY client.
+                     mergeSettings :222 takes show[key] only for BUTTON_KEYS (:81) and values in SHOW = auto|on|off (:82).
+  op 'get' / anything else (:770) one status line to the asker.
+  others: slot, icon, icons, reset, targets (:747-769).
+  settings.show semantics, :311-326 buttons(): want(key, have) = show==='on' || (show!=='off' && have); default 'auto' (:90).
+  'off' removes the button from shownButtons(): no imageOp (:471), no claim (:478), no touch target (:483). Persisted in
+  /var/opt/iteriodev-overlays/slots.json (:432-434, :745) so it survives restarts and updates.
+PP client, apps/pp_engine_preview/source/tools/pp-data-overlays/iterio-seats.js:
+  :9 same socket; :38-49 checks dir/socket owner = our euid, ENOENT -> { present:false }; :64-67 first line = hello, then
+  {"op":"get"}; :68-80 for driver.heat / passenger.heat not already 'off' sends {"op":"set","settings":{"show":{k:"off"}}};
+  :81-83 finishes when a pushed status shows them 'off'. Matches the server exactly (seatChoices :14-26 validates the shape
+  of :726-729). It runs only from the explicit settings button (service.js:446-458, :488-492), never at start or install.
+  It does NOT touch 'driver.wheel' (SEATS :10), so the reference's wheel button stays as its owner set it.
+
+### Q3. Renderer semantics the reference shows
+
+mgu-render's own client (/var/opt/mgu-render/current/mgu_render_client.js, overlays.js:42) is NOT vendored in this repo, so
+everything below is from how the reference uses it, plus the cluster-render client that IS vendored.
+  One layer for the whole tool: overlays.js:4-5 "Drawn by mgu-render as an overlay over the climate bar (its overlay_apps
+    must list iteriodev-overlays: always shown, touch first, may claim the climate bar). One layer, the bar's width";
+    :795-796 gpu.mode('layer'); gpu.place({ x:0, y:840, w:2880, h:120, scale:1, ox:0, oy:0 }).
+    Inside it: pixmaps 1-4 (slots, 140x120) and 5-9 (buttons, 120x120), 'rgba', 'linear' (:797-798, PIX :417); a frame is a
+    display list of imageOp(pixmap, x, 0, w, h, 0) words (:469-475) sent with gpu.frameWords. Anything without an imageOp
+    is transparent, so a hidden seat button leaves that part of the 2880x120 layer see-through. Pixels are premultiplied
+    (:349 "drawing: premultiplied RGBA", blend :350-361).
+  PP instead opens one RenderClient per control, all under the app name 'pp-data-overlays' (strip.js:176, service.js:438),
+    each placed as its own layer (strip.js:172). The reference gives no example of several layers per app.
+  claim(): :476-479 claims() = one rect per shown slot / button in LAYER-LOCAL coordinates ({x, y:0, w, h:120}); gpu.claim([])
+    while booting. Touch arrives as gpu.on('touch', (phase, x)) (:817-821), x only.
+  show(): :802 gpu.show(false) in arm() (boot / wake), :813 gpu.show(true) once bootGate passes (15 s after start with the
+    HMI answering, 60 s without; :113-123). :822 "gpu.on('closed', () => { if (boot.up) gpu.show(true); });   // a renderer
+    without overlay_apps for us closes it on HMI touches".
+  Keep-alive: :826 "setInterval(frame, 1000);                        // an app silent for 3 s is hidden". This is the only
+    statement in the repo about what happens to a client's last frame: a silent client's layer is hidden after 3 s. Nothing
+    says what a disconnect does (immediately removed vs kept until that timeout). On SIGTERM the reference calls gpu.close()
+    (:840).
+  Frame acknowledgements: the reference uses NONE. frameWords is fire-and-forget; it only re-sends on 'ready' (:816) and on
+    the 1 s timer. PP's strip.js depends on client.waiting, sock.bufferSize and a 'tick' event (strip.js:40-42, :112, :125,
+    :212-220, FRAME_ACK_MS :17) to decide when a seat frame counts as presented; the reference cannot confirm those.
+  overlay_apps: mgu-render-overlays.conf:1-3 "lets the Overlays strip (root client "iteriodev-overlays") be an overlay of
+    mgu-render on iDrive 8: always shown, touch first, may claim the climate bar ... (mgu-render 0.6.10 has overlay_apps
+    empty); removed with the tool. Read at mgu-render's next start." :6 "-s overlay_apps=iteriodev-overlays" (one id).
+    iteriodev-overlays.service:5-6 "mgu-render lets only root clients be overlays". The reference never lists two ids, so
+    it says NOTHING about what order in the list means (z-order or touch priority). PP's drop-in lists
+    "pp-data-overlays,iteriodev-overlays" (systemd/pp-data-overlays.conf:4).
+  cluster_render_client.js (a different service, cluster-render, socket /dev/shm/cluster-render/render.sock :48): framed
+    messages u32 length + type byte 'J' JSON / 'F' frame / 'M' mesh (:49-66); hello {op:'hello', app, proto:1} (:154);
+    server events hello/layer/target/budget/error/status (:209-228), layer states "shown, waiting, suspended, stalled,
+    hidden, error" (:14). No per-frame ack: frames go out while socket.write returns true, 'drain' resumes (:174, :237-268).
+    On every (re)connect the client re-creates every layer and re-sends every image whole (:34-41, :151-170), i.e. that
+    renderer keeps nothing for a client across a connection. Layers there carry klass/z/visible/exclusive/contend/opacity
+    (:55-56); whether mgu-render layers have a z is not shown anywhere in this repo.
+
+### Q4. Tap order and max, seats.js
+
+  :149 "/* 1 -> 2 -> 3 -> off (the user's order) */  const next = (level, max) => (level >= max ? 0 : level + 1);"
+  overlays.js:300-301 nextLevel: order 'down' -> level > 0 ? level - 1 : max; default order 'up' (:89). Wheel always next().
+  overlays.js:712 the tap steps from shown(key) (the pending level if one is live), not from the confirmed level.
+  Initial max = 3 for every seat (:57). 
+  Legacy backend (the G8x path), legacyShow :60-73:
+    auto = lg.auto[seat] && lg.aura[key] is a number -> level = aura (0-4), max = AURA_MAX = 4 (:52, :70)
+    else level = manual status (0-3), max = 3.
+    :119 "lg.aura[key] = v <= 5 ? Math.min(v, AURA_MAX) : null" -> a status value 5 is shown as 4; 13-15 = none.
+    :26-28 "levels 0-4 (off, Low, Medium, High, Very high: its fourStepValues) ... The manual setter does nothing then (a
+    client's M2, 2026-11-05: heat taps in AUTO did nothing, the HMI showed 4 levels)."
+    request :136-145: AUTO zone -> operationAURAPerso (setter 2) with min(level, 4); else manual setter 3.
+  Master backend :100-107: level = e[0] (configured), `if (e[3]) k.max = e[3]` -> max stays 3 if the car sends max 0.
+  So: manual 3-level seat = 3 segments, taps 1-3 light one more, tap 4 = off. AUTO 4-level seat = 4 segments, taps 1-4,
+  tap 5 = off. The owner's "four LEDs, fifth tap off" is the AUTO/4-level cycle; a seat the car reports with max 3 cannot
+  reach a fourth LED in either tool. PP uses the same step rule (climate-worker.js:552 level >= max ? 0 : level + 1) and
+  accepts max 1-4 (climate.js:98-100), but strip.js:54 always lays out FOUR 24 px slots whatever max is.
+
+### Q5. Differences in the indicator band, reference vs PP strip.js drawControl (strip.js:48-59, constants :19-22)
+
+                         reference drawButton                         PP drawControl (0.1.25)
+  rows painted           99-104 (6 rows)                              99-106 (8 rows)
+  backing                opaque rgb(1,4,8) x 0-119 while on           none
+  lit faces              RED rgb(255,48,49)                           PALETTE.red #ff303b rgb(255,48,59) (theme.js:7,:45)
+  unlit faces            DIM_SEG rgb(80,86,94), opaque                not painted (alpha 0); heatTrack #363636 unused for seats
+  gaps                   6 px, opaque BAR_BG                          8 px, alpha 0
+  face count / width     n = max (3 -> 36 px, 4 -> 25/26 px)          always 4 slots x 24 px, level capped at 4
+  face x                 n=4: 0-25, 32-56, 63-88, 95-119              0-23, 32-55, 64-87, 96-119
+  opaque px in 99-104    720 of 720 while on                          144 x level (max 576) of 720; 0 at level 0
+  level source           pending level for <= 3 s, then car           confirmed level only (strip.js:139-140, :237)
+  pressed feedback       18 % white pill x 6-113, y 6-113             none for seats (strip.js:140)
+  off                    nothing below row 96                         nothing below row 96
+  surface                one 2880x120 layer for the whole bar         one 120x120 layer per seat
+Neither tool paints rows 97-98 or 107-119, and neither paints anything in the band at Off.
+
+Both tools drawing the same seat (reference seat button not set 'off'). Simulated from the two functions' arithmetic
+(script kept in the session scratchpad, not in the repo). Legend: R red, g dim grey, k BAR_BG, . transparent (whatever is
+beneath our surface shows). Stacking order of the two apps is not stated in the repo, so both are given.
+
+  4-level (AUTO) seat, both tools agree on the level
+  rows 97-98    . in every state (plus the reference's 18 % white pill while a finger is down on it)
+  rows 99-104   1/4: R0-25 k26-31 g32-56 k57-62 g63-88 k89-94 g95-119      (identical for either stacking order:
+                2/4: R0-25 k26-31 R32-56 k57-62 g63-88 k89-94 g95-119       PP's faces sit inside the reference's
+                4/4: R0-25 k26-31 R32-56 k57-62 R63-88 k89-94 R95-119       segments to within 1-2 px)
+                Off: . across 0-119
+  rows 105-106  1/4: R0-23 .24-119 ; 2/4: R0-23 .24-31 R32-55 .56-119 ; 4/4: R0-23 . R32-55 . R64-87 . R96-119 ; Off: .
+                (PP only: the bottom 2 rows of PP's 8-row faces hang below the reference's 6-row line)
+  rows 107-108  . in every state
+  -> a 4-level seat with both tools is segmented, never one continuous bar. During the reference's 3 s pending window the
+     two tools can disagree by one level (reference already shows the asked level, PP the confirmed one).
+
+  3-level (manual) seat, both tools agree on the level (reference segments 0-35, 42-77, 84-119)
+  rows 99-104, reference on top:  1/3 R0-35 k g42-77 k g84-119 ; 2/3 R0-35 k36-41 R42-77 k78-83 g84-119 ; 3/3 R R R with k gaps
+  rows 99-104, PP on top:         1/3 R0-35 k36-41 g42-77 k78-83 g84-119
+                                  2/3 R0-77 k78-83 g84-119          (PP's 2nd face 32-55 bridges the reference's gap 36-41)
+                                  3/3 R0-119  = ONE CONTINUOUS 120 px RED BAND, 6 rows tall
+  rows 105-106:                   PP faces only (1, 2 or 3 of them)
+  The same continuous R0-119 x 6 rows with FOUR PP faces below appears if the reference believes max = 3 (or 1) while PP
+  shows 4 (e.g. master backend with a zero max byte, seats.js:106). That reproduces the owner's photo exactly, but needs
+  the reference tool installed, its seat button not 'off', PP stacked above it, and a max mismatch. Unverified on the car.
+
+How the owner's photo lines up with the reference's numbers (stated without assigning blame elsewhere; the remedy is ours):
+  photo: continuous red band ~6 rows tall, bottom 2 rows of the four faces visible below it.
+  reference: something continuous, 120 px wide, at bar rows 99-104 is expected under any overlay while the seat is on, and
+  the reference's whole answer to it is to make its own 720 px opaque (:382-384, :394, :973). PP's faces are rows 99-106,
+  so exactly 2 rows stick out below a 6-row band at 99-104. Geometry matches to the pixel.
+  Under the owner's rule this is a PP defect: 576 of the 720 band pixels are opaque at 4/4 and the other 144 (three 8 px
+  gaps x 6 rows) are alpha 0; at lower levels more are alpha 0. The reference shows the cure is fully in our hands.
+What the reference does NOT solve, so copying it is not enough:
+  a. Off transition: it drops its backing the instant the user taps to Off (pending level 0), before the car confirms.
+  b. Idle: it paints nothing at Off, so it never had 0.1.17's "black line while idle" problem and offers no colour for it;
+     BAR_BG rgb(1,4,8) is "the bar's own colour" on the author's M4 screenshots only.
+  c. Hidden windows: it hides its whole layer for 15 s after boot / wake (:119, :800-815) and relies on a frame every second
+     because "an app silent for 3 s is hidden" (:826). PP does the same 15 s gate (strip.js:92, :153, :305-311) and resends
+     only every 1600 ms (strip.js:120) and not at all while awaitingRenderer (strip.js:112). Whenever our seat layer is
+     hidden, nothing of ours covers rows 99-104.
+  d. Rows 105-106: the reference never paints them. PP's 8-row faces are the only reason 2 rows show below the band; an
+     opaque cover must span every row PP's faces occupy (99-106), not only the reference's 99-104 (0.1.18 covered 99-104).
+
+### Notes for the fix (from this slice only)
+  - Paint every pixel of the seat band opaque whenever anything can be lit beneath it: backing + 4 lit/unlit faces, like
+    0.1.18, rows 99-106 x 0-119.
+  - Keep that opaque band for a bounded time after the confirmed level becomes 0 (the Off stripe), then release it (the
+    idle black line). The reference gives no duration; its own pending window is 3 s (PENDING_MS).
+  - If the reference tool is installed, its seat buttons must be 'off' (iterio-seats.js does this only on a manual button
+    press) or the 3-segment / 4-slot mismatch above can itself produce a solid band.
+  - A 3-level seat can never show a 4th LED; decide whether to draw max faces or always 4.
+## audit:tests-tools
+
+Scope: tests + dev tools that encode the seat drawing contract. Read-only; nothing in the repo was edited.
+Paths relative to apps/pp_engine_preview/source. Companion 0.1.25, app 0.2.47, HEAD 3a02988. Node here is v22.23.5.
+
+### Headline
+Every seat pixel test in the repo composes the seat frame over a background that has NO red at local rows 99-104,
+and then demands (a) alpha 0 everywhere outside the glyph and the lit faces and/or (b) "composite == background"
+outside the lit faces. So the suite PROVES the surface is transparent under the LEDs, and passes 10/10 while the car
+shows the bar. The only place a red underline is modelled (tools/dev/seat-native-replay.cjs:197-211) asserts the red
+REMAINS VISIBLE through our gaps and prints that as a success line. Under the owner's rule that is the defect itself,
+written down as the expected result.
+
+### Q5. Requested run
+node --test tests/seat-alpha.cjs tests/seat-composition.cjs tests/seat-draw-commands.cjs tests/seat-fourth-tap.cjs
+-> tests 10, pass 10, fail 0, cancelled 0, skipped 0 (exit 0, 243 ms).
+  ok 1-2  seat-alpha: driver.heat / passenger.heat "has exactly its glyph and active LED pixels on first, settled and released frames"
+  ok 3    seat-composition: "first hot frame and a reoffered seat leave the current trim exposed"
+  ok 4-5  seat-composition: driver / passenger "follows all five taps across live trim changes with a frame in flight"
+  ok 6    seat-composition: "both outer edges of the seat are checked for a red tip or dark overhang"
+  ok 7    seat-draw-commands: "the seat painter sends only a transparent clear, its glyph and the confirmed lit faces"
+  ok 8-9  seat-fourth-tap: driver / passenger "first confirmed fourth and fifth frames show four separated LEDs then clear trim"
+  ok 10   seat-fourth-tap: "native panel RGB, seat RGBA and cropped RGB refer to the same screen pixels for each seat"
+Also ran python3 -B tools/dev/replay-regressions.py (builds into a temp dir only): exit 0, 30 "passed" lines, 42 s,
+source and pp-data-overlays@0.1.25.tgz both green for all seat suites. git status unchanged afterwards (?? memory/ only).
+
+### Q1. What each file asserts about seat pixels
+
+tests/seat-alpha.cjs
+- :31-44 verifySurface(): the WHOLE 120x120 RGBA frame must be byte-identical to "glyph image at (42,13) + [255,48,59,255]
+  on rows 99-106 of the first `level` faces (cols 0/32/64/96, 24 wide)"; every other byte, alpha included, must be 0.
+  Comment :28-30 says an opaque pixel "will fail here regardless of its RGB value".
+- Checked on: refused->first frame Off (:67), keepalive of previous level (:80), first frame of each new level 1,2,3,4,0 (:86),
+  settled Off (:92), both seats (:46).
+
+tests/seat-composition.cjs
+- :35-48 trimPattern(): 2-axis varying opaque background (no red).
+- :50-82 "first hot frame ... leave the current trim exposed": composes frame over trimPattern (:70) and calls checkSeatFrame (:71)
+  for driver level 2 / passenger level 4 and a re-offered driver surface.
+- :85-147 five taps with a frame in flight: three backgrounds (:96: flat #808084, two patterns); check() (:105-111) = checkSeatFrame
+  per background for first + settled frame of each level; checkTransparent() (:112-117) = alpha must be 0 for every pixel of local
+  rows 98-107 at Off, message "an idle indicator must release the original trim"; called at initial Off (:126) and after 5th tap (:145).
+- :149-162 helper self-test: a 1 px dark spill at x=7, a red tip at x=128, and a DARK STRIPE fillRect(64,1,64,6,'#15151c') over the
+  unlit half must each throw /changed the trim/ (:155-160). The dark stripe is exactly the 0.1.18 look and is coded as a failure.
+
+tests/seat-draw-commands.cjs
+- :8-27 the recorded command words from paint() must equal exactly reset+clear+image(glyph,42,13,84,84)+one fillRect(left,99,24,8,'#ff303b')
+  per lit level (:17-20, compare :22-23), for max 1..4, level max..0, pressed and unpressed, both seats. Any extra draw command fails.
+
+tests/seat-fourth-tap.cjs
+- :30-88 drives climate+strip through taps 1,2,3,4,0 and keeps the FIRST frame after each confirmation (:63).
+  Composes level 4 and first Off over a blue gradient (:66-68) and runs checkSeatFrame (:69).
+- Negative controls on synthetic composites: red in the three gaps (:73-75) and red across all 120 px (:76-77) must throw
+  /full heat has a continuous red line/; a 1-row red line at Off (:78-79) must throw /first Off has a continuous red line/;
+  BLACK fill in the three gaps rows 99-106 (:81-83) must throw /changed the trim/; one grey pixel at Off (:84-85) must throw /changed the trim/.
+- :86 passing the RAW level-4 seat frame as if it were a final composition must throw /opaque pixels from the final composition/
+  i.e. the raw frame is REQUIRED to have non-opaque pixels inside rows 98-107.
+- :90-110 helper layout self-test (2880x960 RGB / 120x120 RGBA / 120x10 RGB map to the same pixels); does not touch strip.js.
+
+tests/support/check-seat-frame.cjs (the shared checker, also a CLI for real screen captures :65-86)
+- :11 accepted layouts: 2880x960 (band at seat x, row 938, 8 px guard), 136x10 (8 px guard), 120x120 (rows 98-107), 120x10.
+- :26-28 every band pixel must be alpha 255 (it wants a FINAL composition).
+- :33-35 red detector: r>=160 && r-g>=100 && r-b>=100; throws "continuous red line" only when all 120 px of a row are red.
+  It runs on the CLEAN reference too, so a reference that contains the underline is itself rejected
+  (probe: "driver clean reference has a continuous red line at screen row 939").
+- :40-61 for band rows 0-9 (screen 938-947) x 120 px (+ guard): face pixels (rows 1-8, x < level*32, x%32 < 24) must be exactly
+  255,48,59; EVERY other pixel must equal the clean reference exactly, else "changed the trim" (:52-58).
+  => unlit faces and gaps must look like the background. There is no notion of an unlit grey face or a dark backing.
+
+tests/seat-climate.cjs
+- :53-60 factoryTrim(): teal block + charcoal/blue footer gradient at rows 97-112 (no red).
+- :62-97 assertSeatFrame(): for all 120x120 px, composite must equal background except glyph box and lit faces (:75-80);
+  and the surface ALPHA must be exactly glyph?255/153 : lit?255 : 0 (:81-84, comment "A backing painted in precisely the trim
+  color can pass the composite comparison" -> so alpha is pinned separately). Neighbour columns untouched (:95-96).
+- Used at :137, :159, :165 (max 4,1,2,3; every level, before and after confirmation, both seats) and :221, :233, :239.
+- Test title :99 "...leaves every other indicator pixel transparent".
+
+tests/overlay-strip-recovery.cjs
+- :235-238 level 2 frame: row 99 x=15,45 opaque red; x=75,105 alpha 0 "unused positions stay transparent".
+- :244-287 fourth tap: first + settled level-3/level-4 frames composed over a dark gradient (:252) -> checkSeatFrame (:265-267).
+- :289-371 check() (:314-335): rows 98-107: lit = [255,48,59,255] (:324), everything else alpha 0 "needs transparent trim" (:327),
+  and each composited row (122 wide, 1 px margins) equals trim + red faces (:330-333). Phases: full heat before tap, queued full heat,
+  FIRST CONFIRMED OFF (:359-360), Off while waiting, queued Off, first level one.
+
+tests/seat-iterio-ownership.cjs — no pixel assertions. Socket protocol for hiding the two IterioDev seat buttons (:62-133).
+tests/overlays-service-start.cjs — no pixel assertions. Service start/recovery; Settings op 'hide-iterio-seat-buttons' (:247-340).
+tests/test_store_package.py — no pixel assertions. Relevant packaging rules: companion archive must contain strip.js (:90),
+  must contain NO member with "/seat-trim-" (:98) and no runtime .js may mention "seat-background.bin" (:99-102);
+  overlay_apps is compared as a set (:108-109). A painted backing is allowed; a shipped/captured trim image is not.
+tools/dev/seat-composition.cjs — no pixels. Spawns a trusted IterioDev overlays.js in demo mode and checks its frame image IDs go
+  [1..9] -> [1,2,3,4,5,6,8] after hideIterioSeatButtons (:15-16, :58-63). Needs ITERIO_TOOL_DIR; not run here.
+tools/dev/seat-native-replay.cjs — release gate on a Linux host with the real mgu-render binary; not runnable here (no renderer).
+- :139-154 expectedPlane(): byte-exact expected surface = premultiplied glyph + faces rows 99-106; all else 0. Compared :190-191.
+- :156-165 scene(): day/night/gray 136x10 bands (no red). :167-177 composeBand(): premultiplied source-over of surface rows 98-107.
+- :193-196 checkSeatFrame for every recorded frame over the three scenes.
+- :197-211 level-2 only: paints a pure red [255,0,0] line on band rows 1-6 (= local 99-104), 122 px wide from the seat's left edge
+  (:203), composes our frame over it, asserts the pixels at x=24 (gap), x=119 (unlit 4th face), x=120 and x=121 (outside the surface)
+  are STILL [255,0,0] (:206-209) and that checkSeatFrame throws /continuous red line/ (:210).
+  Success message :239-240 "A separate red underline remained visible in the negative control."
+docs/WORKFLOW.md replay section
+- :46 focused-check row lists seat-climate, seat-climate-worker, overlay-strip-recovery, seat-fourth-tap, seat-draw-commands
+  (seat-alpha and seat-composition are only reached through replay-regressions.py).
+- :60 scenario text: "Test the native seat layer for alpha zero across the gaps, unused LED positions and boundaries. Compare the
+  composite with the live scene beneath each frame".
+- :65 "A test with an externally painted underline must distinguish its pixels from PP's output."
+- :75-80 CLI recipe for check-seat-frame.cjs on real captures; needs "an independently known clean reference".
+- :212 parked-car check: "record whether any underlying native indicator remains".
+
+### Q2. Assertions that REQUIRE the band to be transparent (fail if strip.js paints an opaque backing on rows ~97-108 x 120)
+ 1. tests/seat-alpha.cjs:39-43 (verifySurface byte equality) — every call site :67,:80,:86,:92.
+ 2. tests/seat-draw-commands.cjs:22-23 (exact command list; any extra fillRect).
+ 3. tests/seat-climate.cjs:81-84 (alpha must be 0) and :75-80 (composite == background) — call sites :137,:159,:165,:221,:233,:239.
+ 4. tests/seat-composition.cjs:71 and :105-111 (checkSeatFrame vs the same background) and :112-117 checkTransparent at Off (:126,:145).
+ 5. tests/seat-composition.cjs:159-160 (dark stripe must throw) — still passes mechanically, but it encodes "dark backing = failure".
+ 6. tests/seat-fourth-tap.cjs:69 (checkSeatFrame level 4 + first Off vs gradient), :81-83 (black gap backing must throw),
+    :86 (raw frame must contain non-opaque band pixels; with an opaque band the throw message becomes "changed the trim" and the regex fails).
+ 7. tests/overlay-strip-recovery.cjs:238 (alpha 0 at unused positions), :265-267 (checkSeatFrame), :327 (alpha 0), :330-333 (row == trim).
+ 8. tests/support/check-seat-frame.cjs:52-58 (non-face pixel must equal the clean reference) — the root rule the others inherit.
+ 9. tools/dev/seat-native-replay.cjs:190-191 (byte-exact plane), :193-196 (checkSeatFrame), :206-209 (underline must remain visible).
+10. docs/WORKFLOW.md:60 and :65 (prose form of the same contract).
+If the backing is drawn only while heat is on (0.1.18 behaviour) the Off-only checks (seat-alpha :67/:92, seat-composition
+:112-117, fourth-tap level 0 at :69, strip-recovery Off phases) keep passing — EXCEPT that a "hold the cover on the first Off frame"
+fix for the 0.1.18 fifth-tap stripe would fail every first-Off check (seat-alpha :86 with level 0, seat-composition :145,
+seat-fourth-tap :69 level 0, overlay-strip-recovery :359-360).
+
+### Q3. Harness pieces that can be reused for the "red underline beneath" test
+Already modelling a red underline: ONLY tools/dev/seat-native-replay.cjs:197-211 (level 2, 122 px wide, expects it to stay visible).
+Reusable building blocks (all inside tests/, all shipped modules, so they run against source and package):
+- Frame capture through the real touch -> climate -> strip path, first frame after each confirmation:
+  tests/seat-fourth-tap.cjs:13-24 (SeatRenderer: play(record.words(), new Canvas(...)) per frame) + :30-64 (taps 1,2,3,4,0, firstFrames[level]).
+- Same with a frame in flight and settled repeats, plus mock timers: tests/seat-composition.cjs:13-33 Renderer + :85-146.
+- Refused/first/settled/released frames: tests/seat-alpha.cjs:11-26 + :60-92.
+- Compositor: new Canvas(120,120).blit(background,0,0).blit(frame,0,0) (seat-fourth-tap :68, seat-composition :70/:108).
+  Canvas.blit skips transparent and copies opaque pixels (package/renderer/kit/canvas.js:66-69) — fine for an opaque band;
+  composeBand in seat-native-replay.cjs:167-177 is the premultiplied source-over version if partial alpha is ever used.
+- Red classifier: check-seat-frame.cjs:33 (r>=160, r-g>=100, r-b>=100). #363636 unlit faces and a dark backing are not red.
+What is missing: a checker that counts red RUNS instead of comparing to a clean reference. checkSeatFrame cannot be used as is:
+with the underline in the "clean" argument it rejects the reference (:35 via :47), and with a clean argument it rejects any backing (:52-58).
+
+Probe (scratch file outside the repo, /tmp/claude-0/s/476802446402/scratchpad/underline-probe.cjs, real strip.js + climate.js, alpha-0 glyph):
+background = gradient + fillRect(0,99,120,6,'#ff0000'); frame = first frame after each confirmation.
+ CURRENT strip.js, driver and passenger identical:
+  idle Off  : rows 99-104 red 0-119                                  -> FAIL
+  level 1   : rows 99-104 red 0-119 | rows 105-106 red 0-23          -> FAIL
+  level 2   : rows 99-104 red 0-119 | rows 105-106 red 0-23 32-55    -> FAIL
+  level 3   : rows 99-104 red 0-119 | rows 105-106 red 0-23 32-55 64-87 -> FAIL
+  level 4   : rows 99-104 red 0-119 | rows 105-106 red 0-23 32-55 64-87 96-119 -> FAIL
+  first Off : rows 99-104 red 0-119                                  -> FAIL
+  This is the owner's photo exactly: a continuous band 6 rows tall with the bottom 2 rows of the lit faces under it.
+ SIMULATED opaque band (dark fill rows 97-108 x 120, red lit faces, #363636 unlit faces, kept at Off) over the same underline:
+  level 0: no red; level N: rows 99-106 red exactly N runs of 24 px at 0/32/64/96 -> PASS for N = 0..4.
+  The same frames make checkSeatFrame throw "changed the trim at screen (864, 938)" — i.e. the existing checker rejects the fix.
+Suggested shape of the new test (tests/seat-underline.cjs, ~60 lines): take the seat-fourth-tap harness, collect idle, first and
+settled frames for 1,2,3,4,0; for each of {clean gradient, gradient + red 120x6 at rows 99-104, gradient + red rows 97-108};
+compose; for every row 90-119 assert the list of red runs equals [] outside rows 99-106 and equals the first N of
+[0-23,32-55,64-87,96-119] inside; N = 0 for idle and for the FIRST frame after the fifth tap. Add a negative control that the
+current transparent frame fails it. Use a real (alpha 255) glyph too and restrict the run check to rows >= 97, because the lit glyph
+is red and reaches local row 96.
+
+### Q4. tools/dev/replay-regressions.py
+- :13 SOURCE = the source folder. :14-22 SUITES: pp-data-overlays -> seat-climate, seat-fourth-tap, seat-draw-commands, seat-alpha,
+  seat-composition, seat-iterio-ownership, overlay-strip-recovery, overlays-service-start, seat-climate-worker, m-mode, m-mode-worker.
+- :50-51 runs tools/pp-data-overlays/build.py --out <tmp>/artifacts; :52-53 reads catalog.json; :56-59 untars each component archive
+  into <tmp>/<component>; :60 root = <tmp>/pp-data-overlays/files for the companion; :61 copies SOURCE/tests into root/tests;
+  :62-65 runs every suite twice: cwd SOURCE ("Source") and cwd root (archive name). Because the tests use relative requires
+  ('../tools/pp-data-overlays/strip', '../package/renderer/kit/canvas'), the copy under root loads the PACKAGED strip.js/kit.
+- :25-41 check(): node --test --test-reporter=junit tests/<file>, 90 s timeout; needs >= 1 executed testcase, exit 0, and no
+  failure/error/skipped element. :76-77 any miss -> "Release blocked by ...".
+A new seat check needs: (1) a file in tests/ (tests/support/ is copied with it); (2) its name added to SUITES["pp-data-overlays"]
+(:15-19); (3) only modules that are in the companion archive — strip.js, climate.js, oe-icons.js, package/renderer/kit/canvas.js and
+record.js are (component.json); (4) no skipped tests, no fixtures outside tests/, under 90 s; (5) docs/WORKFLOW.md:46 and :60 updated;
+(6) the ten contradicting assertions in Q2 rewritten in the same change, or the replay will block the release.
+
+### Things only the car can answer (not derivable from tests)
+- How long red stays underneath after the fifth tap (0.1.18's "red stripe at Off"): the tests have no timing model for it.
+- Whether the red underneath is wider than our 120 px surface (seat-native-replay.cjs:203 models 122 px).
+- Whether red exists underneath while heat is Off and idle (0.1.17 dark fill at idle looked like a black line => apparently not).
+
+## verify:no-own-bar
+
+Scope: adversarial check of claims A1, A2, A3. Read-only; scratch scripts and a `git archive HEAD` copy live in
+/tmp/claude-0/s/476802446402/scratchpad/verify-no-own-bar (a1.cjs, a3.cjs, place.cjs). Nothing was run on the car.
+
+### 0. Audit base: the working tree moved during this audit
+- First read of tools/pp-data-overlays/strip.js (384 lines) equals HEAD 3a02988 ("Draw heated seat LEDs on a fully
+  transparent surface", Overlays 0.1.25). At 13:29 UTC `git status` showed uncommitted edits by another session:
+  M package/renderer/theme.js, M tests/support/check-seat-frame.cjs, M tools/pp-data-overlays/service.js,
+  M tools/pp-data-overlays/strip.js (now 420 lines), ?? tests/seat-led-strip.cjs.
+- All three verdicts below are for HEAD 3a02988 (what 0.1.25 shipped). Line numbers are HEAD line numbers.
+- The uncommitted strip.js adds an opaque 120x8 '#010408' fillRect at local rows 99-106 while level > 0 and for
+  SEAT_COVER_MS 3200 ms after a seat tap or a level change at Off, plus grey '#363636' unlit faces. With that edit
+  claim A1 is false on purpose (the band is painted by us). Notes on that edit are in section 5.
+
+### 1. Claim A1 (no PP code path emits non-transparent band pixels other than the 24x8 faces): NOT REFUTED at HEAD
+Every draw call that can land on a seat surface:
+- strip.js:116 `record.reset().clear()` -> OP.CLEAR colour 0 (record.js:115 packs [0,0,0,0]).
+- strip.js:53 glyph IMAGE dst (42,13,84,84): rows 13-96, cols 42-125. Ends one row above the band (97).
+- strip.js:54-57 one RECT 24x8 '#ff303bff' per level at x 0/32/64/96, y 99. Count is min(4, level).
+- strip.js:51 returns before any draw when the glyph or heat entry is missing.
+- Seat press never changes the picture: pressChanged returns for seats (strip.js:140).
+- The wheel branch (strip.js:60-68) needs box.key === 'driver.wheel'; frame() passes the control's own key
+  (strip.js:114-118) and controls are keyed by key (strip.js:181, 354), so a seat can never take it.
+Executed check (a1.cjs, HEAD code, software rasteriser record.play + canvas.js):
+  driver.heat 84x84 sha 76e2f6784c1f ink img cols 17 65 rows 18 69 => seat-local cols 59 107 rows 31 82
+  passenger.heat 84x84 sha 59c2093fef99 ink img cols 15 64 rows 18 68 => seat-local cols 57 106 rows 31 81
+  driver.wheel 84x84 sha 3bc5667931ca ink img cols 20 62 rows 14 69
+  seat frames checked 1260 worst non-face band pixels 0 longest opaque run in band rows 24
+  level4 words 33 ops: 1@0 18@2 2@9 2@15 2@21 2@27 image dst 42 13 84 84 rect0 0 99 24 8 ff303bff
+  kept view after rewrite: {"bad":0,"maxrun":24}
+  (1260 = 2 seats x max {0,1,2,3,4,5,undefined} x level {0,1,2,3,4,5,9,2.5,-1,Infinity,NaN,'3',true,null,undefined}
+   x pressed {false,true} x pictures {seat glyph, none, wheel glyph}. Glyph planes are the reference PNGs in repo root
+   tools/iteriodev-overlays/icons; their alpha hashes match oe-icons.js:14-17, the only planes oe-icons.js:107-108 accepts.)
+Attack points that did not break it:
+- Glyph overhang: 6 columns (120-125) fall outside the 120 px surface; ink stops at col 107/106, so the overhang is
+  alpha 0, and ink stops at row 82, 15 rows above the band. Filtering cannot carry it to row 97.
+- Scaling: seat glyph is always drawn 84 px into an 84 px picture at integer (42,13); placement is scale 1 with no
+  ox/oy (strip.js:172). Only the wheel glyph is ever resized (strip.js:60).
+- Older renderer fallback: renderd.js:66-70, 366 swaps the IMAGE for an opaque '#2a3341' 84x84 tile at the same
+  rows 13-96. Ugly, but not in the band.
+- Recorder reuse: the buffer is rewritten only inside frame() after the `awaitingRenderer` guard (strip.js:112-119),
+  and the packaged client copies the words synchronously (renderd.js:72-78, 368). Even a client that kept the old
+  `words()` view across a rewrite replays whole 24x8 RECTs (stale LED count), never a wider shape ("kept view" line).
+- On-car client: /var/opt/mgu-render/current/mgu_render_client.js is not in the repo. tools/dev/seat-native-replay.cjs
+  :56, :72, :98-101 drives the real client with the same constructor options, `.waiting`, `.frame(recorder)` and
+  `.place`, so it is API-compatible with renderd.js; its internals in 'layer' mode stay unverified.
+- Other PP painters: foreground app surface is rows 76-839 (place.cjs: {"x":0,"y":76,"w":2880,"h":764,"scale":1});
+  shift lights use the cluster renderer (shift-renderer.js:43-44); `paint()` (strip.js:81-88) is exported but has no
+  caller outside tests.
+Related fact for the owner's "anything drawn near the seats": our own wheel control does draw a continuous red bar,
+by design, on the same screen rows as the band in the photo (a1.cjs):
+  wheel max 1 opaque px per screen row 939:114 940:116 941:116 942:116 943:116 944:114
+It sits at screen x 20-139, 724 px left of the driver seat, and only while wheel heat is on.
+
+### 2. Claim A3 (no two PP surfaces overlap a seat rect; no stale PP frame after replacement): NOT REFUTED for
+### geometry; the stale-frame half is unproven and has one concrete gap
+Rectangles from the real hitAreas() for every shortcut count (a1.cjs):
+  count 4 0:[1059,1191)x[853,947) 1:[1204,1336)x[853,947) 2:[1544,1676)x[853,947) 3:[1689,1821)x[853,947)
+          driver.wheel:[20,140)x[853,947) driver.heat:[864,984)x[840,960) passenger.heat:[2486,2606)x[840,960)
+  (counts 0-3 use a subset of x 1059-1749.) Nearest PP neighbour of the driver seat is 75 px away (1059 vs 984).
+- One strip per process (service.js:426 `if (stopping || strip) return`), one control per key (strip.js:181, 354).
+- Stale frame of the SAME surface is possible: frame() will not send a newer level while a tick is outstanding
+  (strip.js:112), so the old LEDs stay until stalled() replaces the client after FRAME_ACK_MS (strip.js:17, 297-302).
+  a3.cjs, fake client that stops ticking after a keep-alive frame:
+    16800 c1 frame rects=4 words=33
+    18400 c1 frame rects=4 words=33      <- no tick after this
+    (Off confirmed at 19200: strip.replace level 0; no frame is sent)
+    22400 c1 claim 0 / c1 show false / c1 close
+    22400 c2 connect+ready / c2 place 864,840,120,120 / c2 claim 1 / c2 show true / c2 frame rects=0 words=9
+  Four LEDs stay up 3.2 s after the confirmed Off. Faces only, so still not a bar.
+- After replacement: remove() (strip.js:260-267) sends show(false) then close(), and add() connects a new client for
+  the same rectangle in the same tick (strip.js:323-324). With the packaged client show(false) is written only when
+  ready (renderd.js:260-265) and close() destroys the socket without flushing (renderd.js:170-175). A client is
+  replaced exactly when it is unready or blocked, so the hide may never arrive and removal of the old layer rests on
+  how mgu-render treats a closed connection. That source is not in the repo; the only hint is repo root
+  tools/iteriodev-overlays/overlays.js:826 "an app silent for 3 s is hidden".
+- Worst case for this bug: two PP layers on one seat for a moment, both made of the same four face columns. They
+  cannot add up to a 120 px band (A1), so A3's open half does not explain the photo.
+- Also noted: show(true) is sent before the first frame of a visibility period (strip.js:157-162; a3.cjs line
+  "15200 c1 show true" then "frame"), so a renderer that keeps a layer's last frame shows the pre-hide level first.
+
+### 3. Claim A2 (band is content beneath showing through; opaque paint removes it): diagnosis NOT REFUTED,
+### remedy true only while one of our frames is on screen
+For the diagnosis:
+- By A1 and A3 no PP pixel can form the band. What the photo shows (6 rows, bottom 2 rows of our faces below it)
+  equals a 120x6 shape on local rows 99-104 behind faces on rows 99-106.
+- Release 0.1.18 (commit 9a6462e, strip.js:53-62 there) painted `fillRect(x, y + SEAT_LINE_Y, w,
+  CLIMATE_ACCENT_HEIGHT, '#010408')` across the seat while level > 0 and the bar was gone; it returned at Off where
+  that release painted nothing (`if (!heat.level) return;`). Opaque pixels from our surface hid it, so on the car it
+  was beneath our surface, inside rows 99-104 and inside our 120 columns.
+- The only other code in this repo that paints those rows at those x positions is the separate IterioDev tool
+  (repo root tools/iteriodev-overlays/overlays.js:393-398). With max 4 it leaves 6 px dark gaps, so it would not give
+  a continuous band; a full-width line matches the single 120 px line the reference author measured at
+  "y 99-104 of the bar", x 864-983 (overlays.js:48-54, :382-384).
+What the repo cannot guarantee about the remedy:
+- Stacking between overlay apps is not defined here. Our drop-in registers both ids
+  (tools/pp-data-overlays/systemd/pp-data-overlays.conf:4). If the IterioDev tool is installed with seat buttons on
+  and its layer is above ours, our opaque pixels cannot hide its 6-row backing and segments.
+- States where we paint nothing while heat can be on (HEAD): no glyph or no heat entry (strip.js:51), 15 s after
+  start or wake (strip.js:92, 153, 305-311), after CLOSED (strip.js:205), seat key missing so the surface is removed
+  (strip.js:349-351), level 0 (strip.js:54).
+- Heat switched on by anything other than our tap lights the content beneath before our confirmed report reaches
+  strip.replace (service.js:365-369) and before the frame is acknowledged, so a cover that exists only after our
+  tap or our report leaves a short full bar. Only a band that is opaque on every frame closes this, and then its
+  colour has to match the dash or it reads as the 0.1.17 black line.
+- Width: the cover is limited to our 120 px surface (strip.js:30, 172). tools/dev/seat-native-replay.cjs:203 models
+  the line as 122 px, which a 120 px surface cannot cover; 0.1.18 produced no report of a stub, so this is a
+  question for the car, not a finding.
+
+### 4. Leads from the readers that I checked and agree with
+- strip-surfaces painters 1-4 and its two high defects: confirmed by a1.cjs.
+- "wheel cannot reach a seat": confirmed (strip.js:52, 114-118).
+- "packaged client copies" (renderd.js:72-78, 368): confirmed.
+- other-painters "glyph ink rows 31-82": confirmed against the hash-pinned planes (rows 31-82 / 31-81).
+
+### 5. Notes on the uncommitted strip.js edit seen at 13:29 UTC (moving target, re-check after it settles)
+- The cover is drawn after the `if (!pictures || !heat) return;` guard, so a seat whose glyph has not been found
+  still paints nothing in the band.
+- At Off the cover exists only for SEAT_COVER_MS 3200 ms after a seat tap (touch handler) or a level change
+  (replace). It is checked on the 800 ms timer, so it lasts 3.2-4.0 s; anything beneath that is lit longer, or lit
+  with no tap of ours, shows again.
+- Cover colour is the reference's '#010408' from another car's screenshots; 0.1.17 with the same colour was reported
+  as a black line while idle, and the cover now also shows at Off for 3.2 s after each tap.
+- The cover is 8 rows (99-106) by 120 px, so it spans every face row; boot, CLOSED and removed-surface states are
+  unchanged.
+- service.js now returns climate.tap()'s boolean to the strip; climate.js:122-134 at HEAD does return true/false.
+
+## verify:tap-sequence
+
+Scope: adversarial check of claims B1-B4 by reading tools/pp-data-overlays/strip.js, service.js, climate.js, climate-worker.js,
+plus an end-to-end simulation of the REAL modules. Nothing was run on the car. No repository file was edited.
+
+IMPORTANT - the tree moved under this audit. At the start strip.js and service.js equalled HEAD 3a02988 ("Draw heated seat LEDs
+on a fully transparent surface"). At 13:28:58 UTC another writer changed strip.js, service.js, package/renderer/theme.js,
+tests/support/check-seat-frame.cjs and added tests/seat-led-strip.cjs (uncommitted). climate.js and climate-worker.js are
+unchanged from HEAD. All line numbers below are HEAD 3a02988 unless marked "WT" (working tree as of 13:31 UTC,
+strip.js sha256 fbb1e1be..., service.js 60f13ec3...). Every claim was checked against both.
+WT change in short: seat branch now paints an opaque 120x8 #010408 strip while level > 0 (lit red, unlit #363636, max slots),
+and at Off for 3200 ms after an accepted tap or a level change (SEAT_COVER_MS, WT strip.js:27, :69, :278-281, :393-396);
+service.js WT:438-443 returns climate.tap()'s boolean to the strip.
+
+Simulation: /tmp/claude-0/s/476802446402/scratchpad/tapseq/sim2.cjs (scratch, outside the repo). It wires real climate.js
+(manager) -> fake child process with setImmediate IPC -> real createNativeClimate (ClimateMaster profile, fake car that reports
+the new level notifyMs after the call) and real startStrip with a renderer client that models .waiting and sends 'tick' ackMs
+after each frame (default 33 ms), and reads the LED count back from the rendered frame. Defaults: call reply 40 ms, car report
+80 ms. "touches" = finger down/up pairs made on the driver seat until the car was back at Off.
+
+### B1 - max=4: five taps from Off give confirmed 1,2,3,4,0  -> NOT refuted (holds), with a timing condition
+Code path: strip.js:249-250 release -> service.js:440 climate.tap -> climate.js:123-136 sends {expected: current level, revision}
+-> climate-worker.js:645-664 enqueue -> :552 `level = route.part.level >= route.part.max ? 0 : route.part.level + 1` -> :274-289
+activate -> :353-367 confirmation only when the car's own status equals the asked level -> :324-342 snapshot -> climate.js:94-103
+-> service.js:369 strip.replace. The asked level is always computed from the car's last reported level, never from a counter.
+Sim HEAD, taps every 600 / 300 / 200 ms: touches=5, writes 1,2,3,4,0, snapshots 1/4,2/4,3/4,4/4,0/4, screen LEDs 0,1,2,3,4,0.
+Sim WT, taps every 600 ms: same writes and levels (screen 0, 0c, 1c, 2c, 3c, 4c, 0c; c = opaque strip).
+Existing tests agree: tests/seat-climate-worker.cjs:18-101 (Master and legacy AUTO), tests/seat-fourth-tap.cjs:52-64.
+Condition: each of the five taps must be ACCEPTED. A tap is accepted only if finger-down happens after the previous level's
+frame has been acknowledged and finger-up after the worker's `done`. Faster taps are lost (see D1).
+Legacy AUTO nuance: status value 5 is shown as 4 (climate-worker.js:219) and the write for the top step is 4 (:243, :288);
+the reference does the same (repo root tools/iteriodev-overlays/seats.js:119, :138).
+
+### B2 - a seat can be max=3; four LEDs + Off on tap 5 needs max=4  -> NOT refuted (holds), and it is wider than stated
+- Legacy, zone not in AUTO: climate-worker.js:212 `if (automatic === 0) return steps(stage, 3)` -> max is hard-coded 3.
+- Legacy, zone in AUTO: :219 `steps(level === 5 ? 4 : level, 4)` -> max hard-coded 4. So on a legacy car the seat is 4-step
+  only while THAT zone's climate runs in AUTO (flag statusModeAirConditioningDR/PS, :201, :400-406); switching AUTO off for the
+  zone turns the same seat into a 3-step control. The reference notes say the same of the car itself (seats.js:23-28: manual
+  levels 0-3, AUTO program levels 0-4 "off, Low, Medium, High, Very high").
+- ClimateMaster: max is whatever the car reports as maxValue (:174-175); steps() accepts 1..4 (:150-153), climate.js:98-99 too.
+  So max 1 and 2 are also possible, not only 3 and 4.
+- Tap rule :552 wraps at max. Sim HEAD max=3: touches=4, writes 1,2,3,0, screen 0,1,2,3,0. HEAD strip.js:54 draws
+  min(4, level) faces, so a max=3 seat never lights the fourth. WT strip.js:69 draws max slots (three, grey when unlit).
+- The owner's photo with four lit faces proves level 4, hence max 4, on that car in that state. It does not say which
+  provider, so it does not prove the seat is 4-step in every climate setting.
+
+### B3 - between tap and confirmation the last confirmed level stays; no provisional level  -> NOT refuted (holds)
+- strip.js:138-143 pressChanged returns for seats before marking the control dirty; drawControl's seat branch (:52-58) ignores
+  `pressed`. climate.js tap (:123-136) never touches `current`. service.js:381-388 forwards only confirmedHeat. The worker
+  publishes route.part, which comes from the car's values only (climate-worker.js:166-179, :199-220, :337).
+- Sim HEAD: after every tap the screen kept the old LED count until the snapshot arrived (e.g. tap 2018 ms, snapshot 2101,
+  screen 2138). Sim "car answers not accepted": three taps, zero snapshots, screen unchanged.
+- WT adds a provisional COVER, not a level: an accepted tap at Off paints the dark strip before the car answers
+  (WT strip.js:278-281; sim WT screen "0c" at 2048 ms, "1c" at 2130 ms). LED count is still the confirmed one.
+- Where "keeps showing" stops being true (the seat disappears instead of showing a level):
+  a) per-zone status report: the OTHER seat goes null and its surface is closed (climate-worker.js:166-179; sim I: passenger
+     "null" from the first driver tap to the end, client closed);
+  b) legacy AUTO seat, write throws or no report in 2.2 s: whole legacy service retired, both seats null (:363-365, :568-570);
+  c) no `done` within 7 s: climate.js:128 reset() kills the worker, all three controls null.
+
+### B4 - list of silent drops  -> NOT refuted (all four are real), but the list is incomplete
+Confirmed: pending request climate.js:125 (return value ignored at HEAD service.js:440) and climate-worker.js:646;
+presentedData gate strip.js:237 (set by :130-133 and the tick handler :212-220, cleared by replace :366 and setVisible :164);
+revision strip.js:249, climate.js:126, climate-worker.js:654 and :558; age > 3000 ms climate-worker.js:655 and :558.
+Precision on the gate: it compares the DATA of the last acknowledged frame with the current data, so a keep-alive frame in
+flight does not block a tap; only a not-yet-acknowledged level change (or a hidden surface / rejected frame) does.
+Also silent, and not in the claim:
+- strip.js:223 surface not visible (15 s after start/wake, status not ready) or state.onScreen === false;
+- strip.js:226-229 wall-clock jump seen at the touch: the tap is dropped AND every control is hidden for 15 s;
+- strip.js:232-236 finger-down outside local y 13..106 (touch box from :30); :247-248 a move outside that box cancels the
+  press; :249 a release outside it; :367 a level change while the finger is still down cancels the press;
+- climate.js:125-126 seat state null, heartbeat older than 6.5 s (this also resets everything), child disconnected,
+  revision missing;
+- climate-worker.js:646 worker not ready / already queued, writing or confirming; :654-656 no route, tap older than the
+  provider offer, expected level differs;
+- climate-worker.js:565 car reply not accepted, :566-572 call throws or times out (1500 ms), :361-366 no matching report in
+  2200 ms. The manager ignores `success` (climate.js:89), so none of these reach the screen.
+
+### New defects (need more than five touches / level other than confirmed)
+D1 (medium) Tapping faster than one accept cycle loses taps; nothing is queued. Sim HEAD: taps every 150 ms -> 9 touches for
+   the cycle; every 120 ms -> 10; car reporting after 250 ms with taps every 300 ms -> 10; car 350 ms + ack 100 ms with taps
+   every 400 ms -> 10. Only 5 of those touches ever reached climate.tap: the rest died at strip.js:237 (down before the new
+   level's frame was acknowledged) or :367 (press cancelled by the arriving level). WT: same (9 touches at 150 ms).
+   Already reported by audit:climate-state; numbers here are from the full pipeline with frame acks modelled.
+D2 (medium) One request at a time for the whole car, not per seat: climate.js:24, :125 `pending` and climate-worker.js:646
+   `queued || writing || confirming` are shared by driver seat, passenger seat and wheel. Sim J (driver and passenger tapped
+   in the same instant, five times): driver 1,2,3,4,0; passenger five touches, climate.tap returned false five times, zero
+   writes, level never moved.
+D3 (medium) The touch box ends exactly at the bottom row of the LEDs. strip.js:30 claims local y 13..106; LED faces are rows
+   99..106 (:19-21). A touch that lands on local row 107 or lower (screen row 947+) is not ours, and a finger that drifts
+   below row 106 before lifting cancels the tap (:247-248). Sim M: down at y=100, move to y=110, up -> no request; tap at
+   y=108 -> no request. tests/seat-climate.cjs:138-140 pins this ("surface margins leave factory touch routing alone").
+   An owner who touches the LED strip itself, as the request describes, is aiming at the edge of the touch area.
+D4 (medium) If the car reports later than 2200 ms the tap is written but counted as failed, and taps are refused for about
+   2.3 s. Sim N (report after 2600 ms, taps every 600 ms): 6 touches -> car at level 2; touches 2-4 refused (pending), touch 5
+   re-sent level 1 (write list 1,1,2). Level order on screen stayed correct. climate-worker.js:576 (deadline), :361-366.
+D5 (low) Screen lags the confirmed level by the renderer's ack time, twice in the worst case, because a new level waits for
+   the in-flight frame's tick (strip.js:112, :219). Sim O with a 1500 ms ack: confirmed 1 at 3300 ms, on screen at 6204 ms;
+   10 touches produced 2 level changes. Real ack time is unknown (the car's client is not in the repo). After 4000 ms without
+   an ack the control is torn down and reconnected (:297-302, :321-325).
+D6 (low) Legacy AUTO level has no re-read: statusAURAPerso is never stale (climate-worker.js:140-143) and has no getter
+   (:29), so a missed change notification leaves a wrong LED count until the next change. ClimateMaster self-heals at the 30 s
+   read. Code reading only.
+D7 (low) service.js:365-376: if strip.replace throws part-way, `geometry` is cleared but nothing retries until the next view
+   change; controls handled before the throw have the new level, the rest keep their old drawn frame (keep-alive resends the
+   old record, strip.js:120-125) and old `data`, so they still accept taps. No throwing call was found; code reading only.
+
+### Not derivable from the repo
+- Which provider the owner's car uses (ClimateMaster or legacy 0xB511) and, if legacy, whether the seat stays 4-step when the
+  zone's AUTO climate is switched off.
+- Real times on the car: tap -> car report, and frame -> tick. They decide how fast five touches can be.
+- Whether the car's seat status notification lists both zones or only the changed one.
+
+## fix:verification (claude, 2026-12-11)
+- RED: tests/seat-led-strip.cjs against 0.1.25 painter -> every test failed with "<side> ... has a continuous red line at screen row 939".
+- GREEN: strip.js paints the strip (heat on, or 3.2 s after an accepted tap / level change); service.js returns climate.tap().
+- node --test tests/*.cjs -> 233 tests, 233 pass, 0 fail (baseline 225/225).
+- python3 -B tests/test_store_package.py -> OK (pp-data-overlays@0.1.26.tgz).
+- python3 -B tools/dev/replay-regressions.py -> exit 0, 32 suite runs passed (Source and packaged pp-data-overlays@0.1.26 / pp_engine_preview@0.2.48), seat-led-strip.cjs 6 passed on both.
+- git diff --check -> clean.
+- Node v8.17.0 (nodejs.org, sha256 verified): --check on 60 tracked deployed .js files passed; five-tap run of the real painter gave
+  S120 | R24 S8 G24 S8 G24 S8 G24 | ... | R24 S8 R24 S8 R24 S8 R24 | S120 | S120 | L120 (R lit, G unlit, S strip, L line showing at settled Off).
+- Mutations of strip.js (16): all killed except "wheel gets a cover too" (only adds a redundant identical wheel frame).
+- RED checks for the two late tests: wake test fails without the beginWake reset; service wiring test fails against HEAD service.js (expected true, got undefined).
+- tools/dev/seat-native-replay.cjs: cannot run natively here (no mgu-render binary). Dry run with a software stand-in renderer, strip rows only:
+  new build "matched 30 complete native seat surfaces and 90 ... bands. A full-length red line under 22 painted strips stayed hidden";
+  0.1.25 build fails with "driver level 1 differs at seat byte 47616" (first gap pixel).

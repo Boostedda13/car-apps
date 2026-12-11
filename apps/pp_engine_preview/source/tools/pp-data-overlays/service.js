@@ -436,8 +436,10 @@ async function run() {
         }
         rendererRetry = null;
         strip = startStrip(() => new RenderClient(APP, console, { mode: 'layer', kit: record, socket: '/run/mgu-render/render.sock' }), (key, held) => {
-            if (typeof key === 'number') controller.gesture(key, held);
-            else climate.tap(key);
+            // The strip covers a seat's LED strip as soon as its heat request has been sent.
+            if (typeof key !== 'number') return climate.tap(key);
+            controller.gesture(key, held);
+            return false;
         }, controller.status, Date.now, climate.revision);
         strip.setHeatIcons(heatIcons);
         controller.status('connecting');

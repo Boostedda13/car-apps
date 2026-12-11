@@ -1,7 +1,7 @@
 {
   "id": "pp-data-overlays",
   "kind": "tool",
-  "version": "0.1.25",
+  "version": "0.1.26",
   "title": "PP DATA Overlays",
   "description": "iDrive 8 shortcuts, heater buttons, shift lights, and M Mode mappings for PP DATA.",
   "mguHmi": ["ID8"],

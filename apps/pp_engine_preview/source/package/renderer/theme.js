@@ -42,7 +42,7 @@ const OVERLAY_COLORS = {
         Shortcuts: PALETTE.teal, shiftLights: PALETTE.blue, mMode: PALETTE.orange,
     },
     strip: {
-        heat: PALETTE.red, heatTrack: '#363636',
+        heat: PALETTE.red, heatTrack: '#363636', heatStrip: '#010408',
     },
 };
 

@@ -47,7 +47,7 @@ function trimPattern(side, base) {
     return pixels;
 }
 
-test('first hot frame and a reoffered seat leave the current trim exposed', t => {
+test('first hot frame and a reoffered seat paint their whole strip over any trim and a red line', t => {
     const sides = ['driver', 'passenger'];
     const keys = sides.map(side => side + '.heat');
     let now = 0;
@@ -67,7 +67,8 @@ test('first hot frame and a reoffered seat leave the current trim exposed', t =>
         assert.equal(client.frames.length, 1);
         for (const base of [20, 152]) {
             const trim = trimPattern(sides[index], base);
-            const screen = new Canvas(120, 120).blit(trim, 0, 0).blit(client.frames[0], 0, 0);
+            const screen = new Canvas(120, 120).blit(trim, 0, 0)
+                .fillRect(0, 99, 120, 6, '#ff3031').blit(client.frames[0], 0, 0);
             checkSeatFrame(sides[index], levels[index], trim.d, screen.d);
         }
         client.ack();
@@ -102,17 +103,19 @@ for (const side of ['driver', 'passenger']) {
         function confirm(level, id) {
             worker.emit('message', { done: id, snapshot: { [key]: { level, max: 4 } }, revisions: { [key]: ++revision } });
         }
-        function check(level) {
+        // While the strip is painted, a full-length red line sits on the screen underneath it.
+        function check(level, covered = level > 0) {
             const frame = renderer.frames.at(-1);
             for (const background of backgrounds) {
-                const final = new Canvas(120, 120).blit(background, 0, 0).blit(frame, 0, 0);
-                checkSeatFrame(side, level, background.d, final.d);
+                const final = new Canvas(120, 120).blit(background, 0, 0);
+                if (covered) final.fillRect(0, 99, 120, 6, '#ff3031');
+                checkSeatFrame(side, level, background.d, final.blit(frame, 0, 0).d, { covered });
             }
         }
         function checkTransparent() {
             const frame = renderer.frames.at(-1);
             for (let i = 98 * 120 * 4 + 3; i < 108 * 120 * 4; i += 4) {
-                assert.equal(frame.d[i], 0, 'an idle indicator must release the original trim');
+                assert.equal(frame.d[i], 0, 'a settled Off must hand the strip back');
             }
         }
 
@@ -135,13 +138,15 @@ for (const side of ['driver', 'passenger']) {
             assert.equal(renderer.frames.length, before);
             renderer.ack();
             assert.equal(renderer.frames.length, before + 1);
-            check(next);
+            check(next, true); // The fifth tap leaves the plain strip up while Off settles.
             renderer.ack();
             advance(2);
             assert.equal(renderer.frames.length, before + 2, 'a settled level must be presented again');
-            check(next);
+            check(next, true);
             renderer.ack();
         }
+        advance(2); // 3.2 s after the Off report.
+        check(0, false);
         checkTransparent();
     });
 }
@@ -149,14 +154,19 @@ for (const side of ['driver', 'passenger']) {
 test('both outer edges of the seat are checked for a red tip or dark overhang', () => {
     for (const side of ['driver', 'passenger']) {
         const trim = new Canvas(136, 10).clear('#777780');
-        const correct = new Canvas(136, 10).blit(trim, 0, 0);
+        const correct = new Canvas(136, 10).blit(trim, 0, 0).fillRect(8, 1, 120, 8, '#010408');
         correct.fillRect(8, 1, 24, 8, '#ff303b').fillRect(40, 1, 24, 8, '#ff303b');
+        correct.fillRect(72, 1, 24, 8, '#363636').fillRect(104, 1, 24, 8, '#363636');
         checkSeatFrame(side, 2, trim.d, correct.d);
-        for (const [x, ink] of [[7, '#070709'], [128, '#ff303b']]) {
+        for (const [x, ink, fault] of [
+            [7, '#070709', /level two changed the screen beside the strip/],
+            [128, '#ff303b', /level two shows red outside its lit LEDs/],
+        ]) {
             const spill = new Canvas(136, 10).blit(correct, 0, 0).fillRect(x, 4, 1, 1, ink);
-            assert.throws(() => checkSeatFrame(side, 2, trim.d, spill.d), /changed the trim/);
+            assert.throws(() => checkSeatFrame(side, 2, trim.d, spill.d), fault);
         }
-        const stripe = new Canvas(136, 10).blit(correct, 0, 0).fillRect(64, 1, 64, 6, '#15151c');
-        assert.throws(() => checkSeatFrame(side, 2, trim.d, stripe.d), /changed the trim/);
+        // Two lit LEDs followed by one dark line where the two unlit LEDs belong.
+        const stripe = new Canvas(136, 10).blit(correct, 0, 0).fillRect(72, 1, 56, 8, '#010408');
+        assert.throws(() => checkSeatFrame(side, 2, trim.d, stripe.d), /level two changed an unlit LED/);
     }
 });

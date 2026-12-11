@@ -57,7 +57,8 @@ function fixture(connected = true, count = 1, onGesture) {
         return client;
     }, (...args) => {
         taps.push(args);
-        if (onGesture) onGesture(...args);
+        // The service hands back whether the heat request was sent.
+        return onGesture ? onGesture(...args) : undefined;
     }, (state) => states.push(state), () => now);
     strip.replace(count, Array.from({ length: count }, () => ({ empty: true })));
     return {
@@ -235,13 +236,18 @@ test('fast taps on two seat sockets can finish out of order without consuming a 
         const canvas = play(driver.words, new Canvas(120, 120));
         const row = canvas.d.subarray(99 * 120 * 4, 100 * 120 * 4);
         for (const x of [15, 45]) assert.deepEqual([...row.subarray(4 * x, 4 * x + 4)], [255, 48, 59, 255]);
-        for (const x of [75, 105]) assert.equal(row[x * 4 + 3], 0, 'unused positions stay transparent');
+        for (const x of [75, 105]) {
+            assert.deepEqual([...row.subarray(4 * x, 4 * x + 4)], [54, 54, 54, 255], 'the two unlit LEDs are painted dark');
+        }
+        for (const x of [27, 59, 91]) {
+            assert.deepEqual([...row.subarray(4 * x, 4 * x + 4)], [1, 4, 8, 255], 'the gaps are painted, never see-through');
+        }
         assert.equal(passenger.frames, 1);
     } finally { run.strip.close(); dropIcons(icons); }
 });
 
 for (const side of ['driver', 'passenger']) {
-    test(side + ' fourth tap keeps the three gaps clear on the first and settled full-heat frames', (t) => {
+    test(side + ' fourth tap keeps four separate LEDs over a red line on the first and settled full-heat frames', (t) => {
         const key = side + '.heat';
         const worker = Object.assign(new EventEmitter(), { connected: true, kill() {} });
         const requests = [];
@@ -263,7 +269,7 @@ for (const side of ['driver', 'passenger']) {
         function checkPresented(level, frameNumber) {
             assert.equal(seat.frames, frameNumber);
             const layer = play(seat.words, new Canvas(120, 120));
-            const screen = new Canvas(120, 120).blit(trim, 0, 0).blit(layer, 0, 0);
+            const screen = new Canvas(120, 120).blit(trim, 0, 0).fillRect(0, 99, 120, 6, '#ff3031').blit(layer, 0, 0);
             checkSeatFrame(side, level, trim.d, screen.d);
         }
         checkPresented(3, 1);
@@ -286,7 +292,7 @@ for (const side of ['driver', 'passenger']) {
     });
 }
 
-test('seat frames paint only confirmed red LEDs through rapid taps and delayed renderer acknowledgements', () => {
+test('seat frames light only confirmed LEDs on their own painted strip through rapid taps and delayed renderer acknowledgements', () => {
     const key = 'driver.heat';
     const requests = [];
     const worker = new EventEmitter();
@@ -311,26 +317,26 @@ test('seat frames paint only confirmed red LEDs through rapid taps and delayed r
         seat.ack(); // May submit the next frame; the compositor still shows these saved pixels.
         return pixels;
     }
-    function check(frame, level, phase) {
-        const actual = new Canvas(122, 120).blit(trim, 0, 0).blit(frame, 1, 0);
+    // painted: the strip is painted while heat is on, and at Off while a tap or the Off report settles.
+    function check(frame, level, phase, painted = level > 0) {
+        const actual = new Canvas(122, 120).blit(trim, 0, 0);
+        if (painted) actual.fillRect(1, 99, 120, 6, '#ff3031'); // A full-length line under the seat.
+        actual.blit(frame, 1, 0);
         const expected = new Canvas(122, 120).blit(trim, 0, 0);
-        const starts = [0, 32, 64, 96].slice(0, level);
-        for (const x of starts) expected.fillRect(x + 1, 99, 24, 8, red);
+        if (painted) expected.fillRect(1, 99, 120, 8, '#010408');
+        if (level) {
+            [0, 32, 64, 96].forEach((start, i) => expected.fillRect(start + 1, 99, 24, 8, i < level ? red : '#363636'));
+        }
         for (let y = 98; y <= 107; y++) {
             for (let x = 0; x < 120; x++) {
-                const i = 4 * (y * frame.w + x);
-                const lit = y >= 99 && y < 107 && starts.some(start => x >= start && x < start + 24);
-                if (lit) {
-                    assert.deepEqual([...frame.d.subarray(i, i + 4)], [255, 48, 59, 255],
-                        phase + ' needs an opaque red LED at (' + x + ', ' + y + ')');
-                } else {
-                    assert.equal(frame.d[i + 3], 0, phase + ' needs transparent trim at (' + x + ', ' + y + ')');
-                }
+                const strip = painted && y >= 99 && y < 107;
+                assert.equal(frame.d[4 * (y * frame.w + x) + 3], strip ? 255 : 0,
+                    phase + (strip ? ' needs an opaque strip pixel at (' : ' needs a clear pixel at (') + x + ', ' + y + ')');
             }
             const begin = 4 * y * actual.w;
             const end = begin + 4 * actual.w;
             assert.deepEqual(actual.d.subarray(begin, end), expected.d.subarray(begin, end),
-                phase + ' must leave background pixels intact outside lit LEDs on row ' + y);
+                phase + ' must show only the screen, the strip and its LEDs on row ' + y);
         }
     }
     try {
@@ -357,17 +363,41 @@ test('seat frames paint only confirmed red LEDs through rapid taps and delayed r
         seat.tap();
         assert.equal(requests.length, 1, 'the zero frame is submitted but has not been presented');
         const off = present(seat);
-        check(off, 0, 'First confirmed Off frame');
+        check(off, 0, 'First confirmed Off frame', true);
 
         seat.tap(); seat.tap();
         assert.deepEqual(requests.map((request) => request.expected.level), [4, 0]);
         run.advance(2);
-        check(off, 0, 'Off while awaiting the next heat confirmation');
+        check(off, 0, 'Off while awaiting the next heat confirmation', true);
         confirm(1);
         worker.emit('message', { done: requests[1].id, success: true });
-        check(present(seat), 0, 'Queued Off frame');
+        check(present(seat), 0, 'Queued Off frame', true);
         check(present(seat), 1, 'First confirmed level-one frame');
     } finally { manager.close(); run.strip.close(); dropIcons(icons); }
+});
+
+test('a strip left painted by a tap is not carried across a backwards clock correction', () => {
+    const run = fixture(true, 0, () => true); // The heat request was sent.
+    const icons = makeIcons({ 'driver.heat': Buffer.alloc(SIZE * SIZE) });
+    try {
+        run.strip.setHeatIcons(icons);
+        run.strip.replace(0, [], { 'driver.heat': { level: 0, max: 4 } });
+        const [seat] = run.clients;
+        seat.handshake();
+        run.advance(19);
+        seat.ack();
+        const stripAlpha = () => play(seat.words, new Canvas(120, 120)).d[(102 * 120 + 60) * 4 + 3];
+        assert.equal(stripAlpha(), 0, 'an untouched seat at Off leaves its strip clear');
+        seat.tap();
+        assert.deepEqual(run.taps, [['driver.heat', false]]);
+        assert.equal(stripAlpha(), 255, 'an accepted tap paints the strip at once');
+        seat.ack();
+        run.rewind(); // The old deadline is now half a minute in the future.
+        assert.equal(seat.visible, false);
+        run.advance(19);
+        assert.equal(seat.visible, true);
+        assert.equal(stripAlpha(), 0, 'the seat returns from the wake with a clear strip');
+    } finally { run.strip.close(); dropIcons(icons); }
 });
 
 test('a seat tap requires its own confirmed level to be on screen from press to release', () => {
