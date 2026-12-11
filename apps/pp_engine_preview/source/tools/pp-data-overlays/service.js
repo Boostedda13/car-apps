@@ -436,7 +436,7 @@ async function run() {
         strip = startStrip(() => new RenderClient(APP, console, { mode: 'layer', kit: record, socket: '/run/mgu-render/render.sock' }), (key, held) => {
             if (typeof key === 'number') controller.gesture(key, held);
             else climate.tap(key);
-        }, controller.status);
+        }, controller.status, Date.now, climate.revision);
         strip.setHeatIcons(heatIcons);
         controller.status('connecting');
     }

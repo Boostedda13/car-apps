@@ -1,6 +1,6 @@
 # PP DATA Overlays for iDrive 8
 
-PP DATA `0.2.43` requires the PP DATA Overlays tool `0.1.21` or later. The Store installs or updates the tool as part of installing PP DATA. PP DATA supplies the settings screen and the tool draws the shortcut and heat icons through Robert's mgu-render. The tool uses the installed iDrive firmware for screen navigation and climate requests.
+PP DATA `0.2.44` requires the PP DATA Overlays tool `0.1.22` or later. The Store installs or updates the tool as part of installing PP DATA. PP DATA supplies the settings screen and the tool draws the shortcut and heat icons through Robert's mgu-render. The tool uses the installed iDrive firmware for screen navigation and climate requests.
 
 Settings → Overlays shows three equal-width cards for shortcuts, M Mode mappings, and shift lights. The lower climate bar still shows the live seat and steering-wheel heat icons. Tap a shortcut slot to open its destination and icon controls inline. The picker and assigned slots show the artwork used on the lower bar. App previews load only for visible choices and slots.
 
@@ -40,8 +40,8 @@ The builder writes these files to `--out`. Keep them together under `mgu-repo/` 
 
 | File | Purpose |
 | --- | --- |
-| `pp_engine_preview@0.2.43.tgz` | PP DATA app source package. The Store builds it on the MGU with a stock BMW SDK donor. |
-| `pp-data-overlays@0.1.21.tgz` | Overlay companion. Requires mgu-deploy `0.7.11` or later and mgu-render `0.6.10` or later. |
+| `pp_engine_preview@0.2.44.tgz` | PP DATA app source package. The Store builds it on the MGU with a stock BMW SDK donor. |
+| `pp-data-overlays@0.1.22.tgz` | Overlay companion. Requires mgu-deploy `0.7.11` or later and mgu-render `0.6.10` or later. |
 | `catalog.json` and `PP.png` | Store listing, package sizes, SHA-256 hashes, and PP DATA artwork. |
 
 ## Head-unit integration
@@ -57,6 +57,7 @@ The builder writes these files to `--out`. Keep them together under `mgu-repo/` 
 - The companion handles driver-seat, passenger-seat, and steering-wheel heat through the installed BMW interfaces. It loads glyphs at runtime from the vehicle's firmware and colors them from confirmed live state. Each supported seat keeps one surface, a fixed glyph position, and its original touch area. A missing glyph or unavailable control leaves the factory HMI in charge of that button.
 - Both seats show one red LED block per confirmed heat level, from left to right. Each block measures 24 × 8 px, even on a single-stage seat. The 8 px gaps, unused positions and background stay transparent. When the car confirms Off, only the seat glyph remains.
 - Once ClimateMaster identifies a seat, Overlays waits for a fresh level from that service after an interruption. A partial update for the other seat cannot substitute a different heat level.
-- In an offline replay, a separate red line beneath the blocks showed through all three gaps at level four and remained visible when the overlay cleared on the fifth tap. The source of the line on the car remains unverified.
+- In an offline replay, a separate red line beneath the blocks showed through all three gaps at level four and remained visible when the overlay cleared on the fifth tap. The fourth-tap shape can also be reproduced with PP drawn above a fully lit three-stage Iterio indicator. The source of the line on the car remains unverified.
+- Overlays 0.1.22 discards a held seat press if its heat provider changes before release, including when the level stays the same. [Code and pixel audit](https://github.com/Boostedda13/car-apps/blob/main/apps/pp_engine_preview/source/docs/HEATED-SEAT-DRAWING.md)
 
 If Settings reports the companion is unreachable, `systemctl status pp-data-overlays.service` shows whether the installed unit is running and `journalctl -b -u pp-data-overlays.service` shows its initialization and authorization messages. MGU Store can record the package as installed before the first full head-unit restart starts the new unit. For overlapping climate artwork, `systemctl cat mgu-render.service` shows which `overlay_apps` setting each installed drop-in supplies. The renderer reads changes at startup.

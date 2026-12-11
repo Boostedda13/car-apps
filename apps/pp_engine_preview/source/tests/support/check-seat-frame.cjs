@@ -34,14 +34,15 @@ function readBand(side, frame, label) {
 }
 
 function checkSeatFrame(side, level, clean, frame) {
-    if (level !== 4 && level !== 0) throw new Error('The capture must be full heat or first Off');
-    const label = side + (level === 4 ? ' full heat' : ' first Off');
+    if (!Number.isInteger(level) || level < 0 || level > 4) throw new Error('The seat level must be 0 through 4');
+    const stage = ['first Off', 'level one', 'level two', 'level three', 'full heat'][level];
+    const label = side + ' ' + stage;
     const trim = readBand(side, clean, side + ' clean reference');
     const actual = readBand(side, frame, label);
     for (let y = 0; y < 10; y++) {
         for (let x = 0; x < 120; x++) {
             const i = (y * 120 + x) * 3;
-            const face = level === 4 && y >= 1 && y <= 8 && x % 32 < 24;
+            const face = y >= 1 && y <= 8 && x < level * 32 && x % 32 < 24;
             const expected = face ? led : trim.subarray(i, i + 3);
             if (!expected.every((value, channel) => value === actual[i + channel])) {
                 throw new Error(label + ' changed ' + (face ? 'an LED face' : 'the trim') +
@@ -57,12 +58,14 @@ module.exports = { checkSeatFrame };
 if (require.main === module) {
     const [side, cleanPath, fullPath, offPath, ...extra] = process.argv.slice(2);
     try {
-        if (!offPath || extra.length) throw new Error(
-            'Usage: node tests/support/check-seat-frame.cjs driver|passenger CLEAN FULL FIRST_OFF\n' +
+        if (!fullPath || extra.length) throw new Error(
+            'Usage: node tests/support/check-seat-frame.cjs driver|passenger CLEAN FULL [FIRST_OFF]\n' +
             'Use native, aligned, top-down, tightly packed RGB(A) final compositions. CLEAN must be independently ' +
             'known clean in the same display state. Supply full panels, seat crops, or 120×10 bands starting at screen row 938.');
         const clean = readFileSync(cleanPath);
-        for (const [level, path] of [[4, fullPath], [0, offPath]]) {
+        const captures = [[4, fullPath]];
+        if (offPath) captures.push([0, offPath]);
+        for (const [level, path] of captures) {
             try {
                 checkSeatFrame(side, level, clean, readFileSync(path));
                 console.log(side + (level ? ' full heat: four separate LEDs' : ' first Off: unchanged trim'));

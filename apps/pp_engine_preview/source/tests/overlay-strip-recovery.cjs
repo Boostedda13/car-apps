@@ -11,6 +11,7 @@ const { Canvas } = require('../package/renderer/kit/canvas');
 const { play } = require('../package/renderer/kit/record');
 const createClimate = require('../tools/pp-data-overlays/climate');
 const { SIZE, makeIcons, dropIcons } = require('../tools/pp-data-overlays/oe-icons');
+const { checkSeatFrame } = require('./support/check-seat-frame.cjs');
 
 class Renderer extends EventEmitter {
     constructor(connected) {
@@ -238,6 +239,52 @@ test('fast taps on two seat sockets can finish out of order without consuming a 
         assert.equal(passenger.frames, 1);
     } finally { run.strip.close(); dropIcons(icons); }
 });
+
+for (const side of ['driver', 'passenger']) {
+    test(side + ' fourth tap keeps the three gaps clear on the first and settled full-heat frames', (t) => {
+        const key = side + '.heat';
+        const worker = Object.assign(new EventEmitter(), { connected: true, kill() {} });
+        const requests = [];
+        worker.send = (message, done) => { requests.push(message); done(); };
+        const manager = createClimate(snapshot => run.strip.replace(0, [], snapshot), () => worker);
+        const run = fixture(true, 0, key => manager.tap(key));
+        const icons = makeIcons({ [key]: Buffer.alloc(SIZE * SIZE, 255) });
+        const trim = new Canvas(120, 120).gradientRect(0, 0, 120, 120, [[0, '#202a37'], [1, '#384553']]);
+        t.after(() => { manager.close(); run.strip.close(); dropIcons(icons); });
+        manager.start();
+        run.strip.setHeatIcons(icons);
+        function confirm(level, done) {
+            worker.emit('message', { snapshot: { [key]: { level, max: 4 } }, revisions: { [key]: level }, done });
+        }
+        confirm(3);
+        const [seat] = run.clients;
+        seat.handshake();
+        run.advance(19);
+        function checkPresented(level, frameNumber) {
+            assert.equal(seat.frames, frameNumber);
+            const layer = play(seat.words, new Canvas(120, 120));
+            const screen = new Canvas(120, 120).blit(trim, 0, 0).blit(layer, 0, 0);
+            checkSeatFrame(side, level, trim.d, screen.d);
+        }
+        checkPresented(3, 1);
+        const three = seat.words.slice();
+        seat.ack();
+        seat.emit('touch', 'down', 84, 55);
+        assert.equal(seat.frames, 1);
+        seat.emit('touch', 'up', 84, 55);
+        assert.deepEqual(requests.map(request => request.expected), [{ level: 3, max: 4 }]);
+        run.advance(2); // A repeat of level three is in flight when four is confirmed.
+        assert.deepEqual(seat.words, three);
+        confirm(4, requests[0].id);
+        assert.equal(seat.frames, 2);
+        assert.deepEqual(seat.words, three);
+        seat.ack();
+        checkPresented(4, 3);
+        seat.ack();
+        run.advance(2); // Check the settled level four with no further touch or state change.
+        checkPresented(4, 4);
+    });
+}
 
 test('seat frames paint only confirmed red LEDs through rapid taps and delayed renderer acknowledgements', () => {
     const key = 'driver.heat';

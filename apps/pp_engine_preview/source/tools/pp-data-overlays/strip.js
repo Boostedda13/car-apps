@@ -87,7 +87,7 @@ function paint(record, slots, areas, pressed, climate = {}, icons = {}, appIcons
     return record;
 }
 
-function startStrip(createClient, onGesture, onStatus, clock = Date.now) {
+function startStrip(createClient, onGesture, onStatus, clock = Date.now, heatRevision = () => undefined) {
     const controls = new Map();
     let bootUntil = clock() + 15000;
     let previousTick = clock();
@@ -225,7 +225,9 @@ function startStrip(createClient, onGesture, onStatus, clock = Date.now) {
                 cancel(control);
                 if (!inside) return;
                 if (typeof box.key === 'string' && control.presentedData !== control.data) return;
-                const next = { held: false, finger };
+                // A provider can change while the same seat level stays on screen.
+                // Numeric shortcut keys have no climate revision.
+                const next = { held: false, finger, revision: heatRevision(box.key) };
                 control.gesture = next;
                 pressChanged(control);
                 if (typeof box.key === 'number') {
@@ -234,7 +236,9 @@ function startStrip(createClient, onGesture, onStatus, clock = Date.now) {
             } else if (press) {
                 if (phase === 'move' && inside) return;
                 cancel(control);
-                if (phase === 'up' && inside) onGesture(box.key, press.held);
+                if (phase === 'up' && inside && press.revision === heatRevision(box.key)) {
+                    onGesture(box.key, press.held);
+                }
             }
         }
         client.on('touch', (phase, x, y) => { if (!fingerEvents) touch(phase, x, y, null); });

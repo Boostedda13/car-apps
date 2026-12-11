@@ -186,6 +186,61 @@ test('each confirmed tap draws only the lit 24 px seat blocks and leaves every o
     assert.ok(clients.every((client) => client.closed && !client.visible && !client.claims.length));
 });
 
+test('a seat press at three or four cannot cross a provider revision with identical LEDs', (t) => {
+    const worker = Object.assign(new EventEmitter(), { connected: true, kill() {} });
+    const requests = [];
+    worker.send = (request, done) => { requests.push(request); done(); };
+    const clients = [];
+    let now = 0;
+    const manager = createClimate(snapshot => strip.replace(0, [], snapshot), () => worker);
+    const strip = startStrip(() => {
+        const client = new Renderer();
+        clients.push(client);
+        return client;
+    }, key => manager.tap(key), () => {}, () => now, manager.revision);
+    const icons = seatArtwork();
+    t.after(() => { manager.close(); strip.close(); dropIcons(icons); });
+    manager.start();
+    strip.setHeatIcons(icons);
+    now = 16000;
+    const snapshot = Object.fromEntries(SEATS.map(([key]) => [key, { level: 3, max: 4 }]));
+    const revisions = Object.fromEntries(SEATS.map(([key]) => [key, 1]));
+    const report = done => worker.emit('message', { snapshot, revisions: { ...revisions }, done });
+    const trim = factoryTrim();
+    report();
+    for (const [index, [key]] of SEATS.entries()) {
+        const client = clients[index];
+        const [otherSeat] = SEATS[1 - index];
+        for (const level of [3, 4]) {
+            const start = requests.length;
+            client.emit('touch', 'down', 84, 55);
+            ++revisions[key]; // Same level from the new provider.
+            report();
+            client.emit('touch', 'up', 84, 55);
+            assert.equal(requests.length, start, 'a release from the previous provider must be discarded');
+            assertSeatFrame(client, level, trim);
+
+            client.emit('touch', 'down', 84, 55);
+            ++revisions[otherSeat];
+            report();
+            report(); // Duplicate notification from the current provider.
+            client.emit('touch', 'up', 84, 55);
+            assert.equal(requests.length, start + 1, 'a fresh press survives updates unrelated to its revision');
+            const request = requests[start];
+            assert.deepEqual(request.expected, { level, max: 4 });
+            assert.equal(request.key, key);
+            assert.equal(request.revision, revisions[key]);
+            assertSeatFrame(client, level, trim);
+
+            const next = level === 4 ? 0 : 4;
+            snapshot[key] = { level: next, max: 4 };
+            ++revisions[key];
+            report(request.id);
+            assertSeatFrame(client, next, trim);
+        }
+    }
+});
+
 for (const [label, gap, first] of [
     ['an IPC heartbeat delivered before the wake watchdog', 60000, 'message'],
     ['a touch delivered before the wake watchdog', 60000, 'tap'],

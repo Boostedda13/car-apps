@@ -119,6 +119,7 @@ function createClimate(onChange, spawn = spawnWorker) {
             reset();
         },
         state() { return current; },
+        revision(key) { return revisions[key]; },
         tap(key) {
             const at = Date.now();
             if (!live || !KEYS.includes(key) || !current[key] || !checkWorker(at) || pending || !child.connected ||
