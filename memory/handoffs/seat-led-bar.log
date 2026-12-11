@@ -7034,3 +7034,32 @@ Harness note: a stand-in `process` handed to service.js now needs `hrtime` (the 
 fails every check with "process.hrtime is not a function" until it has one; the repository's own stand-ins have it).
 
 Not run: the native renderer replay (no binary here) and anything on the car.
+
+## release:0.2.48-0.1.26 (claude, 2026-12-11)
+
+The owner asked twice for the release ("publish the new app and tool with fixes so I can install it"; "merge
+everything and push to main remote. And publish my apps"). Done by docs/WORKFLOW.md, "Publish to the personal Store".
+
+- car-apps `main`: fast-forward 3a02988..78196c1 (nine commits of the session branch; 78196c1 is documents only on
+  top of the last code commit 4215f62). `git ls-remote origin refs/heads/main` = 78196c169d986469078ad047d64a05e1adde1e9e.
+- Candidate built three times with `tools/pp-data-overlays/build.py`: twice from the working tree and once from a
+  clean `git archive 78196c1`; archives and Store stage byte-identical each time.
+  pp_engine_preview@0.2.48.tgz sha256 3b3a55b9f32f99d4f8d3addf93698d820898ad7c0d4437398c888c2c64ef5921 (3948456 bytes),
+  pp-data-overlays@0.1.26.tgz sha256 89a2fa9637825aeec59ae495b40d57e89b1737a3464453522bea39abaf8cdee1 (86588 bytes).
+- Upstream validator (`tools/dev/validate-deploy.cjs`): robertnisipeanu/mgu-store at `mgu-deploy@0.7.11` (7d4d39b)
+  and at main (946fb5f): "Validated pp_engine_preview 0.2.48", "Validated pp-data-overlays 0.1.26", exit 0 for both.
+- On 78196c1: Node 24.24.0 suite 289 of 289; `tests/test_store_package.py` OK; `tools/dev/replay-regressions.py`
+  exit 0, 32 suite runs passed on source and packages; `git diff --check` clean. Node 8.17.0 parse of the 67
+  JavaScript files of both archives was run on the identical archives of 4215f62.
+- Store (`Boostedda13/PP-ID8-APPS` main, 4dc99eb before): stage copied over the checkout; every stage file
+  byte-identical in the tree; changed: README.md, apps/pp_engine_preview/app.json (0.2.48, requires
+  pp-data-overlays 0.1.26), new pp_engine_preview@0.2.48.tgz (hash as above), native/pp-data-overlays README.md,
+  component.json (0.1.26), package/renderer/theme.js, tools/pp-data-overlays/{climate,iterio-seats,service,strip}.js.
+  Nothing deleted; 27 manifest paths, all present, none dropped; the 32 earlier archives untouched; mgu-repo.json,
+  tools/prebuilt.js and icon.png unchanged; no mode changes. Root README: versions, the seat paragraph, and the
+  sentence "A factory iDrive heat indicator can still show through the transparent gaps" removed (owner's rule).
+  Commit c0573f3926deab619fff852c6afb6781f4b1da92 pushed; `git ls-remote origin refs/heads/main` equals it.
+- Stopped before they reported, because the owner was near a usage limit: the last narrow check of 4215f62
+  (workflow seat-fifth-commit-check, two lenses) and two independent release verifiers (candidate archives, staged
+  Store tree). Their scripts are in the session's workflow directory; neither wrote a section here.
+- Not validated: anything on the car, and the native renderer replay.
