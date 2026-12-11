@@ -109,6 +109,8 @@ test('hiding both seats survives a late provider and a disabled climate strip be
 test('refuse the wrong socket, unverified protocol, and unrelated controls', async t => {
     const { socketPath, requests } = await endpoint(t, { settings: {}, slots: [] });
     await assert.rejects(hideIterioSeatButtons(['driver.wheel'], { socketPath }), /heated-seat buttons/);
+    await assert.rejects(hideIterioSeatButtons([DRIVER, 'driver.wheel'], { socketPath }), /heated-seat buttons/);
+    await assert.rejects(hideIterioSeatButtons([], { socketPath }), /heated-seat buttons/);
     await assert.rejects(hideIterioSeatButtons([DRIVER], { socketPath }), /Unexpected reply/);
     const wrongFile = socketPath + '.file';
     await fs.writeFile(wrongFile, '{}');
@@ -132,20 +134,40 @@ test('overlapping setup is rejected and a missing verification fails without res
     assert.equal(requests.filter(request => request.op === 'set').length, 1);
 });
 
-test('another version of the other tool is handled as long as it reports its per-button choices', async t => {
-    // A seat button is switched off through settings.show alone. The rest of the status differs between versions.
-    const snapshot = { version: '0.7.9', settings: { climate: true, show: { [PASSENGER]: 'off', 'driver.wheel': 'on' } } };
+test('only the two seat choices and the side are read from the other tool\'s status', async t => {
+    // Nothing else in the status decides whether a seat button is switched off.
+    const snapshot = { settings: { show: { [DRIVER]: 'on', [PASSENGER]: 'off' } } };
     const { socketPath, requests } = await endpoint(t, snapshot);
-    assert.deepEqual(await hideIterioSeatButtons([DRIVER, PASSENGER], { socketPath }), { present: true, changed: [DRIVER] },
-        'a seat with no stored choice is shown by that tool whenever the car has the heater');
+    assert.deepEqual(await hideIterioSeatButtons([DRIVER, PASSENGER], { socketPath }), { present: true, changed: [DRIVER] });
     assert.deepEqual(requests, [{ op: 'get' }, { op: 'set', settings: { show: { [DRIVER]: 'off' } } }]);
-    assert.deepEqual(snapshot.settings.show, { [DRIVER]: 'off', [PASSENGER]: 'off', 'driver.wheel': 'on' });
+    assert.deepEqual(snapshot.settings.show, { [DRIVER]: 'off', [PASSENGER]: 'off' });
 });
 
-test('a status without per-button choices changes nothing', async t => {
-    for (const settings of [{ seats: true }, { seats: true, show: null }, { seats: true, show: ['off'] }, { seats: true, show: 'off' }]) {
+test('a status without a known choice for both seats changes nothing', async t => {
+    for (const settings of [{ seats: true }, { seats: true, show: null }, { seats: true, show: ['off'] }, { seats: true, show: 'off' },
+        { show: { [PASSENGER]: 'off', 'driver.wheel': 'on' } }, { show: { [DRIVER]: true, [PASSENGER]: 'off' } },
+        { show: { [DRIVER]: 'hidden', [PASSENGER]: 'auto' } }, { show: { [DRIVER]: 'auto' } }]) {
         const { socketPath, requests } = await endpoint(t, { settings });
         await assert.rejects(hideIterioSeatButtons([DRIVER], { socketPath }), /Unexpected reply/);
         assert.deepEqual(requests, [], 'nothing is sent to a tool whose seat buttons cannot be told apart');
     }
+});
+
+test('with the other tool set to a right-hand drive car, the button on the spot drawn here is the one switched off', async t => {
+    // That tool then draws its passenger button on the left spot and its driver button on the right one.
+    const snapshot = state();
+    snapshot.settings.side = 'right';
+    snapshot.settings.show[DRIVER] = snapshot.settings.show[PASSENGER] = 'auto';
+    const { socketPath, requests } = await endpoint(t, snapshot);
+    const asked = [];
+    const result = await hideIterioSeatButtons([DRIVER], { socketPath, isReady: key => { asked.push(key); return true; } });
+    assert.deepEqual(result, { present: true, changed: [DRIVER] }, 'the answer names the seat as it was asked for');
+    assert.deepEqual(asked, [DRIVER], 'the caller is asked about its own seat');
+    assert.deepEqual(requests, [{ op: 'get' }, { op: 'set', settings: { show: { [PASSENGER]: 'off' } } }]);
+    assert.equal(snapshot.settings.show[DRIVER], 'auto', 'the button on the other spot stays');
+
+    assert.deepEqual(await hideIterioSeatButtons([DRIVER], { socketPath }), { present: true, changed: [] });
+    assert.deepEqual(requests.slice(2), [{ op: 'get' }], 'a spot already clear is left alone');
+    assert.deepEqual(await hideIterioSeatButtons([DRIVER, PASSENGER], { socketPath }), { present: true, changed: [PASSENGER] });
+    assert.deepEqual(snapshot.settings.show[DRIVER], 'off', 'both spots are clear once both seats are asked for');
 });

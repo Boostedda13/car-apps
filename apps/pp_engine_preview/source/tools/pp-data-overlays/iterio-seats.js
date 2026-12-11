@@ -8,21 +8,25 @@ const { promisify } = require('util');
 const lstat = promisify(fs.lstat);
 const SOCKET = '/run/iteriodev-overlays/ctl.sock';
 const SEATS = ['driver.heat', 'passenger.heat'];
+const CHOICES = ['auto', 'on', 'off'];
 const TIMEOUT_MS = 2500;
 const active = new Set();
 
-function seatChoices(reply) {
+// The other tool's button on the screen spot where this service draws each seat. Set to a
+// right-hand drive car, that tool draws its two seats on each other's spots.
+function seatButtons(reply) {
     const settings = reply && reply.state && reply.state.settings;
     const show = settings && settings.show;
-    // Only the per-button choices are needed. The rest of the status differs between versions of the tool.
-    if (!show || typeof show !== 'object' || Array.isArray(show)) {
+    // Only the two seat choices and the side are used. A status without them is not acted on.
+    if (!show || typeof show !== 'object' || !SEATS.every(key => CHOICES.includes(show[key]))) {
         throw new Error('Unexpected reply from IterioDev Overlays');
     }
-    return show;
+    const [driver, passenger] = settings.side === 'right' ? [SEATS[1], SEATS[0]] : SEATS;
+    return { show, theirs: { [SEATS[0]]: driver, [SEATS[1]]: passenger } };
 }
 
-// Switches the other tool's own button off for each seat given. The choice is stored by that
-// tool, applies to that seat alone and sends nothing to the car.
+// Switches the other tool's button off on the spot of each seat given. The choice is stored by
+// that tool, applies to that button alone and sends nothing to the car.
 async function hideIterioSeatButtons(keys, options = {}) {
     if (!Array.isArray(keys) || !keys.length || keys.some(key => !SEATS.includes(key))) {
         throw new Error('Seat setup requires supported heated-seat buttons');
@@ -56,25 +60,26 @@ async function hideIterioSeatButtons(keys, options = {}) {
                 else resolve({ present: true, changed });
             }
             function receive(line) {
-                const choices = seatChoices(JSON.parse(line));
+                const { show: choices, theirs } = seatButtons(JSON.parse(line));
                 if (phase === 'hello') {
                     // The tool sends an unsolicited snapshot as soon as it accepts the socket.
                     phase = 'read';
                     client.write('{"op":"get"}\n');
                 } else if (phase === 'read') {
                     const show = {};
+                    changed = [];
                     for (const key of new Set(keys)) {
                         // An auto seat with no current provider can return after wake.
                         // Persist the choice even when Iterio's climate strip is currently disabled.
-                        if (choices[key] !== 'off' && (!options.isReady || options.isReady(key))) {
-                            show[key] = 'off';
+                        if (choices[theirs[key]] !== 'off' && (!options.isReady || options.isReady(key))) {
+                            show[theirs[key]] = 'off';
+                            changed.push(key);
                         }
                     }
-                    changed = Object.keys(show);
                     if (!changed.length) return finish();
                     phase = 'confirm';
                     client.write(JSON.stringify({ op: 'set', settings: { show } }) + '\n');
-                } else if (changed.every(key => choices[key] === 'off')) {
+                } else if (changed.every(key => choices[theirs[key]] === 'off')) {
                     finish();
                 }
             }

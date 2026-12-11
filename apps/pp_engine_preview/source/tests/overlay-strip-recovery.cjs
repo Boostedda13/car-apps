@@ -38,7 +38,7 @@ class Renderer extends EventEmitter {
     tap() { this.emit('touch', 'down', 10, 20); this.emit('touch', 'up', 10, 20); }
 }
 
-function fixture(connected = true, count = 1, onGesture, requestOpen) {
+function fixture(connected = true, count = 1, onGesture, requestOpen, onSeatShown) {
     const filename = path.resolve(__dirname, '../tools/pp-data-overlays/strip.js');
     const clients = [];
     const states = [];
@@ -59,7 +59,7 @@ function fixture(connected = true, count = 1, onGesture, requestOpen) {
         taps.push(args);
         // The service hands back whether the heat request was sent.
         return onGesture ? onGesture(...args) : undefined;
-    }, (state) => states.push(state), () => now, undefined, requestOpen);
+    }, (state) => states.push(state), () => now, undefined, requestOpen, onSeatShown);
     strip.replace(count, Array.from({ length: count }, () => ({ empty: true })));
     return {
         strip, clients, states, taps,
@@ -422,7 +422,8 @@ for (const [answer, meaning] of [[false, 'is refused'], [undefined, 'gets no ans
 }
 
 test('the steering wheel button shrinks while pressed and an accepted tap paints nothing more', () => {
-    const run = fixture(true, 0, () => true);
+    let open = false; // The wheel's request is sent on release and stays open.
+    const run = fixture(true, 0, () => { open = true; return true; }, () => open);
     const icons = makeIcons({ 'driver.wheel': Buffer.alloc(SIZE * SIZE, 255) });
     const alphaAt = (client, x, y) => play(client.words, new Canvas(120, 94)).d[(y * 120 + x) * 4 + 3];
     try {
@@ -440,7 +441,9 @@ test('the steering wheel button shrinks while pressed and an accepted tap paints
         assert.deepEqual(run.taps, [['driver.wheel', false]]);
         assert.equal(alphaAt(wheel, 37, 42), 153, 'the release restores it');
         wheel.ack();
+        const frames = wheel.frames;
         run.advance(1);
+        assert.equal(wheel.frames, frames, 'an open wheel request draws nothing new');
         for (let y = 85; y < 94; y++) {
             for (let x = 0; x < 120; x++) assert.equal(alphaAt(wheel, x, y), 0, 'an Off wheel has nothing under its glyph at (' + x + ', ' + y + ')');
         }
@@ -504,6 +507,80 @@ test('a seat surface replaced while its heat request is open starts with the str
         run.advance(1);
         assert.equal(stripAlpha(replacement), 0);
     } finally { run.strip.close(); dropIcons(icons); }
+});
+
+test('a seat taken away and offered again while its heat request is open returns with the strip painted', () => {
+    let open = false;
+    const run = fixture(true, 0, () => { open = true; return true; }, () => open);
+    const icons = makeIcons({ 'driver.heat': Buffer.alloc(SIZE * SIZE) });
+    const stripAlpha = (client) => play(client.words, new Canvas(120, 120)).d[(102 * 120 + 60) * 4 + 3];
+    try {
+        run.strip.setHeatIcons(icons);
+        run.strip.replace(0, [], { 'driver.heat': { level: 0, max: 4 } });
+        const [seat] = run.clients;
+        seat.handshake();
+        run.advance(19);
+        seat.ack();
+        seat.tap(); // Sent to the car, which takes its time.
+        assert.equal(stripAlpha(seat), 255);
+        seat.ack();
+        run.advance(5); // The three-second hold from the tap is over. Only the open request keeps the strip painted.
+        assert.equal(stripAlpha(seat), 255);
+        seat.ack();
+        run.strip.replace(0, [], {}); // The car withdraws the seat for a moment.
+        assert.equal(seat.closed, true);
+        run.strip.replace(0, [], { 'driver.heat': { level: 0, max: 4 } });
+        assert.equal(run.clients.length, 2, 'the returning seat gets a new surface');
+        const again = run.clients[1];
+        again.handshake();
+        assert.equal(stripAlpha(again), 255, 'the request is still with the car, so the returning seat starts painted');
+        open = false; // The car answers without a change of level.
+        again.ack();
+        run.advance(1);
+        assert.equal(stripAlpha(again), 0);
+    } finally { run.strip.close(); dropIcons(icons); }
+});
+
+test('the strip says which seat buttons are on the screen and tells when one appears', () => {
+    const appeared = [];
+    const run = fixture(true, 1, undefined, undefined, (key) => appeared.push(key));
+    const icons = makeIcons({ 'driver.heat': Buffer.alloc(SIZE * SIZE), 'driver.wheel': Buffer.alloc(SIZE * SIZE) });
+    const heat = { 'driver.heat': { level: 0, max: 4 }, 'driver.wheel': { level: 0, max: 1 } };
+    try {
+        run.strip.setHeatIcons(icons);
+        run.strip.replace(1, [{ empty: true }], heat);
+        const [shortcut, wheel, seat] = run.clients;
+        assert.deepEqual([shortcut.placement, run.clients.length], [undefined, 3]);
+        for (const client of run.clients) client.handshake();
+        assert.deepEqual([wheel.placement.x, seat.placement.x], [20, 864]);
+        assert.equal(run.states.at(-1), 'ready');
+        assert.equal(run.strip.shown('driver.heat'), false, 'every surface stays hidden while the head unit starts');
+        assert.deepEqual(appeared, []);
+        run.advance(19);
+        assert.equal(seat.visible, true);
+        assert.equal(run.strip.shown('driver.heat'), true);
+        assert.deepEqual(appeared, ['driver.heat'], 'told once, and only for a seat');
+        assert.equal(run.strip.shown('passenger.heat'), false, 'a seat this strip does not draw');
+
+        run.wake();
+        assert.equal(run.strip.shown('driver.heat'), false, 'hidden again while the head unit wakes');
+        run.advance(19);
+        assert.equal(run.strip.shown('driver.heat'), true);
+        assert.deepEqual(appeared, ['driver.heat', 'driver.heat'], 'told again when the seat returns');
+
+        shortcut.emit('closed'); // The renderer closes another surface of this strip.
+        assert.equal(run.states.at(-1), 'restart-needed');
+        assert.equal(seat.visible, true);
+        assert.equal(run.strip.shown('driver.heat'), true, 'the seat is still on the screen');
+
+        seat.emit('closed');
+        assert.equal(run.strip.shown('driver.heat'), false, 'a seat surface the renderer closed is off the screen');
+
+        run.strip.replace(1, [{ empty: true }], { 'driver.wheel': heat['driver.wheel'] });
+        assert.equal(run.strip.shown('driver.heat'), false, 'a seat the car no longer offers');
+        assert.equal(appeared.length, 2);
+    } finally { run.strip.close(); dropIcons(icons); }
+    assert.equal(run.strip.shown('driver.wheel'), false, 'nothing is on the screen once the strip is closed');
 });
 
 test('a seat tap requires its own confirmed level to be on screen from press to release', () => {

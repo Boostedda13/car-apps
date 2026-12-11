@@ -15,7 +15,7 @@ const FACE_STARTS = [0, 32, 64, 96];
 const HEAT = [255, 48, 59];
 const UNLIT = [54, 54, 54];
 const STRIP = [1, 4, 8];
-const NATIVE = [16, 247, 147];
+const BEHIND = [16, 247, 147];
 
 class Renderer extends EventEmitter {
     connect() {
@@ -52,10 +52,10 @@ function sameColor(canvas, x, y, [r, g, b]) {
     return canvas.d[at] === r && canvas.d[at + 1] === g && canvas.d[at + 2] === b;
 }
 
-function factoryTrim() {
+function screenBehind() {
     const trim = new Canvas(SEAT_WIDTH + 2, HEIGHT).clear('#3a5672');
-    trim.fillRect(0, 30, 52, 50, [...NATIVE, 255]);
-    // Model a charcoal footer with a blue highlight on part of the underlying HMI.
+    trim.fillRect(0, 30, 52, 50, [...BEHIND, 255]);
+    // The screen behind the seat surface: a charcoal band with a blue highlight in the rows of the LED strip.
     trim.gradientRect(0, 97, trim.w, 16, [[0, '#131820'], [1, '#353c46']]);
     trim.gradientRect(72, 97, trim.w - 72, 16, [[0, '#273744'], [1, '#476781']]);
     return trim;
@@ -98,7 +98,7 @@ function assertSeatFrame(client, level, background, max = 4, painted = level > 0
         if (sameColor(layered, x, 55, glyph)) opaqueGlyph.push(x);
     }
     assert.deepEqual(opaqueGlyph, Array.from({ length: 32 }, (_, index) => index + 68), 'the glyph stays aligned at every level');
-    assert.deepEqual(rgb(layered, 0, 55), NATIVE);
+    assert.deepEqual(rgb(layered, 0, 55), BEHIND);
     assert.deepEqual(rgb(layered, SEAT_WIDTH + 1, 103), rgb(background, SEAT_WIDTH + 1, 103));
 }
 
@@ -110,7 +110,7 @@ test('each confirmed tap lights one more 24 px block on the seat strip, and a se
     worker.kill = () => { worker.connected = false; };
     const clients = [];
     const icons = seatArtwork();
-    const trim = factoryTrim();
+    const trim = screenBehind();
     let now = 0;
     const manager = createClimate((snapshot) => strip.replace(0, [], snapshot), () => worker);
     const strip = startStrip(() => {
@@ -143,7 +143,7 @@ test('each confirmed tap lights one more 24 px block on the seat strip, and a se
             assertSeatFrame(client, 4, trim);
             client.touch(60, 12);
             client.touch(60, 107);
-            assert.equal(requests.length, 0, 'surface margins leave factory touch routing alone');
+            assert.equal(requests.length, 0, 'a touch outside the claimed area is not taken');
 
             for (const max of [4, 1, 2, 3]) {
                 if (max < 4) {
@@ -220,7 +220,7 @@ test('a seat press at three or four cannot cross a provider revision with identi
     const snapshot = Object.fromEntries(SEATS.map(([key]) => [key, { level: 3, max: 4 }]));
     const revisions = Object.fromEntries(SEATS.map(([key]) => [key, 1]));
     const report = done => worker.emit('message', { snapshot, revisions: { ...revisions }, done });
-    const trim = factoryTrim();
+    const trim = screenBehind();
     report();
     for (const [index, [key]] of SEATS.entries()) {
         const client = clients[index];

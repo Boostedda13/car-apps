@@ -31,6 +31,9 @@ const APP_START_SETTLE_MS = 2000;
 const APP_SWITCH_SETTLE_MS = 300;
 const HEAT_KEYS = ['driver.heat', 'passenger.heat', 'driver.wheel'];
 const ICON_RETRY_MS = 5000;
+// The Settings page waits four seconds for an answer. Its request to the other overlay tool may
+// take 2.5 of them, so a check running in front of it gets one.
+const SEAT_CHECK_MS = 1000;
 
 function createPreviewQueue(load, send) {
     let request = null;
@@ -378,39 +381,37 @@ async function run() {
         clients.forEach((client) => send(client, { update: true, state: view }));
     }, Date.now, registeredApp, mModeTransport.request);
     let confirmedHeat = {};
-    let shownSeats = [];
     function publishHeat() {
         if (stopping) return;
         const supported = {};
         for (const key of HEAT_KEYS) {
             supported[key] = heatIcons[key] ? confirmedHeat[key] || null : null;
         }
-        const added = SEATS.some((key) => supported[key] && !shownSeats.includes(key));
-        shownSeats = SEATS.filter((key) => supported[key]);
         controller.climate(supported);
-        if (added) guardSeatButtons();
     }
 
-    // One request at a time reaches the other overlay tool.
+    // One request at a time reaches the other overlay tool. A request nobody waits for any more is not sent.
     let seatWork = Promise.resolve();
-    function hideSeats(keys, isReady) {
-        const work = seatWork.then(() => hideIterioSeatButtons(keys, { isReady }));
+    function hideSeats(keys, isReady, timeoutMs) {
+        const work = seatWork.then(() => (keys.some(isReady) ? hideIterioSeatButtons(keys, { isReady, timeoutMs })
+            : { present: false, changed: [] }));
         seatWork = work.catch(() => {});
         return work;
     }
 
     // This service draws its own seat buttons. A second tool drawing the same seats puts its
-    // level line under or over these LEDs, so its buttons for the seats shown here stay off.
-    let stripStatus = '';
+    // level line under or over these LEDs, so its button stays off wherever one of these is on the screen.
+    const onScreen = (key) => !stopping && !!strip && strip.shown(key);
     let guarding = false;
     let guardAgain = false;
     let guardNote = '';
     async function guardSeatButtons() {
-        if (stopping || stripStatus !== 'ready' || !shownSeats.length) return;
+        const keys = SEATS.filter(onScreen);
+        if (!keys.length) return;
         if (guarding) { guardAgain = true; return; }
         guarding = true;
         try {
-            const result = await hideSeats(shownSeats, (key) => !stopping && shownSeats.includes(key));
+            const result = await hideSeats(keys, onScreen, SEAT_CHECK_MS);
             if (result.changed.length) console.info('PP DATA Overlays switched off IterioDev seat buttons: ' + result.changed.join(', '));
             guardNote = '';
         } catch (error) {
@@ -473,11 +474,7 @@ async function run() {
             if (typeof key !== 'number') return climate.tap(key);
             controller.gesture(key, held);
             return false;
-        }, (status) => {
-            stripStatus = status;
-            controller.status(status);
-            guardSeatButtons();
-        }, Date.now, climate.revision, climate.pending);
+        }, (status) => controller.status(status), Date.now, climate.revision, climate.pending, guardSeatButtons);
         strip.setHeatIcons(heatIcons);
         controller.status('connecting');
     }

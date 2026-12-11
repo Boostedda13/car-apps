@@ -4879,3 +4879,1039 @@ Car-side check today: `systemctl show pp-data-overlays.service -p ActiveEnterTim
   companion does not read the app's copy of the colours.
 - Commit message of 0e3f2c3: no statement against the owner's rule.
 Not examined, no evidence either way: which side the driver sits on (driver.heat is fixed at x 864, zone 1).
+## review2:strip-request
+Scope: commit 54ef8a6 against 0e3f2c3, the strip/request lines only: strip.js coverShown (129-133), the asked flag
+(209, 282), the stall replacement (361), beginWake (340-348, unchanged), climate.js pending/tap/finish/reset (36-50,
+124-130), and the service callback that hands climate.pending to startStrip (service.js 471-480).
+All work in SCRATCH/review2-strip-request (SCRATCH = the session scratchpad named in the task). Repository untouched
+apart from this append ("git status --short" empty before it).
+
+HARNESS (model.js, plain CommonJS, runs on Node 8 and on the current node)
+- The real startStrip and the REAL createClimate. Stand-ins only for: the worker process (EventEmitter with send/kill,
+  a 1500 ms pulse, snapshots with per-worker revisions, done messages), the renderer client, and time (Date.now,
+  setTimeout, setInterval replaced by one virtual clock, so the manager's 7 s limit, its 1500 ms watchdog, its 5 s
+  restart and the strip's 800 ms timer all run in order).
+- The glue is the service's: view[key] = icon ? confirmed[key] : null, strip.replace only when the view changes,
+  onGesture = climate.tap for string keys, heatPending = climate.pending.
+- Random events (seeded): seat/wheel/shortcut touches, car answers (snapshot then done, both in one message, done
+  first with the change later, done without change, a done with a stale id, a change without done), car changes by
+  itself, seat removed / removed and re-added, worker mute/death/error/disconnect/send failure/send throw/spawn throw,
+  icons, shortcut count, republish, renderer ack/handshake/drop/state/reject/backpressure, a silent renderer during a
+  request, clock jumps (+30 s, -30 s, -5 s, +11 s; and +5 s, -300 ms in a separate flavour), time steps 50-7000 ms.
+- After EVERY event and after EVERY timer that fires, for each visible seat surface, the newest submitted frame is
+  replayed onto a 120x120 canvas and composed over a full-width red line on rows 99-104, then checked:
+  S1 level>0: 960 opaque strip pixels, exactly "level" lit faces, unlit faces up to min(4,max), strip colour
+     elsewhere, no red run over 24 px, nothing painted in rows 97-98/107-119.
+  S2 Off and (climate.pending(key) or now < tap/level-change + 3200): plain opaque strip.
+  S3 Off otherwise: transparent; a painted strip is tolerated only until the 800 ms timer has run with a free
+     renderer, and never longer than 6400 ms.
+  pending sanity: at most one key open, it is the key of the last accepted tap, for at most 7000 ms; pending('other'),
+     pending(undefined), pending(0) never true.
+- 5 flavours: healthy renderer + calm worker; healthy renderer + worker faults; renderer faults; renderer faults + wake
+  jumps; renderer faults + small undetected jumps.
+
+RESULT AT 54ef8a6 (node v22.23.5, "SEEDS=300 LENGTH=400 node model.js")
+  5 flavours x 300 seeds x 400 random events = 846404 events, 621238 frames submitted, 19252 heat requests accepted by
+  the real manager, 93722 pending(key) calls from the strip.
+  checks passed: S3 ok 1032157, S1 ok 660021, S2 ok with request open 152120 (46476 of them painted by the open
+  request alone, hold already over), S2 ok by hold 47664; request open seen for driver.heat 231861, passenger.heat
+  75941, driver.wheel 54143 check points.
+  Never broken, any flavour: S1, S1-bad, S2 (hold), S2-open (same control), S3, S3-long, sanity, pending-two,
+  pending-key, pending-long, throw.
+  Broken, two root causes only:
+  (a) S2-readded  healthy/calm 222 of 300 seeds, healthy/worker faults 197, renderer faults 175, +wake jumps 112,
+      +small jumps 126 (and S2-blocked-readded 27/5/6: the same with a frame in flight).
+  (b) S1-blocked 32/30/31, S2-blocked 27/22/25, S2-blocked-open 4/4/6 of 300 - only in the three renderer-fault
+      flavours, 0 in both healthy flavours.
+Node v8.17.0 ("SEEDS=60"): 169375 events, 124616 frames, 3817 accepted requests, the same two classes and no other.
+
+HARNESS HAS TEETH (variants.js, same seeds, 150 per flavour)
+  strip at 0e3f2c3 (strip.parent.js): S2-open in 130/131/106/82/86 of 150 seeds per flavour (strip clears 3.2 s after
+    the tap while the request is open), plus S2 in 5/2/3 (hold lost when the surface is replaced). Both gone at 54ef8a6.
+  m1 (strip.js:131 removed, asked never cleared): S3 35/28 of 40 and S3-long 14/9 of 40 in the healthy flavours.
+  m4 (replacement does not carry asked): S2-open 64/17/23 of 150 in the renderer-fault flavours.
+  m5 (strip asks pending('driver.heat') for every seat): S2-open 17/18 of 40.
+  m6 (cover also while the wheel's request is open): S3 20/23 of 40.
+  climate m3 (pending ignores the key): pending-two and pending-key in 193 of 200 runs.
+
+f1 (a) A SEAT REMOVED AND RE-ADDED WHILE ITS REQUEST IS OPEN COMES BACK WITH A TRANSPARENT STRIP
+Minimal sequence (shrunk from seed 1, 7 events):
+  [["icon","driver.heat"],["car","driver.heat",0,4],["adv",16000],["touch","driver.heat","down","in"],
+   ["touch","driver.heat","up","in"],["car","driver.heat",null,4],["car","driver.heat",0,4]]
+  -> Off, request open (hold over or never set), but frame is clear
+Timeline (timeline.js scenario L; ms after the tap):
+       0 ms  painted SSSS (plain strip), level 0, pending=true     <- touch up
+     200 ms  no visible surface, level none, pending=true          <- ["car","driver.heat",null,4]
+     500 ms  transparent, level 0, pending=true                    <- ["car","driver.heat",0,4]
+    1900 ms  painted LUUU (1 lit), level 1, pending=false          <- ["answer","ok"]
+  "pending(driver.heat) asked by the strip 1 times": the new control never asks, its asked is false.
+Path: strip.js:386-388 replace() removes the control of a key that left the view; :391 add(box) makes a new one;
+:209 the new control starts with asked: false and coverUntil: -Infinity; :282 is the only place asked becomes true
+(touch-up); :361 carries it only for a stall replacement; so :131-132 give cover=false although heatPending(key) is
+true. Manager: climate.js:89-103 publishes a snapshot whose key is null and keeps `pending` (only a done with the
+same id :89, or reset :42-50, clears it).
+End to end in real time (e2e-readd.js: the REAL createNativeClimate worker logic + REAL manager + REAL strip; stand-ins
+only for the ClimateMaster proxy, the process bridge and the renderer). The stand-in car reports the driver's seat
+heating unavailable 200 ms after it received the request and available again 200 ms later, then the level:
+       0 ms  before the tap: surface #0: 0 of 960 strip pixels painted, 0 lit LED(s)
+       4 ms  car: received requestSeatClimateSeatHeating level 1
+      11 ms  SCREEN: pending(driver.heat)=true, confirmed {"level":0,"max":4}, surface #0: 960 of 960 strip pixels painted, 0 lit LED(s)
+     205 ms  car: seat heating reported unavailable
+     206 ms  worker -> manager: snapshot null
+     206 ms  SCREEN: pending(driver.heat)=true, confirmed null, no seat surface on screen
+     405 ms  car: seat heating reported available
+     505 ms  car: seat level reported, still 0
+     505 ms  worker -> manager: snapshot {"level":0,"max":4}
+     515 ms  SCREEN: pending(driver.heat)=true, confirmed {"level":0,"max":4}, surface #1: 0 of 960 strip pixels painted, 0 lit LED(s)
+     905 ms  car: request accepted
+    1905 ms  car: seat level reported 1
+    1905 ms  worker -> manager: snapshot {"level":1,"max":4}
+    1906 ms  worker -> manager: done 1 success true
+    1913 ms  SCREEN: pending(driver.heat)=false, confirmed {"level":1,"max":4}, surface #1: 960 of 960 strip pixels painted, 1 lit LED(s)
+  Same four SCREEN lines on node v8.17.0 (30 / 243 / 553 / 1937 ms).
+  Worker path used: climate-worker.js:555 tap() is awaiting the car's answer; :378 the zone goes to
+  waitingForSeatLevel; :266 / :261 select() returns null -> publish() sends key null; :396 + :408 the next level
+  report restores the route -> publish() sends the level again; :358-361 the route is the "same", so no done is sent
+  until the level changes or the 2200 ms limit (:576).
+  Not measured: whether the car ever reports a seat unavailable and available again during a request. The proof is of
+  what the worker, the manager and the strip do when it does.
+  Same sequence at 0e3f2c3: same transparency (the hold from the tap is lost on re-add there too). What is new in
+  54ef8a6 is the statement that the strip stays painted while the request is open (strip.js:127-128), which this
+  case does not meet.
+Candidate repair, tried in scratch only (strip.fix.js): strip.js:209 `asked: isSeat(box.key) && heatPending(box.key) === true`.
+  e2e-readd.js with it: 511 ms "surface #1: 960 of 960 strip pixels painted, 0 lit LED(s)" while pending, 1915 ms 1 lit LED.
+  variants.js strip.fix.js, 150 seeds x 5 flavours (423209 events): S2-readded and S2-blocked-readded gone, no S3,
+  nothing new; timeline L3 (re-added, then refused): painted until 1900 ms, transparent at 2400 ms.
+  "node --test tests/*.cjs" with it: 251 pass, 0 fail (so no repository test covers this case either way).
+
+f2 (b) A FRAME AWAITING ACKNOWLEDGEMENT WITH A TRANSPARENT STRIP ON SCREEN DELAYS THE COVER (same at 0e3f2c3)
+Minimal sequence (8 events):
+  [["icon","driver.heat"],["adv",16000],["car","driver.heat",0,4],["auto",false],["adv",800],["adv",800],
+   ["touch","driver.heat","down","in"],["touch","driver.heat","up","in"]]
+  -> Off, request open and hold, strip on screen is clear and the next frame waits
+Timeline N (54ef8a6) and N2 (0e3f2c3) are identical:
+     800 ms  transparent [frame awaiting ack], level 0, pending=false      (the 1600 ms keep-alive resubmission)
+    1600 ms  transparent [frame awaiting ack], level 0, pending=true       <- touch up, request accepted
+    1900 ms  transparent [frame awaiting ack], level 1, pending=false      <- car confirms level 1
+    3400 ms  painted LUUU (1 lit) [frame awaiting ack], level 1            <- the renderer acknowledges at last
+Path: strip.js:149-154 resubmits the unchanged (transparent) frame every 1600 ms; :267 lets the press through because
+presentedData still equals data; :282-284 sets asked/coverUntil and calls frame(); :140 returns while the earlier
+frame is unacknowledged; :249 paints on the acknowledgement; :337 replaces the surface after 4000 ms without one.
+Counts: 0 of 600 runs with every frame acknowledged before the next event; 27/22/25 (S2) and 32/30/31 (S1) of 300 in
+the flavours where acknowledgements are withheld. How long mgu-render takes to acknowledge a frame is not in the
+repository and was not measured. Not introduced by 54ef8a6; listed because the task's S2 accepts such a delay only
+when the strip already on screen is opaque.
+
+S4 (s4.js: same events through 54ef8a6 and through strip.js + climate.js of 0e3f2c3; every place/claim/show/frame/
+close call with its timestamp for the wheel and shortcut surfaces, every shortcut gesture, every wheel tap and result)
+  every frame acknowledged (healthy flavours): 300 runs, wheel+shortcut traces identical in 300 (118023 renderer
+    calls, 2972 shortcut gestures, 2770 wheel taps compared); seat traces differ in 261 runs
+  seat frames acknowledged at once, wheel and shortcut renderer faults: 450 runs, identical in 450 (171401 calls,
+    3389 gestures, 2968 wheel taps); seat traces differ in 377 runs
+  renderer faults on every surface: 450 runs, identical in 450 (148950 calls, 3034 gestures, 2664 wheel taps); seat
+    traces differ in 364 runs
+  Node v8.17.0, 30 seeds: 60/60, 90/90, 90/90 identical.
+  By code: for a non-seat key asked stays false (:282 is guarded by isSeat), coverUntil stays -Infinity (:283, :400
+  seat only), so coverShown returns false and never calls heatPending; :361 copies -Infinity/false.
+
+S5 Node 8: "node -c" passes for strip.js, climate.js, service.js, iterio-seats.js, climate-worker.js on v8.17.0; the
+whole model, the differential and the end-to-end run execute on v8.17.0 with the same results.
+
+QUESTIONS
+1. asked true while pending(key) false for more than one timer period: yes, while the surface is hidden, because
+   asked is only cleared inside coverShown, which frame() reaches only for a visible, ready surface (strip.js:137).
+   Scenario G (tap, renderer connection closes, car refuses at 500 ms, renderer back 20 s later): the strip's next
+   pending(key) call is at 20500 ms, answers false, frame transparent. Scenario H2 (tap, clock set back 300 ms and a
+   touch -> the strip's wake hides everything for 15 s, the manager does not reset, car refuses at 500 ms): next call
+   at 15200 ms, false, transparent. No effect on any frame: the cover is asked-and-pending at the moment it is
+   computed, and a new request for that key can only come from that control's own touch-up, which sets asked anyway.
+   With the surface visible the lag is at most one 800 ms timer period (scenarios A, D: done at 500 ms, cleared at 800).
+2. pending(key) true while asked is false for more than one timer period: only f1 (control created by replace()
+   while the request is open), up to the rest of the request (7 s limit). Not possible for the control that was
+   tapped (asked is set in the same call that got true from the manager, and cleared only when pending is false), and
+   a stall replacement carries it (:361; scenario M: replaced 4.8 s after the tap, new surface painted while pending,
+   transparent 800 ms after the car's answer).
+3. Level change after the done message (done-first):
+   A. Off, tap, done at 500 ms, level 1 at 5000 ms: painted plain 0-3200 ms (asked cleared at 800 ms, the hold from
+      the tap keeps it), transparent 3200-5000 ms, "painted LUUU (1 lit)" at 5000 ms in the same call as the report.
+   B. Level 4, tap (asks for Off), done at 500 ms, Off at 5000 ms: "LLLL" until 5000 ms, plain strip 5000-8800 ms
+      (3200 ms hold restarted by the level change at strip.js:398-401, plus the timer), then transparent.
+   C. Off, tap, done at 500 ms, level 1 at 600 ms: plain strip until 600 ms, then LUUU.
+   In none of them is a frame with a red run over 24 px or a partly painted strip submitted.
+Other scripted checks, all "model problems: none": D refused request (transparent at 3200 ms), E no answer (surface
+removed at 7000 ms, back transparent at 12250 ms), F five taps 1-2-3-4-Off (LUUU, LLUU, LLLU, LLLL, plain strip,
+transparent 3300 ms after Off), I other seat and wheel ask while this seat is settled Off (never painted, 0
+pending calls), J this seat refused then the wheel's request open for 7 s (transparent at 3200 ms), K tap refused by
+the manager because the wheel's request is open (never painted).
+
+THE COMMIT'S OWN TESTS AGAINST MUTANTS OF THESE LINES (mutate-tests.sh, scratch copies, "node --test tests/*.cjs")
+  m1 asked never cleared: 8 of 251 fail          m7 tap does not set asked: 3 fail
+  m4 replacement does not carry asked: 1 fail    m8 replacement does not carry coverUntil: 1 fail
+  m5 strip asks pending for the driver seat only: 1 fail      m11 coverShown ignores asked: 3 fail
+  m3 manager pending ignores the key: 1 fail     m10 manager does not record the key: 3 fail
+  m9 service does not pass climate.pending: 1 fail            m12 service passes an always-true pending: 1 fail
+  All ten are caught. Not covered by any test: f1 (re-added seat with its request open).
+
+BASELINE in a clean scratch copy at 54ef8a6: "node --test tests/*.cjs" 251 pass, 0 fail; "python3 -B
+tests/test_store_package.py" exit 0; "python3 -B tools/dev/replay-regressions.py" exit 0.
+
+EXAMINED AND CLEAN: coverShown for seats, wheel and shortcuts; asked set/clear/carry; pending(key) per key (other
+seat, wheel, unknown keys); refused taps (manager false, undefined, another request open, send throw, send error);
+request ended by done without change, by the 7 s limit, by worker death/error/disconnect/heartbeat loss; wake jumps;
+stall replacement during a request and during the Off hold; done before the level change; the service callback
+(climate.pending is a closure, safe to pass unbound). Comments in the changed lines of strip.js, climate.js and
+service.js say nothing about anyone else controlling the seat button.
+NOT EXAMINED: the guard and iterio-seats.js (another review), documents, mgu-render's real acknowledgement timing,
+what the car really sends during a request.
+## review2:guard
+Lens: the automatic guard that keeps the other overlay tool off PP's seat buttons. Commit under review 54ef8a6
+(diff 0e3f2c3..54ef8a6). Date 2026-12-11. Repository read-only; everything ran in the scratch directory named in
+this lens's task (written SCRATCH below; its last component is review2-guard). Node v22.23.5 and Node v8.17.0.
+
+Read in full: SRC/tools/pp-data-overlays/service.js 374-496 and 557-623, iterio-seats.js (all 101 lines), climate.js
+(all), strip.js 1-46, 100-130, 150-240, 295-425, SRC/package/data/overlays.js 150-300 and 374-477 (the app's side of
+the Settings button); tools/iteriodev-overlays/overlays.js 36-130, 205-330, 398-530, 700-845, seats.js 1-150, the
+.service and renderer drop-in of both tools, apps/iteriodev_overlays@1.4.0.tgz src/main.js (extracted in SCRATCH).
+
+Baseline in SCRATCH/source at this commit: node --test tests/*.cjs -> 251 pass, 0 fail; python3 -B
+tests/test_store_package.py -> OK; python3 -B tools/dev/replay-regressions.py -> passed; node
+tools/dev/seat-composition.cjs SCRATCH/iteriodev-overlays -> "IterioDev Overlays 0.5.0 removed both heat buttons
+from its frame and kept the other seven images."; Node 8.17.0 parses service.js and loads iterio-seats.js.
+
+Harness (SCRATCH/harness/lib.js, runs on Node 22 and Node 8):
+- the REAL tools/iteriodev-overlays/overlays.js as a child process, OVERLAYS_SEAT_DEMO=1, private OVERLAYS_CTL and
+  OVERLAYS_DATA, stand-in hmictl (answers "ctx" with ok so its boot gate opens and it claims), stand-in renderer
+  that records every frame's image@x list, every claim() list and the level-line pixels of each button image;
+- PP's REAL service.js run() in a vm context with real net, real strip.js, real iterio-seats.js (only socketPath
+  redirected), real oe-icons makeIcons; stand-ins only for the renderer client (emits ready 2880x960 touch), the
+  climate worker manager (reportHeat) and the glyph scan; real 5 s interval, real 2.5 s exchange limit;
+- for the Settings button the app's REAL client class SRC/package/data/overlays.js over a real socket.
+"PP shows x" below means PP's surface placed at x is visible and holds a touch claim.
+
+--- G1/G2 standard cases, real other tool 0.5.0 (harness/s1-main.js) --- all clean
+   1.16s  other tool up at defaults | draws at 864: [7] claims true | at 2486: [9] claims true | show: defaults auto
+   5.09s  PP journal: info PP DATA Overlays switched off IterioDev seat buttons: driver.heat, passenger.heat
+          (PP had started 1.1 s before the other tool's socket existed: first check found no socket, next tick acted)
+  21.10s  PP visible | other tool draws at 864: [] claims false | at 2486: [] claims false | PP shows 864 true 2486 true
+  B  panel sets both 'on'            -> drawn+claimed again, off after 3.74 s (next 5 s tick), one journal line
+  C  seats:false + show auto         -> not drawn; guard still stores 'off','off'; seats:true again -> stays off
+     other settings after all this: shortcuts true, seats true, wheel true, ambient true, ambientHeat 3,
+     ambientCool 9, order up, side left, show driver.wheel/driver.cool/passenger.cool auto  (nothing else changed)
+  D  other tool restarted (SIGTERM)  -> comes back with off,off, never drawn
+  E  slots.json deleted + restart    -> drawn at defaults, off after 1.42 s
+  F  slots.json = "{not json"        -> drawn at defaults, off after 3.89 s
+  G  its "reset" op                  -> resets shortcuts only, seats stay off
+  H  SIGKILL, stale ctl.sock left    -> one line "warn PP DATA IterioDev seat buttons: connect ECONNREFUSED
+     <scratch>/ctl.sock", not repeated at the next tick; after its restart seats still off
+  I  Settings button afterwards      -> {"notice":"No active IterioDev seat buttons"}
+  12 exchanges, never more than 1 in flight, 7 journal lines in 58 s, 0 exchanges after stop.
+Longest overlap seen with a working other tool: under 5 s (bounded by the 5 s tick plus a few ms exchange).
+
+--- f1  side 'right' + PP shows one seat: wrong button switched off, both tools stay on PP's seat ---
+Code path: PP places driver.heat at 864 and passenger.heat at 2486 always (strip.js:18) and names the button to
+switch off by key only (iterio-seats.js:66-76; service.js:413 passes shownSeats). The other tool with
+settings.side 'right' places a key at the OTHER seat's spot (overlays.js:304 spotSeat, 306-310 spot, 321). The status
+reply carries settings.side; PP does not read it.
+harness/s2-side.js (real tool, slots.json {"settings":{"side":"right","show":{}}}), Node 22 and Node 8 same result:
+ b) PP shows driver.heat only
+   1.16s  before PP | other tool at x=864 draws: passenger.heat, claims: true | at x=2486 draws: driver.heat, claims: true
+   1.22s  PP journal: info PP DATA Overlays switched off IterioDev seat buttons: driver.heat
+  28.96s  27.5 s after PP start (five guard periods) | other tool at x=864 draws: passenger.heat, claims: true |
+          at x=2486 draws: nothing, claims: false | PP shows x=864: true, x=2486: false
+  28.96s  RESULT: spots where both tools draw/claim after 27.5 s: [864] ; spots PP does not show where the other
+          tool was switched off: [2486]
+          PP asked: driver.heat=>driver.heat, then driver.heat=>none x5
+ c) PP shows passenger.heat only -> mirror image: both at [2486], other tool switched off at [864]
+ a) side right, PP shows both    -> both off, no overlap.   d) side left, PP shows driver only -> correct, 2486 kept.
+harness/s5-misc.js rhd-tap (case b, PP driver at Off): two taps at x=900 delivered to the other tool ->
+   its image 9 (passenger.heat, drawn at x=864) level line rows 99-104: {"red":432,"solid":720} of 720 px
+   (before the taps {"red":0,"solid":0}); still drawn and claimed one guard period later.
+So in that set-up the other tool's line for the OTHER seat sits under PP's driver strip and its button takes
+the same touches. Needs: other tool set to side 'right' AND PP showing exactly one seat (one glyph or one heat
+report missing). With both seats shown the result is correct on either side.
+
+--- f2  Settings button behind a guard exchange: the app reports "PP DATA Overlays did not respond" ---
+Path: service.js:395-400 one queue for guard and button; an exchange lasts up to 2500 ms (iterio-seats.js:11,49);
+the app waits 4000 ms (package/data/overlays.js:9, 189-194) and then drops its connection (196-205).
+harness/s3-silent.js, real other tool frozen with SIGSTOP, real app class:
+ 54ef8a6:
+   6.24s  guard exchange began
+   6.44s  Settings button pressed
+   8.72s  PP journal: warn PP DATA IterioDev seat buttons: IterioDev Overlays did not confirm seat setup
+  10.44s  app view after 4.00 s: {"status":"PP DATA Overlays did not respond","busy":false,"connected":false}
+  11.22s  PP journal: warn ... did not confirm seat setup     (the queued request ran 8.72-11.22 for a client already gone)
+ 0e3f2c3 (git show of service.js and iterio-seats.js, same harness):
+   5.98s  Settings button pressed
+   8.52s  app view after 2.54 s: {"status":"","notice":"Could not confirm IterioDev seat button settings","connected":true}
+Only when the other tool accepts the connection and stays silent longer than about 1.5 s. With an answering tool
+the button answered in ms in every run; its three answers kept their meaning (hidden / No active / not running).
+
+--- f3  guard is gated on the status of ALL PP surfaces, not on the seat's own ---
+Path: strip.js:119-125 report() gives 'ready' only if no control at all is restart-needed/unsupported/
+unavailable/connecting; strip.js:235 one client's 'closed' sets only that control; service.js:409 guard returns
+unless that whole-strip status is 'ready'.
+harness/s6-one-surface.js (real other tool; renderer stand-in sends 'closed' to PP's shortcut surface only):
+  17.63s  PP surfaces at x = 1132(visible) 864(visible) 2486(visible) 20(visible) | other tool at 864: nothing, at 2486: nothing
+  17.63s  renderer stand-in sends "closed" to the PP surface at x=1132 only
+  18.63s  PP seat surfaces: 864 visible+claiming true, 2486 true
+  18.88s  other tool: both seat buttons turned on in its panel
+  34.88s  16 s later | other tool at 864: driver.heat claims true, at 2486: passenger.heat claims true |
+          PP shows 864: true, 2486: true | guard exchanges in these 17 s: 0
+Whether the real renderer ever closes one PP surface and leaves the others is not in this repository; the code
+path above is exact and the strip keeps the other surfaces up in that state.
+
+--- f4  a switch-off is still written after PP's strip left 'ready' ---
+Path: service.js:409 checks the status once on entry; the per-seat check used at write time (service.js:413,
+iterio-seats.js:69) tests stopping and shownSeats only.
+harness/s4-peers.js i (stand-in peer that sends its status after 1.5 s; PP's renderer connections close 0.5 s
+into the exchange), Node 22 and Node 8:
+   0.65s  PP strip status after the renderer closed: view.render = "unavailable"
+   1.65s  PP journal: info PP DATA Overlays switched off IterioDev seat buttons: driver.heat, passenger.heat
+          result: set written 0.99 s AFTER the strip left ready; peer show now driver.heat off, passenger.heat off
+Window = length of the exchange (ms with tool 0.5.0, up to 2.5 s with a slow one, longer behind a queued
+Settings request). Stopping is handled: s4 j, PP stops 0.5 s into the same exchange -> requests {"get":1}, no set.
+
+--- f5  documents say more than the code does ---
+(a) SRC/tools/pp-data-overlays/README.md:58 "leaves ... any seat it does not show alone ... Settings -> Overlays ->
+    Hide IterioDev seat buttons does the same on request": the button always asks for both seats (service.js:487
+    hideSeats(SEATS, ...)). harness/s5-misc.js settings:
+      7.23s  PP shows no seat; exchanges so far: 0 | other tool at 864: driver.heat, at 2486: passenger.heat
+      7.25s  Settings reply: {"notice":"IterioDev seat buttons hidden"}
+      7.65s  after the button | other tool at 864: nothing, at 2486: nothing | PP shows 864: false, 2486: false
+     13.91s  PP shows driver only, guard done | other tool at 864: nothing, at 2486: passenger.heat
+     13.93s  Settings reply: {"notice":"IterioDev seat buttons hidden"}
+     14.33s  after the button | other tool at 864: nothing, at 2486: nothing | PP surface at 2486: false
+    (same behaviour as 0.1.25; the sentence is new.)  memory/handoffs/seat-led-bar.md:22 "only for seats PP shows,
+    only while PP's strip is ready" has the same two exceptions (this button, and f4).
+(b) SRC/docs/HEATED-SEAT-DRAWING.md:34 and the same README line "once its own seat buttons are up": the guard acts on
+    strip status 'ready', which comes with the renderer handshake; the surfaces stay hidden for the 15 s start delay
+    (strip.js:109, 182). harness/s5-misc.js boot: "after PP start: other tool off x=864 at 0.08 s; PP seat surface
+    at x=864 first visible and claiming at 15.22 s".
+
+--- G3 clean (harness/s4-peers.js, stand-in peers, Node 22 and Node 8, unhandledRejection/uncaughtException trapped) ---
+  a) status without settings.show          11 s: 3 exchanges, most at once 1, 0 left open, no request sent, 1 journal line
+  d) garbage instead of JSON               11 s: 3 exchanges, 1 line     e) closes at once  11 s: 3 exchanges, 1 line
+  f) silent                                16 s: 4 exchanges (2.5 s each), most at once 1, 1 line
+  g) answers after 1 s                     switched off at 1.13 s, 1 line     h) 70 kB status line  rejected, 1 line
+  every run: "no unhandled rejection or exception"; interval created 1 / cleared 1 at stop.
+Facts, not findings:
+  b) show without the seat keys (peer ignores them) and c) show with boolean values (c on Node 22 only): PP sends
+     a 'set' at every 5 s tick (16 s: get 4, set 4), one journal line "did not confirm seat setup". 0e3f2c3 refused
+     such a status without writing. In 0.5.0 every key exists (overlays.js:89-90, 215-222): needs another version.
+  k) silent peer, 6 x (connect to PP's socket, press, drop): 6 queued exchanges of 2.5 s each run for clients
+     already gone, one warn line each (button path, as before), the guard's own next exchange waits behind them
+     (starts 0.05 2.55 ... 20.06). Only the PP app's uid can open that socket; the real app waits 4 s per press.
+  stop (harness/s7-stop-g5.js stop, silent peer, guard in flight, one Settings request queued): "connections to
+     the other tool opened after stop: +2.20 s | last connection closed +4.71 s after stop" - a queued exchange
+     still starts after stop (service.js:397 has no stopping test); it reads, never writes. Unit has TimeoutStopSec=5.
+  A failure, then a good or absent check, then the same failure is logged again (service.js:415 clears the note).
+
+--- G5 facts (harness/s7-stop-g5.js g5, both tools at defaults, PP with one shortcut, wheel and both seats) ---
+  other tool frame: 1@1055 2@1200 3@1540 4@1685 5@20 6@222 8@1844 ; claims 1055+140 1200+140 1540+140 1685+140 20+120 222+120 1844+120
+  PP surfaces: 1132+132 visible | 864+120 visible | 2486+120 visible | 20+120 visible
+  -> steering-wheel button: both tools draw and claim x 20-139. Shortcuts: PP's at 1132-1263 lies over the other
+     tool's shortcuts 1 and 2 (1055-1194, 1200-1339). The guard touches neither (show driver.wheel auto,
+     shortcuts true, wheel true after 21 s). Neither is at a seat spot (864-983, 2486-2605).
+Also a fact: the stored 'off' is never undone by PP. After the first check, whenever PP shows no seat (first 15 s
+after start or wake, glyph not found, no heat report, renderer not ready, PP stopped or removed) neither tool
+shows a seat button until the owner turns it on again in the other tool's app.
+Not examined: any other version of the other tool (none in the repository); the real renderer.
+## review2:two-tools-picture
+Reviewer lens: the pictures the two tools draw together. Commit under review 54ef8a6 (diff from 0e3f2c3). 2026-12-11.
+Scratch: /tmp/claude-0/s/476802446402/scratchpad/review2-two-tools (source = cp -r of SRC at 54ef8a6; iteriodev-overlays = cp -r
+of tools/iteriodev-overlays 0.5.0; v0125 = git archive 3a02988; v0e3f = git archive 0e3f2c3). Nothing in the repository was
+changed except this append. Baseline in the scratch copy: node --test tests/*.cjs -> 251 pass, 0 fail (Node 22.23.5);
+python3 -B tests/test_store_package.py OK; python3 -B tools/dev/replay-regressions.py passed.
+
+How the pictures were made (scripts in <scratch>/work):
+  lib.cjs    PP: the real startStrip() of each version with a stand-in display client; every frame it submits is played by
+             that version's own kit (record.play into canvas.Canvas). Other tool: overlays.js has no exports, so its
+             unmodified text is evaluated with argv[2] = --test and drawButton / LAYOUT returned. Composition 120x120 over a
+             stand-in screen colour rgb 120,120,128 ("screen"); "red" = the repository's own test rule (r>=160, r-g>=100,
+             r-b>=100). RED-I = 255,48,49 (other tool), RED-P = 255,48,59 (PP), dark = 1,4,8 (both tools use it),
+             dim-I = 80,86,94, unlit-P = 54,54,54.
+  itrun.cjs  the REAL other-tool service (overlays.js main(), files unmodified, private directory) with a stand-in renderer
+             client that records pixmaps, frame placements, claims and show, and a stand-in hmictl that answers lines and
+             replays raw "ev" lines. Demo mode and non-demo mode.
+  p1.cjs p2to5.cjs p6.cjs p7.cjs p7b.cjs p8.cjs  the runs quoted below.
+Geometry read and run: PP surfaces {x:864|2486, y:840, w:120, h:120}, touch claim local {x:0,y:13,w:120,h:94} in 0.1.25 and
+0.1.26; other tool layer {x:0,y:840,w:2880,h:120}, seat images at x 864 and 2486, claims 864+120 and 2486+120 full height.
+
+P1 REPRODUCED (rows 97-108). node work/p1.cjs, also run on Node 8.17.0 with byte-identical output:
+  PP 0.1.25 alone driver 3/3   r99-106: RED-P[0-23] screen[24-31] RED-P[32-55] screen[56-63] RED-P[64-87] screen[88-119]
+  PP 0.1.25 alone driver 4/4   r99-106: RED-P[0-23] screen[24-31] RED-P[32-55] screen[56-63] RED-P[64-87] screen[88-95] RED-P[96-119]
+  PP 0.1.26 alone driver 2/4   r99-106: RED-P[0-23] dark[24-31] RED-P[32-55] dark[56-63] unlit-P[64-87] dark[88-95] unlit-P[96-119]
+  PP 0.1.26 alone driver 3/3   r99-106: RED-P[0-23] dark[24-31] RED-P[32-55] dark[56-63] RED-P[64-87] dark[88-119]
+  PP 0.1.26 Off just after 1->0 r99-106: dark[0-119]   (0.1.25: screen[0-119]);  settled Off: screen[0-119] in both
+  "WORST over both seats, every max 1-4 and level 0-max: 24 px" for 0.1.25, 0e3f2c3 and 0.1.26 (0 px at level 0).
+  Condition: this is the strip. Above it PP paints the seat glyph in #ff303b on rows 13-96, x 42-119 (strip.js:62,
+  oe-icons.js:153-156). Its shape is read from the car's firmware at run time and is not in the repository, so the run
+  lengths in those rows cannot be produced here (a solid stand-in glyph gives 78 px). The other tool's shipped copies of the
+  heat icon (icons/hmi-heat-driver.png, -passenger.png, 84x84) have a longest opaque run of 13 and 14 px.
+
+P2 REPRODUCED. node work/p2to5.cjs (drawButton), and the real service pixmaps in p6/p8 show the same rows:
+  level 3 of 3   r99-104: RED-I[0-35] dark[36-41] RED-I[42-77] dark[78-83] RED-I[84-119]      longest red 36
+  level 2 of 3   r99-104: RED-I[0-35] dark[36-41] RED-I[42-77] dark[78-83] dim-I[84-119]
+  level 4 of 4   r99-104: RED-I[0-25] dark[26-31] RED-I[32-56] dark[57-62] RED-I[63-88] dark[89-94] RED-I[95-119]   26
+  level 1 of 1, or max undefined or 0   r99-104: RED-I[0-119]                                   120
+  level 0, any max: r97-108 screen[0-119] (nothing).  Rows 97-98 and 105-108 are never drawn by it.
+  Not in the statement: a maximum of two gives two 57 px segments (RED-I[0-56] dark[57-62] RED-I[63-119]); five gives 19-20 px.
+  In the service a seat's maximum is never missing: seats.js:57 starts it at 3, :70 sets 4 or 3, :106 only a non-zero value.
+  One is reached only through ClimateMaster reporting max 1 (p7 scenario J).
+
+P3 REPRODUCED as composition, other tool UNDER PP 0.1.25 (p2to5.cjs; p8.cjs with the real service on raw 0xB511 events):
+  IT 3/3 under PP 3/3: 120 px  r99-104: RED-P[0-23] RED-I[24-31] RED-P[32-55] RED-I[56-63] RED-P[64-87] RED-I[88-119]
+                               r105-106: RED-P[0-23] screen[24-31] RED-P[32-55] screen[56-63] RED-P[64-87] screen[88-119]
+  IT 3/3 under PP 3/4: 120 px; IT 3/3 under PP 4/4: 120 px (r99-104 ... RED-I[88-95] RED-P[96-119])
+  IT 2/3 under PP 2/3: 78 px   r99-104: RED-P[0-23] RED-I[24-31] RED-P[32-55] RED-I[56-77] dark[78-83] dim-I[84-119]
+  IT 1/3 under PP 1/3: 36 px;  IT k/4 under PP k/4, k=1..4: 26 px;  IT 1/1 under PP 1/1: 120 px;  IT 2/2 under PP 2/2: 57 px
+  CONDITION (finding f1): "PP four LEDs over its 3-of-3" needs PP to hold a maximum of four while the other tool holds
+  three for the same seat. See P7: on the same values both hold four and the composite is
+  real IT 4/4 UNDER PP 0.1.25 4/4: 26 px
+    r99-104: RED-P[0-23] RED-I[24-25] dark[26-31] RED-P[32-55] RED-I[56-56] dark[57-62] RED-I[63-63] RED-P[64-87] RED-I[88-88] dark[89-94] RED-I[95-95] RED-P[96-119]
+  real IT 3/4 UNDER PP 0.1.25 3/4: 26 px. So on a seat both tools read as four-level there is no band at any level.
+
+P4 REPRODUCED, other tool OVER PP:
+  over 0.1.25 3/3: r99-104 RED-I[0-35] dark[36-41] RED-I[42-77] dark[78-83] RED-I[84-119]; r105-106 RED-P[0-23] screen[24-31] RED-P[32-55] screen[56-63] RED-P[64-87] screen[88-119]
+  over 0.1.26 3/3: same r99-104; r105-106 RED-P[0-23] dark[24-31] RED-P[32-55] dark[56-63] RED-P[64-87] dark[88-119]   longest red 36
+  over 0.1.26 4/4 with IT 4/4: 26 px.  over either version with IT 1/1: r99-104 RED-I[0-119] = 120 px.
+
+P5 REPRODUCED while PP's strip is painted. Other tool UNDER PP 0.1.26:
+  IT 3/3 under PP 3/3   r99-106: RED-P[0-23] dark[24-31] RED-P[32-55] dark[56-63] RED-P[64-87] dark[88-119]   24 px
+  IT 3/3 under PP 4/4 and IT 1/1 under PP 1/1: PP's rows only, 24 px.
+  Exhaustive: PP heat on (level 1..max, max 1..4) over every other-tool button (max 1,2,3,4,5,none; level 0..max; pressed
+  or not): 440 composites, 0 differ from PP alone on rows 99-106, longest red run rows 97-108 = 24 px.
+  CONDITION (finding f4): at PP's settled Off the strip has zero alpha, so a button the other tool still draws there with a
+  level above 0 shows whole: "real IT (holds manual 3/3) UNDER PP 0.1.26 0/4 settled Off: 36 px
+  r99-104: RED-I[0-35] dark[36-41] RED-I[42-77] dark[78-83] RED-I[84-119]".
+
+P6 REPRODUCED. node work/p6.cjs: real service, demo mode, PP's own hideIterioSeatButtons (54ef8a6) on a private socket:
+  before: frame slot0@1055 slot1@1200 slot2@1540 slot3@1685 driver.wheel@20 driver.cool@222 driver.heat@864 passenger.cool@1844 passenger.heat@2486
+  before: claims 1055+140 1200+140 1540+140 1685+140 20+120 222+120 864+120 1844+120 2486+120
+  before: its pixmap at x 864 after three taps r99-104: RED-I[0-35] dark[36-41] RED-I[42-77] dark[78-83] RED-I[84-119]
+  PP request result: {"present":true,"changed":["driver.heat","passenger.heat"]}
+  after: frame slot0@1055 slot1@1200 slot2@1540 slot3@1685 driver.wheel@20 driver.cool@222 passenger.cool@1844
+  after: claims 1055+140 1200+140 1540+140 1685+140 20+120 222+120 1844+120 ; at x 864 null, at x 2486 null
+  after: stored show {"driver.wheel":"auto","driver.cool":"auto","driver.heat":"off","passenger.cool":"auto","passenger.heat":"off"}; seats true, wheel true, shortcuts true
+  second PP request: {"present":true,"changed":[]}
+  restart (same data file): frame and claims as "after"; stored show unchanged; PP request {"present":true,"changed":[]}
+  Node 8.17.0: strip.js climate.js iterio-seats.js service.js climate-worker.js parse; hideIterioSeatButtons with no
+  socket present returns {"present":false,"changed":[]}.
+  CONDITION (finding f2): only with the other tool's setting side = left (its default). See below.
+
+P7. Both derivations executed on the same raw values. node work/p7.cjs: seats.apply on the payload bytes; PP's real
+createNativeClimate fed the same payloads decoded to the member names climate-worker.js reads (byte positions as seats.js
+reads them; the firmware's real schema is not in the repository). Output, "level/max":
+  A manual 3/1            -> other tool driver 3/3, passenger 1/3 | PP driver 3/3, passenger 1/3
+  B AUTO 0/1, 2/3, 4/5    -> other tool 0/4 1/4, 2/4 3/4, 4/4 4/4 | PP the same
+  B AUTO 15/13 (none)     -> other tool 3/3, 3/3 (manual stage)   | PP no button, no button
+  C mode 3 from the start -> other tool 3/3, 3/3                  | PP no button, no button
+  D AUTO 3/4, mode notification 3 -> both 3/4, 4/4; 35 s later (PP re-reads its getters) -> other tool 3/4, 4/4 | PP no button
+  E AUTO, event 0x802B reached PP only: AUTO 4/3 -> other tool driver 3/3, passenger 2/3 | PP driver 4/4, passenger 3/4
+    the same event then reaches the other tool -> other tool 3/4, 3/4 | PP 3/4, 3/4
+  F event 0x802B reached the other tool only -> other tool 4/4, 3/4 | PP no button
+  G manual 2/15           -> other tool driver 2/3, passenger not shown | PP driver 2/3, passenger no button
+  H leaving and entering AUTO -> both tools switch 3 <-> 4 on the same event
+  I ClimateMaster max 3 and 4 -> both 3/3, 4/4;  J max 1 and 2 -> both 1/1, 2/2;  K max 0 and 5 -> other tool 1/3, 3/5 | PP no button
+  L both services send events: 0xB511 carries the seats, one ClimateMaster event without a seat arrives, then both zones
+    enter AUTO 4/3 -> other tool driver 3/3, passenger 3/3 [backend master, frozen] | PP driver 4/4, passenger 3/4
+  N (p7b.cjs) driver zone manual, passenger zone mode 3 -> other tool 3/3, 3/3 | PP driver 3/3, passenger no button
+ANSWER: with the same values delivered to both tools there is NO state where the other tool holds three and PP four
+while PP has a button (A, B, H, I, J). Two code paths give it:
+  E: the AUTO level 0x802B has no getter in the other tool (seats.js:45-46 GETTERS.legacy), so until that notification
+     reaches it, it shows the manual stage with max 3 (seats.js:68-70) while PP shows the AUTO level with max 4
+     (climate-worker.js:212-219). It ends with the first 0x802B event it receives.
+  L: any ClimateMaster event sets its backend to master (seats.js:86) and Climate 0xB511 events are then ignored
+     (seats.js:109); PP keeps following 0xB511 while ClimateMaster lists no heat zone (climate-worker.js:258-267).
+  Composite for E from the real service: "real IT (holds manual 3/3) UNDER PP 0.1.25 4/4: 120 px
+  r99-104: RED-P[0-23] RED-I[24-31] RED-P[32-55] RED-I[56-63] RED-P[64-87] RED-I[88-95] RED-P[96-119]"; under 0.1.26 4/4: 24 px.
+
+Composites after this commit with a red run of 60 px or more at a seat PP shows (p2to5.cjs, PP 0.1.26 in every state:
+level 0..max, max 1..4, Off settled and Off in the hold; other tool level 0..max for max 1,2,3,4,none, pressed or not; under
+and over): 1152 composites. Longest red run when the other tool holds a maximum of 3 or 4: 36 px. 88 composites reach
+60 px or more, every one 120 px, every one the other tool's own single-segment line (it holds max 1 or none, level 1):
+over PP in any PP state, or under PP only at PP's settled Off. Nothing else reaches 60 px. Finding f3.
+
+FINDINGS
+f1 important, documents. HANDOFF.md:17 ("This happens at three and at four LEDs, where the band was reported"),
+   HEATED-SEAT-DRAWING.md:31 ("join into one 120 px band at three and four LEDs"), memory/handoffs/seat-led-bar.md:11
+   ("(the reported picture)"). The band needs the other tool to hold THREE levels for the seat. The owner's seat takes four
+   taps before Off, so PP holds four; on the same values the other tool 0.5.0 holds four too (P7 B, I) and the composite
+   under 0.1.25 is 26 px runs, no band, at every level. A band at four LEDs exists only in P7 cases E and L, or with a
+   version of that tool not in the repository. For a three-level seat the band is real: 120 px at level 3, 78 px at level 2.
+f2 minor, guard. The request names the other tool's buttons by key, PP draws by fixed spot (strip.js:18 driver.heat 864).
+   With the other tool's setting side = right its keys sit at the opposite spots (overlays.js:304-310). p8.cjs, real
+   service, side right, PP showing only its driver seat (service.js:389,413 -> iterio-seats.js:64-73):
+     before: ... driver.wheel@2740 driver.cool@1844 driver.heat@2486 passenger.cool@222 passenger.heat@864
+     PP guard request for its shown seat [driver.heat]: {"present":true,"changed":["driver.heat"]}
+     after: frame ... driver.wheel@2740 driver.cool@1844 passenger.cool@222 passenger.heat@864 ; claims ... 864+120
+     other tool at x 864 (PP driver seat spot): image 9 still drawn and claimed; at x 2486 (PP shows nothing there): nothing
+     other tool passenger.heat 3/3 UNDER PP 0.1.26 driver.heat 0/3 settled Off: 36 px (its three segments in PP's seat)
+     other tool passenger.heat 3/3 OVER PP 0.1.26 driver.heat 1/3: r99-104 its three segments, r105-106 PP's one LED
+   PP shows one seat only in states such as P7 G and N. When PP shows both seats both keys go off and side does not matter.
+   No test sets side (grep of tests/seat-iterio-ownership.cjs and tests/overlays-service-start.cjs: none).
+f3 minor, red run. See the 88 composites above: a seat for which the other tool holds a maximum of one shows its 120 px
+   line whenever its button is still drawn over PP, or under PP at settled Off. Its button is still drawn while PP shows
+   the seat in these cases: f2; a reply without settings.show (iterio-seats.js:18-20 throws, nothing is switched off);
+   for up to 5 s after the button is turned on again in that tool (overlays.js:742-746, service.js:601).
+f4 minor, statement P5 / HEATED-SEAT-DRAWING.md:32 "A painted strip is opaque, so nothing under it can show": true for
+   the painted strip only. At PP's settled Off the other tool's line shows whole when it holds a level above 0 at that
+   spot (P7 E: it shows the manual stage while PP shows the AUTO level 0; f2). Longest red 36 px on a three-level seat.
+f5 minor, what is drawn when PP has no button. The stored off survives the other tool's restart (P6) and nothing in
+   54ef8a6 turns it back on. In P7 D and C PP removes its seat button (AUTO mode byte reads 3) while the other tool would
+   still hold 3/4 and draw it: after the guard has acted, neither tool draws a heat button at that seat.
+   README (tools/pp-data-overlays/README.md:58) says it leaves "any seat it does not show alone".
+f6 minor, documents. HANDOFF.md:15 and HEATED-SEAT-DRAWING.md:30 say the longest red run PP draws "at a seat" is 24 px.
+   Established for the strip rows only (P1). The red glyph on rows 13-96 comes from the car's firmware.
+
+EXAMINED AND FOUND CLEAN
+- PP 0.1.26 strip: 120 px wide, rows 99-106, opaque whenever heat is on and during the Off hold; same x and width as the
+  other tool's button (864, 2486; 120), and its rows 99-104 lie inside PP's rows. No other-tool pixel shows through a
+  painted strip in any of 440 composites.
+- No composite of the two tools after this commit exceeds 36 px of red on a seat with three or four levels, in either
+  stacking order, with or without the guard.
+- PP's request against the real 0.5.0 service: removes exactly the two seat-heat images and their two claims, keeps the
+  four shortcuts, the wheel and both ventilation buttons, stores show off for the two keys only, repeat is a no-op,
+  survives restart.
+- PP picture code runs on Node 8.17.0 with the same output as Node 22.
+NOT EXAMINED: the real renderer (stacking order, premultiplied or straight blending of translucent pixels; every pixel
+compared here in rows 99-106 is opaque); the car's firmware glyph and schema; any other version of the other tool.
+## review2:tests-docs
+Lens: tests and documents of 54ef8a6 (diff 0e3f2c3..54ef8a6). Read-only review; everything ran in
+/tmp/claude-0/s/476802446402/scratchpad/review2-tests-docs (source = git archive of 54ef8a6, identical to the working
+tree: diff -rq empty). Scripts: mut/run.cjs, mut/mutants.cjs, mut/mutants2.cjs, mut/runpy.cjs, exp/e1..e6.
+
+BASELINE
+- node --test tests/*.cjs: 251 pass / 0 fail on Node 22.23.5 and on Node 24.24.0.
+- python3 -B tests/test_store_package.py: OK. python3 -B tools/dev/replay-regressions.py: 32 suite runs passed.
+- node tools/dev/seat-composition.cjs <iteriodev-overlays 0.5.0>: "removed both heat buttons from its frame and kept the
+  other seven images."
+
+T1 MUTATION (one mutant at a time, fresh copy, all 251 node tests; survivors also against both Python checks)
+75 mutants: service.js 41, iterio-seats.js 7, climate.js 8, strip.js 17, check-seat-frame.cjs CLI 2. 61 killed, 14 survive.
+All 14 survivors: 251/251 node, store-package exit 0, replay 32 suite runs passed.
+Survivors and what each breaks:
+ S24 service.js:478 "controller.status(status);" removed -> the strip status never reaches the controller; the Settings
+     view keeps render:'connecting' ("Connecting to the renderer", package/renderer/overlays.js:28-33,147) for ever.
+     The same hole existed at 0e3f2c3 (passing () => {} instead of controller.status there: 233/233 pass). This commit
+     rewrote the line and its new strip double captures onStatus (tests/overlays-service-start.cjs:413-414) but never
+     looks at the view.
+ S33 service.js:409 guard also at 'connecting'; S37 guard at every reported status except 'restart-needed'
+     ('connecting', 'unavailable', 'unsupported') -> the other tool's seat button is switched off while PP cannot show
+     its own. The tests use only '' (never reported), 'ready' and 'restart-needed' (overlays-service-start.cjs:449,469).
+ S09 service.js:409 "|| !shownSeats.length" removed -> guard calls the request with []. S40 service.js:389 shownSeats
+     from HEAT_KEYS -> guard asks for 'driver.wheel' too. The real module rejects both:
+       node -e hideIterioSeatButtons([]) -> rejects: Seat setup requires supported heated-seat buttons
+       ['driver.heat','driver.wheel']   -> rejects: Seat setup requires supported heated-seat buttons   (iterio-seats.js:27-29)
+     so with S40 on a car with a heated wheel no seat button would ever be switched off, and with S09 a warning is
+     logged on every start. The double in guardedService (overlays-service-start.cjs:417-421) accepts any key list and
+     no guard test reports a wheel heater.
+ S10 service.js:410 "guardAgain = true" dropped, S22 service.js:420 rerun dropped -> a seat that appears while a check
+     is running waits for the next 5 s tick. No test makes a seat appear during a running check.
+ K01 check-seat-frame.cjs:104 "max: 4" (ignores /N), K02 :93 regex without (\/[1-4])? -> the CLI form 2/3, 0c/3 the
+     runbook now documents is not run by any test (grep: no test spawns the CLI). Run by hand (exp/e4-cli.cjs) it
+     works: 2/3 exit 0, 2 on the same frame exit 1 "expected RGB 54,54,54, got 1,4,8", 0c/3 exit 0, 4/3 exit 1, 2/5 usage.
+ S03 service.js:391 guard on every heat publish: extra requests only. S11 :410 no guarding flag: the seatWork queue
+     already serialises. T09 strip.js:209 asked starts true, T12 strip.js:131 asked follows heatPending: same pixels in
+     every state the tests or the manager can reach. T11 strip.js:281 hold also for the wheel: the wheel painter ignores
+     the cover flag, pixels identical. These five are equivalent or harmless.
+Killed (examples of the assertion that caught them): S01/S04 "a seat that appears later is handled at once"; S02/S35
+ "only the seat shown here is switched off there"; S05/S28/S41 "the request from Settings waits its turn"; S06 "the check
+ keeps running after a failure"; S07 "a stopped service asks nothing"; S12-S14 isReady; S15-S20 logging once; S30/S32
+ "the check repeats every five seconds"; S26/S27 requestOpen wiring; S36 shortcut answer; I01-I03 "/Unexpected reply/";
+ I04-I07 "another version ..."; C01-C07 pending per seat and 6.9 s / 7.0 s; T03/T05/T06 "still painted 4 s after the
+ tap"; T07/T08 "the new surface starts with the strip still painted"; T10 "answer other than true"; T13-T16.
+0e3f2c3 production files (service.js, iterio-seats.js, climate.js, strip.js) under the 54ef8a6 tests: 239 pass, 12 fail:
+ - a seat surface replaced after a silent renderer keeps the strip painted through Off => the new surface starts with the strip still painted
+ - a seat surface replaced while its heat request is open starts with the strip painted => the car has not answered, so the strip is still painted 4 s after the tap
+ - the service tells the strip whether a seat tap was sent to the car => requestOpen is not a function
+ - the service keeps the other overlay tool off every seat button it shows itself => only the seat shown here is switched off there
+ - a seat that goes away during a check is not switched off in the other tool => allowed is not a function
+ - a failing seat button check is reported once and tried again => the check keeps running after a failure
+ - the Settings button waits for a running seat button check instead of failing => the automatic check is under way
+ - the manager says which seat has a heat request with the car ... => manager.pending is not a function
+ - another version of the other tool is handled ... => Unexpected reply from IterioDev Overlays
+ - a tap the car never answers keeps the strip painted until the request is given up => climate.pending is not a function
+ - a tap the car answers late stays painted until the answer is drawn => 4.8 s after the tap: driver covered Off has a continuous red line at screen row 939
+ - a tap the car refuses lets the strip go after the hold => climate.pending is not a function
+ (the last one and "never answers" fail in the fixture call, before any pixel is compared.) New tests that also pass on
+ the old code, as intended: three "seat tap that ... leaves the strip clear", the wheel press, "a status without
+ per-button choices", "a seat hidden for a wake", "at least 3.2 s after the Off report", "after the hold a settled Off".
+
+T2 HONESTY OF THE DOUBLES
+- Real chain run (exp/e2-real-chain.cjs; the same file with Node 8 helpers on Node 8.17.0 for PP and for the other tool):
+  real service.js guard + real iterio-seats.js (socket path redirected only) + real IterioDev Overlays 0.5.0 in demo
+  mode with its own defaults:
+    other tool frame images [1,2,3,4,5,6,7,8,9]  <- defaults: 7 = driver.heat, 9 = passenger.heat drawn
+    PP strip not ready: no request to the other tool
+    [1,2,3,4,5,6,8,9]  <- PP shows driver seat and wheel: only driver.heat gone, wheel (5) and passenger.heat (9) stay
+    its own app sets driver.heat 'on' -> [1..9] -> PP 5 s check -> [1,2,3,4,5,6,8,9]
+    passenger seat appears in PP -> [1,2,3,4,5,6,8] at once
+    journal: "switched off IterioDev seat buttons: driver.heat" x2, "...: passenger.heat" x1; no line on unchanged checks
+  So the service double and the endpoint double agree with the real 0.5.0 server for hello, get, set, echo to all clients.
+- Where the doubles are more permissive than the real thing:
+  a) strip double: stripStatus('ready') stands for "PP's seat button is on the screen". Real strip (exp/e1):
+       t+0 ms: strip status -> connecting / t+1000 ms: strip status -> ready / t+15400 ms: seat surface show(true)
+     'ready' is reported at the renderer handshake, 14.4 s before the first show in this run, and stays 'ready' through
+     every 15 s wake gate (strip.js:181-195, 227-231, 340-347). The test messages "until this one has its own on
+     screen" (:446) and "while this tool cannot show its own buttons" (:472) describe the double.
+  b) hideIterioSeatButtons double accepts [] and 'driver.wheel' (see S09, S40).
+  c) tests/seat-iterio-ownership.cjs:137 labels an invented status "version: '0.7.9'" ({settings:{climate:true,
+     show:{2 keys}}}). The real 0.7.9 (upstream commit ffc5569, the one docs/HANDOFF.md:49 links; fetched read-only
+     into upstream079/, read, not run) builds the same status as 0.5.0: overlays.js:814-818 { settings, slots, car:{
+     seats:{driver:{heat,cool},passenger:{...}}, ...}, shift, notice }, SETTINGS.show with all five keys (:91-92), set ->
+     mergeSettings/save/redrawAll/push (:831-834). The 0e3f2c3 parser accepts that shape too. The repository holds one
+     version of the tool (0.5.0, one commit). "The rest of the status differs between versions" (iterio-seats.js:17,
+     seat-iterio-ownership.cjs:136) and "so other versions of that tool work" (seat-led-bar.md:12) rest on no version read.
+  d) worker double: report() sends { done, snapshot, revisions } in one message; the real worker sends snapshot and
+     done as two messages, snapshot first (climate-worker.js:677-701). Same manager state after both; not a defect.
+- Literal expectations: checked 3.1 s / 3.9 s, 4.8 s, 6.9 s / 7.0 s, 2.8 s, 5000 ms, alpha 153/0/255, exact journal
+  strings, exact request lists. No new assertion computes its expectation with the code under test (seat frames go
+  through tests/support/check-seat-frame.cjs).
+
+T3 DOCUMENTS AGAINST CODE AND GIT
+Wrong or stale (each is a line 54ef8a6 added):
+ 1 docs/HANDOFF.md:31 "Only the 0.1.25 suite used a clean background throughout." The 0.1.22 suite (81e5f49) did as well:
+   tests/seat-fourth-tap.cjs, seat-climate.cjs and overlay-strip-recovery.cjs are byte-identical at 81e5f49 and 3a02988
+   (git diff --quiet), and the only red painted in the 0.1.22 test tree is the checker's negative controls
+   (seat-fourth-tap.cjs:74-78, painted over the finished composition).
+ 2 docs/HANDOFF.md:31 "None of them ran the other tool's seat button under or over PP's." and :123 "no test before
+   0.1.26 ran a second tool's seat button in the same spot." 0.1.23 (52b2f8e) and 0.1.24 (4b859b3)
+   tests/seat-composed-repair.cjs:55-66 competingIndicator(trim, true): "Measured geometry of the independent Iterio 3/3
+   indicator": fillRect(0,99,120,6,'#010408') + three 36 px '#ff3031' segments at x 0, 42, 84 (exactly what the real
+   drawButton gives, exp/e3), composed under PP's frame on every tap (:122, check(next, underlays)). 0.1.22 (81e5f49)
+   tools/dev/seat-composition.cjs:22-30,91-95 cut the other tool's real drawButton out of overlays.js and composed it
+   under and over PP's painter, and docs/HANDOFF.md at 81e5f49 line 9 already records "PP at four over a fully lit
+   three-stage Iterio indicator also reproduces the band in both seats ... A fixed three-stage underlay can already
+   bridge the upper rows at PP level three." At 54ef8a6 no test draws the other tool's button: seat-led-strip.cjs:65-66
+   holds one fillRect(0, 99, 120, 6, '#ff3031') line, and tools/dev/seat-composition.cjs compares image ids only.
+ 3 docs/HANDOFF.md:17 "This happens at three and at four LEDs, where the band was reported." Recorded reports: 7bbf5aa
+   "a solid red line on both seats at the fourth tap", 81e5f49 "at full heat", and line 29 of the same file "whenever
+   the heat level changed". None names three LEDs. exp/e3 (real drawButton under PP 0.1.25 LEDs, row 101):
+     other tool max 3: PP level 1 -> 36 px, 2 -> 78 px, 3 -> 120 px, 4 -> 120 px; row 105 -> 24 px
+     other tool max 4: every level 26 px;  other tool max 1: every level 120 px
+   The geometry in the sentence is right; "where the band was reported" is not what the record says.
+ 4 "once its own seat buttons are up": docs/HANDOFF.md:7, docs/HEATED-SEAT-DRAWING.md:34, tools/pp-data-overlays/
+   README.md:58. The trigger is strip status 'ready' (service.js:409, 476-479), reported before the surface is shown
+   (T2 a). README.md:58 "It leaves ... any seat it does not show alone": true at the moment of a check only. PP writes
+   only 'off' (iterio-seats.js:69-70) and never restores; exp/e6: after PP showed both seats and then lost its heat
+   report and its renderer, the other tool still shows [1,2,3,4,5,6,8], stored driver.heat/passenger.heat 'off'. So in
+   every period of "When PP has no seat button on the screen" (HEATED-SEAT-DRAWING.md:36-46) neither tool has a seat
+   button, which that section does not say. Test message :465 "a seat this tool no longer shows is left to the other tool".
+ 5 tools/pp-data-overlays/README.md:58 "Hide IterioDev seat buttons does the same on request": the button asks for both
+   seats whatever PP shows (service.js:487 hideSeats(SEATS, isCurrent); isCurrent has no key; the test at
+   overlays-service-start.cjs:555 expects [[driver], [driver, 'passenger.heat']] with only the driver shown) and
+   writes no journal line (service.js:486-491).
+ 6 memory/handoffs/seat-led-bar.md:31 lists a critic under review:* in the log; the log at 54ef8a6 has no such section
+   (added by 686dcde). Stale by one commit only.
+Checked and correct:
+ - 3200 ms hold ended by the 800 ms timer = 3.2 to 4.0 s (strip.js:27,129-133,350-368; test at 3.1 s and 3.9 s); request
+   open until done or 7000 ms (climate.js:36-40,89,130); 15 s start/wake gate, wake = clock back or +10 s (strip.js:49-51,
+   109,340-347); glyph retry 5 s doubling to 300 s (service.js:33,441-448); 6.5 s heartbeat, 5 s restart (climate.js:7,61);
+   4 s frame ack replacement (strip.js:17,337); 5 s guard interval (service.js:601); journal string (service.js:414);
+   three Settings answers (service.js:488-490); app surface rows 76-839 (package/renderer/pages.js:10).
+ - exp/e5: PP 0.1.26 longest red run at a seat = 24 px over all levels 0..max, max 1..4; one-level wheel bar red at
+   screen x21-138 on rows 940-943 and x22-137 on rows 939 and 944 (117 px wide rounded bar), as the documents say.
+ - Other tool 0.5.0: opaque #010408 backing rows 99-104, 3 x 36 px, 4 x 25/26 px, 1 x 120 px; seat buttons drawn with
+   its defaults in demo mode (exp/e2, e3).
+ - History: 0.1.20 dim blocks, gaps and Off clear; 0.1.21/0.1.22/0.1.25 lit LEDs only; 0.1.23/0.1.24 saved trim sample;
+   0.1.16/0.1.17 dark rectangle at Off; 0.1.18 #010408 six-row fill with #363636 positions; "0.1.20 shipped with that
+   check failing and disclosed" (3631381 HANDOFF line 13); "A black backing, dim blocks at Off" (3631381); "black line
+   across the remaining positions" (3a02988); through 0.1.25 only the Settings button hid the other tool's buttons.
+ - Not on main: origin/main = 3a02988 (0.1.25). 10 read:* sections, 5 review lenses + 2 verifiers in the log; 60 deployed
+   .js files; 32 replay suite runs; 251 tests on both Node versions; relative links and the WORKFLOW anchor exist.
+Not verifiable from the repository: "Two teams read every file", the state of the Store repository.
+
+T4 OWNER'S RULE (search of SRC: docs, READMEs, comments, test titles and messages, Settings strings)
+- No sentence in the documents or deployed code says BMW, the HMI or another party controls the seat button or that it
+  cannot be controlled. Sentences that state an unknown and are not violations: HEATED-SEAT-DRAWING.md:32 ("What the
+  head unit shows at these rows ... has not been checked on the car"), :34 and HANDOFF.md:18 (stacking order and
+  doubly claimed touch unknown).
+- One place in a file this commit edited still names the pixels under the seat, strip rows included, as the factory
+  HMI's: tests/seat-climate.cjs:55-60 function factoryTrim() "// Model a charcoal footer with a blue highlight on part of
+  the underlying HMI." (gradient rows 97-112), and :146 'surface margins leave factory touch routing alone'. Both
+  lines predate the commit (34b515f, 1a08e1c).
+- strip.js:200 "Climate Menu and temperature controls belong to the HMI" is about other controls.
+
+T5 VERSIONS AND PACKAGING
+- mgu-app.json 0.2.48, package/package.json 0.2.48 (requires pp-data-overlays 0.1.26), npm-shrinkwrap 0.2.48,
+  rhmiData/application.json 0.2.48, component.json 0.1.26, both READMEs, built catalog.json: consistent.
+- build.py --out: pp-data-overlays@0.1.26.tgz holds 27 files + unit + drop-in + component.json; service.js,
+  iterio-seats.js, climate.js, strip.js byte-identical to the source (cmp); no test, dev tool, document or .cjs in it;
+  the app archive (75 entries) has none either.
+- Node 8.17.0 --check: 60/60 deployed .js under src, package, tools/pp-data-overlays; 24/24 in the companion archive;
+  43/43 in the app archive. The guard and the request ran on Node 8.17.0 against the real other tool (T2).
+
+NOT EXAMINED: the real renderer and its client library; the car; any installed version of the other tool other than by
+reading upstream 0.7.9's overlays.js; the production logic beyond the lines needed to judge tests and documents.
+## review2:verify-1
+Second-round verifier, 2026-12-11. Commit under review 54ef8a6 (diff from 0e3f2c3). Repository read only; everything ran in
+/tmp/claude-0/s/476802446402/scratchpad/review2-verify-1 (source = copy of apps/pp_engine_preview/source, iteriodev-overlays =
+copy of tools/iteriodev-overlays 0.5.0, old = "git archive 3a02988" for PP 0.1.25, h = my scripts). Node 22.23.5; Node 8.17.0 where said.
+Baseline in the scratch copy: node --test tests/*.cjs -> 251 pass, 0 fail; test_store_package.py OK; replay-regressions.py exit 0.
+
+Harnesses (h/):
+  it.cjs      starts the REAL other tool (overlays.js, OVERLAYS_SEAT_DEMO=1, private OVERLAYS_CTL socket). Stand-ins: the renderer
+              client (records every frame op as [image id, x], every claim list, show, pixels) and hmictl ("ok 20 4" to ctx only).
+  svc.cjs     runs the REAL PP service.js + REAL strip.js + REAL iterio-seats.js. Stand-ins: renderer client (handshake after 50 ms,
+              acknowledges each frame), climate manager (the scenario gives the heat reports), glyph scan, PP's own control socket.
+              The only change to the request to the other tool is options.socketPath. Real timers, real 15 s start hold.
+  stripfx.cjs the REAL strip.js with a clock the scenario advances and a display that keeps frames as pixels.
+  compose.cjs pixels: the other tool's real drawButton (its source compiled unchanged except the last line, which starts the
+              service) and PP's real strip frames, composed over an opaque background in both stacking orders.
+
+### guard/f1 and two-tools-picture/f2 (same defect) - CONFIRMED, introduced by this commit
+h/side.cjs (real other tool, real hideIterioSeatButtons), Node 22 and again with both programs on Node 8.17.0, same output:
+  side=left  PP shows driver.heat (x 864): after: other tool at 864 draws nothing; at 2486 passenger.heat          (correct)
+  side=left  PP shows passenger.heat (2486): after: other tool at 2486 draws nothing; at 864 driver.heat           (correct)
+  side=right before: driver.wheel@2740 driver.cool@1844 driver.heat@2486 passenger.cool@222 passenger.heat@864
+  side=right PP shows driver.heat (x 864): request ["driver.heat"] -> changed ["driver.heat"]
+             after: other tool at x=864 draws passenger.heat, claims true; PP draws there: true   <== both tools on this seat
+                    other tool at x=2486 draws nothing; PP draws there: false                     <== switched off where PP shows nothing
+  side=right PP shows passenger.heat (2486): after: other tool at x=2486 draws driver.heat, claims true; PP draws there: true
+  side=right PP shows both: both off (correct)
+h/s-side-svc.cjs, through the real service, side right, PP shows driver.heat only, 16.5 s:
+  requests 0.07 s ["driver.heat"] changed ["driver.heat"]; 5.02, 10.02, 15.02 s changed []
+  journal "switched off IterioDev seat buttons: driver.heat"
+  x=864: other tool draws passenger.heat, claims true | PP shows and claims: true
+  x=2486: other tool draws nothing | PP shows and claims: false
+Path: PP spots are fixed by key, strip.js:18 (driver.heat 864, passenger.heat 2486). The other tool swaps the two seats' spots
+when settings.side is 'right', overlays.js:304-309 (spotSeat, spot), used at :321 (buttons) and :477-478 (claims). PP matches by
+key name only: iterio-seats.js:66-70; the guard passes shownSeats, service.js:413. settings.side is in the same reply PP already
+parses (overlays.js:739 status() carries settings) but iterio-seats.js:14-22 keeps only settings.show.
+PP can show one seat for good: each key is selected on its own, climate-worker.js:247-270 (select), and needs its own glyph,
+service.js:385-389.
+Picture when that happens (h/s-pictures.cjs C, the other tool 3/3 at PP's seat, PP 0.1.26):
+  PP 0/4 settled Off: row 101 red 0-35 42-77 84-119 in both stacking orders (three 36 px segments, 720 of 960 strip pixels differ from PP alone)
+  PP 0/4 during the hold, PP 1/4, PP 4/4, other tool UNDER PP: 0 of 960 strip pixels differ from PP alone
+  the same, other tool OVER PP: row 101 red 0-35 42-77 84-119 at every PP level
+No test sets side (grep "side" in tests/seat-iterio-ownership.cjs and overlays-service-start.cjs: none).
+Smallest fix: in iterio-seats.js take settings.side from the reply; when it is 'right', act on the other seat's key
+(driver.heat <-> passenger.heat) for the read, the set and the confirmation. One test with side right and one PP seat.
+
+### guard/f3 - CONFIRMED as a code path, introduced by this commit; the trigger on the car is not established
+h/s-closed.cjs closed | control (real service, real other tool, both PP seats shown):
+  [closed]  16.63 s after 'closed' on the shortcut surface only: PP shows 864: true, 2486: true, shortcut 1132: false
+  [closed]  17.13 s other tool seat buttons turned on again (its own socket): at 864 driver.heat claims true, at 2486 passenger.heat claims true
+  [closed]  33.14 s 16 s later: unchanged, PP still shows 864 and 2486; guard requests in these 16 s: 0
+  [control] same steps without 'closed': 16 s later the other tool draws nothing at 864 and 2486; guard requests: 3; second journal line at 20.04 s
+Path: strip.js:235 'closed' -> control.status 'restart-needed' for that control only (:213-219; setVisible hides only it);
+strip.js:119-125 report() gives the first non-ready status of ANY control; service.js:476-479 stores it; service.js:409 returns
+unless it is 'ready'. Nothing brings a 'restart-needed' control back (stalled(), strip.js:332-335, returns false for a hidden
+control), so the guard stays stopped until a new READY from the renderer.
+Limits: needs (1) the renderer to close one PP surface while it keeps the seat surfaces, which cannot be read from the
+repository (renderer and client are not in it), and (2) the other tool's button to be switched on again afterwards (the
+stored choice is 'off' from the first check). Shorter cases of the same gate: any surface 'connecting' or 'unavailable'
+(a shortcut added, a surface replaced after a stall) stops the check until that surface is ready.
+Smallest fix: gate each seat on its own surface (strip reports which seat surfaces are ready) instead of the whole-strip status.
+
+### guard/f5 - CONFIRMED (documents), introduced by this commit; one of its three citations is refuted
+h/s-button.cjs (real service, real other tool):
+  PP shows no seat: automatic checks [] -> other tool at 864 driver.heat, at 2486 passenger.heat
+    Settings button: "IterioDev seat buttons hidden", request keys ["driver.heat","passenger.heat"]; after: nothing at 864, nothing at 2486
+  PP shows driver.heat only: automatic checks [["driver.heat"],["driver.heat"]] -> at 864 nothing, at 2486 passenger.heat
+    Settings button: request keys ["driver.heat","passenger.heat"]; after: nothing at 864, nothing at 2486
+  (service.js:487 passes SEATS, not shownSeats)
+h/s-boot.cjs: other tool seat buttons off 0.11 s after PP start (request at 0.07 s); PP show events
+  [15.22 show 1132 true] [15.22 show 864 true] [15.23 show 2486 true]. So the guard acts about 15 s before a PP seat button is
+  visible (strip.js:109 bootUntil, :182; status 'ready' comes from the handshake, :221-231). Same after a wake: beginWake
+  (:340-348) hides the surfaces for 15 s and leaves the status 'ready'.
+Wrong sentences: tools/pp-data-overlays/README.md:58 "Once its own seat buttons are up" and "does the same on request";
+docs/HEATED-SEAT-DRAWING.md:34 and docs/HANDOFF.md:7 "once its own seat buttons are up".
+Refuted part: memory/handoffs/seat-led-bar.md:22 speaks of the automatic enforcement only ("only for seats PP shows, only while
+PP's strip is ready"), which is what the code does.
+
+### tests-docs/f4 - DUPLICATE of guard/f5
+Its defect is the same sentence ("once its own seat buttons are up" against the 'ready' gate; timings above). Its second point,
+that the switch-off stays, is true (h/s-button.cjs: PP shows no seat for 6 s -> other tool still draws nothing, stored
+driver.heat/passenger.heat 'off'; iterio-seats.js:69-70 writes only 'off') and HEATED-SEAT-DRAWING.md:34 says it ("The choice
+is stored by that tool"). Test messages overlays-service-start.cjs:446 and :477 say "on screen" / "with the buttons" for what is
+the 'ready' status; they go with the same rewording.
+
+### strip-request/f2 - REFUTED as a defect (real behaviour, intended, documented, not from this commit)
+h/s-inflight.cjs (real strip):
+  keep-alive acknowledged: tap -> frames submitted by the tap: 1 (painted, dark 960)
+  keep-alive NOT yet acknowledged: tap sent to the car, request open; frames submitted by the tap: 0; on screen clear
+    car confirms 1/4 before the acknowledgement: frames submitted 0; on screen clear
+    acknowledgement arrives: next frame submitted at once; on screen painted (dark 192, red 192 = 1 LED, gray 576, clear 0)
+  never acknowledged: after 4.8 s surfaces opened 2, first closed; replacement after its handshake: on screen painted (dark 960)
+Path: strip.js:140 (one frame in flight at a time), :242-250 (the acknowledgement submits the waiting frame), :357-362 (stall
+replacement carries hold and open request, this commit's item 4). The line at :140 is :137 at 0e3f2c3, unchanged.
+HEATED-SEAT-DRAWING.md:18 states it: "It goes up with the first frame the display accepts after the tap or the report."
+A display that has not acknowledged a frame cannot be given another one in any state; nothing is stuck. No measurement of the
+real acknowledgement time exists in the repository, and the reporter gives none.
+
+### two-tools-picture/f4 - REFUTED as a separate defect
+The picture is real (C above: three 36 px segments at settled Off when the other tool still draws there) but needs the other
+tool's button to be still on, which is guard/f1 or guard/f3. The cited document does not claim more than the code does:
+HEATED-SEAT-DRAWING.md:32 "A painted strip is opaque, so nothing under it can show", :46 "A seat button that is on the screen
+has a clear strip at settled Off", README.md:60 "Nothing under a painted strip can show through it". That is the wording the
+finding asks for.
+
+### two-tools-picture/f6 - REFUTED
+The finding says the glyph's shape is not in the repository. It is. oe-icons.js:14-18 and :107-108 accept only an 84x84 alpha
+plane whose SHA-256 is one of three fixed values. h/glyph.cjs:
+  iteriodev-overlays/icons/hmi-heat-driver.png    alpha sha256 76e2f678...6247 = the value required for driver.heat: true
+  iteriodev-overlays/icons/hmi-heat-passenger.png alpha sha256 59c2093f...c4ad = the value required for passenger.heat: true
+  longest horizontal run, driver: alpha>0 18 px, alpha>=128 13 px; passenger: alpha>0 15 px, alpha>=128 14 px
+h/s-pictures.cjs A, real strip with those planes, both seats, max 1-4, every level, painted and settled, whole 120x120 surface:
+  0.1.25: worst red run 24 px (row 99); worst in the glyph rows 0-96: 12 px (row 75)
+  0.1.26: worst red run 24 px (row 99); worst in the glyph rows 0-96: 12 px (row 75)
+So "the longest red run at a seat is 24 px" (HEATED-SEAT-DRAWING.md:30, HANDOFF.md:15) holds for the glyph too.
+
+### tests-docs/f2 - CONFIRMED, introduced by this commit (its tests)
+Three mutants of service.js, each in its own copy, all three suites run:
+  m1 line 409: guard also runs at 'connecting', 'unavailable', 'unsupported'   -> 251 pass 0 fail; store test OK; replay exit 0
+  m2 line 409: "|| !shownSeats.length" removed                                  -> 251 pass 0 fail; store test OK; replay exit 0
+  m3 line 389: shownSeats = HEAT_KEYS.filter(...) (driver.wheel included)       -> 251 pass 0 fail; store test OK; replay exit 0
+Real request module (h/s-wheel.cjs): hideIterioSeatButtons([]) and (["driver.heat","driver.wheel"]) both throw
+"Seat setup requires supported heated-seat buttons" (iterio-seats.js:27-29).
+m3 against the real other tool, car with a heated wheel, 11 s: every request ["driver.heat","passenger.heat","driver.wheel"]
+-> that error; other tool at 864 driver.heat, at 2486 passenger.heat (never switched off). The unmutated service in the same
+run: both off at 0.07 s. The double at tests/overlays-service-start.cjs:417-421 accepts any key list; the guard tests use only
+'', 'ready', 'restart-needed' (:449, :469, :475) and never report driver.wheel. The behaviour at this commit is right; the
+tests do not hold it.
+Smallest fix: in guardedService reject key lists the real module rejects; report driver.wheel in the first guard test; assert
+no request at 'connecting', 'unavailable', 'unsupported', and none with the strip ready and no seat.
+
+### tests-docs/f6 - CONFIRMED, introduced by this commit
+h/s-pictures.cjs B, the other tool's real drawButton under PP 0.1.25, row 101, longest red run:
+  other tool max 3: 1 LED 36 px | 2 LEDs 78 px | 3 LEDs 120 px | 4 LEDs 120 px
+  other tool max 4: 26 px at every level
+  other tool max 1: 120 px at every level
+Recorded reports: HANDOFF.md:29 (this commit) "a full-length red bar across the four LEDs whenever the heat level changed";
+at 7bbf5aa HANDOFF.md "a solid red line on both seats at the fourth tap"; at 81e5f49 the photo at full heat. Four LEDs is
+recorded; three LEDs is in no record, and "whenever the level changed" covers one and two LEDs, where this picture gives 36 and
+78 px. HANDOFF.md:17 "at three and at four LEDs, where the band was reported" claims a match the records do not carry. The same
+clause is in memory/handoffs/seat-led-bar.md:11 ("the reported picture").
+Smallest fix: "at three and at four LEDs. The photo was at full heat. The 0.1.25 report said every change of level, which this
+picture covers only if that tool holds a maximum of one."
+
+### tests-docs/f8 - REFUTED
+tests/seat-climate.cjs:55-60 factoryTrim() and its comment name the background the test puts under the overlay; :146 is about
+touches at local rows 12 and 107, outside PP's own claim (13-106). Neither says that anyone else decides the pixels of the seat
+button or that they cannot be decided here; the test goes on to require PP's own pixels over that background. The documents of
+this commit say the same about what lies underneath (HEATED-SEAT-DRAWING.md:32 "What the head unit shows at these rows ... has
+not been checked on the car"). Lines are from 34b515f and 1a08e1c, not from this commit. A rename is a matter of wording.
+
+### Examined and found clean
+- climate.js pending(key) and strip.js heatPending / carried hold: behave as described in every run above (painted during an
+  open request, replacement keeps the hold).
+- Both seats shown, side left or right: the guard switches off exactly the two heat buttons, keeps the other three images.
+- iterio-seats.js on Node 8.17.0: the request, the set and the confirmation ran against the real other tool on Node 8.
+- Guard with a heated wheel on the unmutated service: requests name the two seats only.
+- Repository after my work: git status shows only this log file modified.
+## review2:verify-2
+
+Second-pass check of ten reported findings against commit 54ef8a6 (2026-12-11). Nothing in the repository was changed except this appended section. Everything ran in /tmp/claude-0/s/476802446402/scratchpad/review2-verify-2 (copies: source = 54ef8a6 tree, old = 0e3f2c3, v0125 = 3a02988, v0122 = 81e5f49, iteriodev-overlays = the other tool 0.5.0; scripts in harness/ and work/). Baseline in the scratch copy on Node 22.23.5: node --test tests/*.cjs 251 pass 0 fail; test_store_package.py OK; replay-regressions.py rc 0.
+
+Method. harness/lib.js loads the real service.js the way tests/overlays-service-start.cjs does (vm, car-only modules stubbed) but with the REAL iterio-seats.js pointed at a private socket and a REAL unix socket for Settings, and starts the other tool's real service in demo mode as tools/dev/seat-composition.cjs does. The app side is the real package/data/overlays.js class.
+
+Verdicts: guard/f2 confirmed, guard/f4 confirmed, strip-request/f1 confirmed, two-tools-picture/f1 confirmed, two-tools-picture/f3 refuted (facts true, not a defect), two-tools-picture/f5 confirmed, tests-docs/f1 confirmed, tests-docs/f3 confirmed, tests-docs/f5 confirmed, tests-docs/f7 confirmed.
+
+### guard/f2 - confirmed, introduced by 54ef8a6
+harness/f2.js: other tool real 0.5.0 under SIGSTOP; guard exchange starts at 0 s; button pressed at 0.5 s.
+54ef8a6:
+  0.50 s owner presses Hide IterioDev seat buttons; app busy=true
+  [service journal] 2.64 s warn PP DATA IterioDev seat buttons: IterioDev Overlays did not confirm seat setup
+  4.51 s app view: status "PP DATA Overlays did not respond", notice "", busy false, connected false
+  requests to the other tool: 0.13 s [driver.heat], 2.64 s [driver.heat, passenger.heat]
+0e3f2c3, same script:
+  3.01 s app view: status "", notice "Could not confirm IterioDev seat button settings", busy false, connected true
+Path: service.js:396-400 queues the button behind the guard; each exchange may last iterio-seats.js:11 TIMEOUT_MS 2500; package/data/overlays.js:9,189-193 gives up after 4000 ms and drops the connection (196-205). Window: a press in the first 1.0 s of a guard exchange against a tool that accepts and stays silent.
+Fix tried in scratch (fix/): guard passes timeoutMs 1000 through hideSeats to hideIterioSeatButtons. Worst case (press at 0.05 s): "3.51 s app view: notice Could not confirm IterioDev seat button settings, connected true". 251 tests still pass.
+
+### guard/f4 - confirmed, introduced by 54ef8a6, small effect
+harness/f4.js, stand-in peer that speaks the tool's protocol and answers "get" after 1.5 s:
+  0.00 s strip status ready -> guard exchange begins
+  0.65 s strip status unavailable (PP shows no seat button now)
+  "set" received by the other tool: 1.51 s {"op":"set","settings":{"show":{"driver.heat":"off","passenger.heat":"off"}}}
+  [service journal] 1.62 s info PP DATA Overlays switched off IterioDev seat buttons: driver.heat, passenger.heat
+Service stopped at 0.65 s instead: no "set" received. Real 0.5.0 with ready then unavailable in the same tick: its stored show has driver.heat off, passenger.heat off.
+Path: service.js:409 checks stripStatus only before the exchange; the write-time check at :413 is (key) => !stopping && shownSeats.includes(key). With 0.5.0 the exchange takes about 0.1 s, so the window is short, and the end state is the same as when the strip leaves ready just after a finished check (see two-tools-picture/f5).
+Fix tried (fix4/): add stripStatus === 'ready' to the callback at :413 -> no "set" received in the same run; 251 tests pass.
+
+### strip-request/f1 - confirmed, not introduced by 54ef8a6 (same picture at 0e3f2c3), needs a car event not measured
+harness/f1.js: real createNativeClimate (ClimateMaster stand-in that takes 1.2 s to answer the request), real climate.js manager, real strip.js, pixel count of the newest submitted surface.
+  12 ms  SCREEN: state {"level":0,"max":4}, request open true, surface #0: 960 of 960 strip pixels painted
+  205 ms car: seat heating availability withdrawn for the driver -> state null, no seat surface shown
+  405 ms car: seat heating offered again, level 0
+  410 ms SCREEN: state {"level":0,"max":4}, request open true, surface #1: 0 of 960 strip pixels painted
+  2007 ms SCREEN: state {"level":1,"max":4}, request open false, surface #1: 960 of 960
+Control run without the withdrawal: 960 of 960 from 12 ms to the answer.
+Path: strip.js:386-387 removes the control, :391 adds a new one, :209 starts it with asked false and coverUntil -Infinity, :131-132 then shows no cover although heatPending(key) is true. The stall path (:361) carries the hold on; this path does not. Only the worker's write window qualifies: once the worker is confirming, a withdrawn seat ends the request at once (climate-worker.js:356-366), so the request is no longer open. Whether the car ever withdraws and re-offers a seat inside that window is unknown.
+This contradicts README.md:60 and HEATED-SEAT-DRAWING.md:18 ("stays while that seat's heat request is with the car").
+Fix tried (fix/): strip.js:209 asked: isSeat(box.key) && heatPending(box.key) === true -> "412 ms surface #1: 960 of 960 strip pixels painted"; 251 tests pass; file loads on Node 8.17.0.
+
+### two-tools-picture/f1 - confirmed (documents), introduced by 54ef8a6
+work/compose.js runs the other tool's real drawButton (0.5.0) and PP's real painter (0.1.25 tree at 3a02988), longest red run in the final picture:
+  other 4/4 under PP 0.1.25 4/4   26 px   r99-104 red[0-25,32-56,63-88,95-119] r105-106 red[0-23,32-55,64-87,96-119]
+  other 3/4 under PP 0.1.25 3/4   26 px
+  other 3/3 under PP 0.1.25 3/3  120 px   (three-level seat)   other 2/3 under PP 2/3: 78 px
+  other 3/3 under PP 0.1.25 4/4  120 px   (tools disagree on the maximum)
+work/samevalues.js, real seats.js and real PP worker on the same car values:
+  ClimateMaster level 4 max 4: other tool {"level":4,"max":4} | PP {"level":4,"max":4}
+  Climate 0xB511 AUTO, AUTO level 4: other tool {"level":4,"max":4} | PP {"level":4,"max":4}
+  0xB511 AUTO, manual 3, AUTO level not yet at the other tool: other tool 3/3 | PP 4/4
+So on a seat that takes four taps (the owner's), the two tools reading the same values give 26 px runs at every level, not a band. A band at four LEDs needs the other tool to hold three levels while PP holds four; nothing shows that for the owner's car. HANDOFF.md:17 ("at three and at four LEDs, where the band was reported"), HEATED-SEAT-DRAWING.md:31 and memory/handoffs/seat-led-bar.md:11 ("the reported picture") do not state that condition. The 0.1.22 dev tool in history prints the same split (see tests-docs/f1).
+
+### two-tools-picture/f3 - refuted as a defect (facts reproduced)
+work/compose.js: other 1/1 OVER PP 0.1.26 1/1: 120 px; other 1/1 under PP 0.1.26 settled Off: 120 px; other 1/1 under PP 0.1.26 1/1: 24 px; other 3/3 OVER PP 0.1.26: 36 px; other 4/4 OVER PP 0.1.26: 26 px. samevalues.js: ClimateMaster max 1 -> other tool 1/1, PP 1/1.
+The single 120 px line is the other tool's own picture for a one-level seat and shows only while its button is still drawn. HANDOFF.md:17 and HEATED-SEAT-DRAWING.md:31,34 already state the one-level line, the five-second check and that a failed check is logged once. It does not apply to a four-tap seat. No statement in the commit is contradicted; the reporter asks for no code change.
+
+### two-tools-picture/f5 - confirmed (behaviour is by design, documents do not say it), introduced by 54ef8a6
+harness/f5.js, real 0.5.0:
+  before PP: frame image ids [1,2,3,4,5,6,7,8,9]
+  after the guard: frame [1,2,3,4,5,6,8]; stored show driver.heat off, passenger.heat off
+  PP then shows no seat (heat report gone), three guard periods later: frame [1,2,3,4,5,6,8], requests so far 1
+  PP stopped, other tool restarted: frame [1,2,3,4,5,6,8], stored show still off
+So in every period listed under "When PP has no seat button on the screen" (HEATED-SEAT-DRAWING.md:36-44) neither tool offers a seat heat button once the guard has acted, and stopping or removing PP does not bring the other tool's button back. README.md:58 says only that a seat PP does not show is left alone.
+Side check harness/boot.js (real strip.js): during the 15 s start-up hold the strip reports "ready" while the seat surface is not shown ("status [ready], seat surface shown: false"), so the guard (service.js:409) also acts before PP's own buttons are up, unlike README.md:58 "Once its own seat buttons are up".
+PP dropping a seat the other tool keeps: climate-worker.js:400-406 deletes the mode on a getter reading 3 and :201-204 then returns no seat; seats.js:117 ignores 3. Traced, not run.
+
+### tests-docs/f1 - confirmed, introduced by 54ef8a6
+HANDOFF.md:31 "Only the 0.1.25 suite used a clean background throughout. None of them ran the other tool's seat button under or over PP's." and :123 "no test before 0.1.26 ran a second tool's seat button in the same spot".
+- 0.1.22 (81e5f49): tests/seat-fourth-tap.cjs, seat-climate.cjs, overlay-strip-recovery.cjs have the same blob ids as at 0.1.25 (04e3a93, 3d20844, a8a85b8). Its only red fills (seat-fourth-tap.cjs:74-79) are thrown-error checks of the checker, as at 0.1.25. So the 0.1.22 suite used clean backgrounds too.
+- 0.1.23 (52b2f8e) and 0.1.24: tests/seat-composed-repair.cjs:55-66 builds "the independent Iterio 3/3 indicator" (#010408 backing, three 36 px #ff3031 segments) and :122 puts it under PP.
+- 0.1.22 tools/dev/seat-composition.cjs:21-30,91-95 extracts the other tool's real drawButton and composes it under and over PP. Run from v0122 against the 0.5.0 folder, rc 0:
+    PP level 4, Iterio 3/3, PP on top: 120 px / none      PP level 4, Iterio 4/4, PP on top: 26 px / 26-31,57-62,89-94
+  The 0.1.23 and 0.1.24 dev tools still reference drawButton.
+- At 54ef8a6 no file under tests/ loads the other tool's code (git grep drawButton / iteriodev-overlays under tests: only the renderer drop-in name in test_store_package.py:109); the tests hold a plain full-length #ff3031 line.
+
+### tests-docs/f3 - confirmed
+Three mutants of the scratch copy, each with all suites:
+  service.js:478 controller.status(status) deleted: node 251 pass 0 fail, store-package rc 0, replay passed
+  guardAgain removed (service.js:410 and :420): 251 pass 0 fail, rc 0, replay passed
+  checker CLI ignores /N (check-seat-frame.cjs:104 max: 4): 251 pass 0 fail, rc 0, replay passed
+The first hole is older: at 0e3f2c3 replacing controller.status with () => {} at service.js:443 gives 233 pass 0 fail. The guardAgain branch and the CLI /N form are new in 54ef8a6 and have no test; nothing under tests/ or tools/dev spawns check-seat-frame.cjs.
+
+### tests-docs/f5 - confirmed, introduced by 54ef8a6
+harness/f5b.js, real 0.5.0, real app class, PP shows the driver seat only:
+  after the automatic check: other tool stores driver.heat off, passenger.heat on
+  owner presses Hide IterioDev seat buttons: app says "IterioDev seat buttons hidden"; other tool stores driver.heat off, passenger.heat off
+  journal lines written by the button press: 0
+service.js:487 hideSeats(SEATS, isCurrent) names both seats and isCurrent (:529) takes no seat; the journal line exists only in the guard (:414). README.md:58 says the button "does the same on request"; HANDOFF.md:123 says the journal names every seat button switched off.
+
+### tests-docs/f7 - confirmed (0.7.9 read from the address HANDOFF.md:49 cites, not run)
+tests/seat-iterio-ownership.cjs:137 fixture: { version: '0.7.9', settings: { climate: true, show: { passenger.heat, driver.wheel } } }.
+- The repository holds one version of the other tool (0.5.0, one commit d27e30e).
+- Upstream overlays.js at ffc5569c (component.json version 0.7.9), copied to upstream079/ and read only: :815-818 status = { state: { settings, slots, car: { backend, seats: { driver, passenger }, wheel, ... }, shift, notice } }; :92 show has all five keys; :831 "set". Same shape as 0.5.0 (:726-729, :90, :742). Neither has settings.climate or state.version.
+- harness/f7.js: real 0.5.0 status: parser of 0e3f2c3 accepts true, parser of 54ef8a6 accepts true. Fixture: parser of 0e3f2c3 accepts false, parser of 54ef8a6 accepts true.
+So the fixture is not the status of 0.7.9, and "the rest of the status differs between versions" (iterio-seats.js:17, seat-led-bar.md:12) is not shown by any version read or run.
+
+Areas examined and found as described by the commit: the guard asks nothing while the strip is not ready at the start of a check, never names a seat PP does not show (f5b: passenger left on through two checks), sends no "set" after stop (f4 stop run); PP 0.1.26 over the other tool at three or four levels never exceeds 24 px, and under it 36 px.
+Repository after this work: git status shows only this log file modified.
+
+## review2:verdicts (skeptics, second commit 54ef8a6)
+agent: claude · 2026-12-11
+
+- guard/f1 | confirmed | Other tool set to side 'right' and PP showing one seat: wrong button switched off, both stay on PP's seat | tools/pp-data-overlays/iterio-seats.js:66
+  reason: Reproduced with the real other tool and the real PP service, Node 22 and Node 8. With its side 'right' and PP showing one seat, the guard switches off the button at the spot PP does not show and leaves the one on PP's seat drawn and claiming. PP matches by key name only (iterio-seats.js:66-70) while that tool swaps spots (overlays.js:304-309). Both seats shown: correct.
+  reproduction: h/side.cjs and h/s-side-svc.cjs: side right, PP shows driver.heat. After 4 checks in 16.5 s: 'x=864: other tool draws passenger.heat, claims true | PP shows and claims: true; x=2486: other tool draws nothing | PP: false'. At PP settled Off its 3/3 line shows as red 0-35 42-77 84-119.
+  smallest fix: In iterio-seats.js read settings.side from the reply PP already gets; when it is 'right', act on the other seat's key (driver.heat <-> passenger.heat) for read, set and confirmation. Add one test with side right and a single PP seat.
+- guard/f3 | confirmed | Guard depends on the status of all PP surfaces, so one closed non-seat surface stops it while PP still shows the seats | tools/pp-data-overlays/service.js:409
+  reason: Code path reproduced: 'closed' on the shortcut surface alone makes the whole-strip status 'restart-needed' (strip.js:119-125, 235) and service.js:409 stops the guard while both PP seats stay shown and claiming; nothing restores it. Limit: whether the real renderer closes one surface and keeps the others is not in the repository, and the other tool's button must be switched on again afterwards.
+  reproduction: h/s-closed.cjs, real service and real other tool. After 'closed' on x 1132 and the other tool's seat buttons turned on: 16 s later it draws and claims at 864 and 2486, PP shows both, guard requests 0. Control without 'closed': 3 requests, both off again.
+  smallest fix: Gate each seat on its own surface being ready (the strip reports which seat surfaces are up) instead of on the status of all surfaces.
+- guard/f5 | confirmed | Documents say the Settings button and the guard act only for seats PP shows and only once its buttons are up | tools/pp-data-overlays/README.md:58
+  reason: Both statements are wrong against the running code. The Settings button always asks for both seats (service.js:487), also for seats PP does not show. The guard acts at the renderer handshake, about 15 s before a PP seat button is visible. One citation is refuted: seat-led-bar.md:22 describes only the automatic check and is accurate.
+  reproduction: h/s-button.cjs: PP shows driver only, button request [driver.heat, passenger.heat], other tool then draws nothing at 864 and 2486. h/s-boot.cjs: other tool's seat buttons off at 0.11 s; PP seat surfaces first shown at 15.22 s.
+  smallest fix: README.md:58, HEATED-SEAT-DRAWING.md:34, HANDOFF.md:7: say the check starts when the renderer accepts PP's surfaces, up to 15 s before they appear, and that the Settings button switches off both of that tool's seat buttons whatever PP shows.
+- strip-request/f2 | refuted | A tap accepted while an unacknowledged transparent frame is in flight cannot paint the strip until the renderer acknowledges | tools/pp-data-overlays/strip.js:140
+  reason: The behaviour is real but intended and documented: one frame is in flight at a time (strip.js:140, unchanged from 0e3f2c3:137) and the acknowledgement submits the waiting frame at once (:242-250). HEATED-SEAT-DRAWING.md:18 says the strip goes up with the first frame the display accepts. Nothing sticks; a silent renderer gets a replacement that carries the hold.
+  reproduction: h/s-inflight.cjs: tap during an unacknowledged keep-alive: 0 frames submitted, screen clear; on acknowledgement the painted frame follows at once (1 LED, 0 clear pixels). Never acknowledged: surface replaced after 4.8 s and shows the plain strip.
+- two-tools-picture/f2 | duplicate | With the other tool set to side = right the guard switches off its button at the wrong spot and leaves the one on PP's seat | tools/pp-data-overlays/service.js:413
+  reason: Same defect as guard/f1: key matching against a tool whose side is 'right'. Reproduced once for both; the composite picture it cites is confirmed there.
+  smallest fix: See guard/f1.
+- two-tools-picture/f4 | refuted | "Only PP's picture" holds only while PP's strip is painted; at settled Off a still-drawn button of the other tool shows whole | docs/HEATED-SEAT-DRAWING.md:32
+  reason: The picture is real only when the other tool's button is still on, which is guard/f1 or guard/f3, not a further defect. The cited document already says what the finding asks for: HEATED-SEAT-DRAWING.md:32 'A painted strip is opaque, so nothing under it can show' and :46 'has a clear strip at settled Off'.
+  reproduction: h/s-pictures.cjs C: other tool 3/3 under PP 0/4 settled Off: red 0-35 42-77 84-119. Under PP hold, 1/4 and 4/4: 0 of 960 strip pixels differ from PP alone.
+- two-tools-picture/f6 | refuted | "Longest red run at a seat is 24 px" is established for the LED strip rows only | docs/HEATED-SEAT-DRAWING.md:30
+  reason: The glyph shape is in the repository. oe-icons.js:14-18, 107-108 accept only an alpha plane with a fixed SHA-256, and the other tool's hmi-heat-driver.png and hmi-heat-passenger.png have exactly those hashes. With them the longest red run in the whole 120x120 seat surface is 24 px, and 12 px in the glyph rows, so the sentence holds.
+  reproduction: h/glyph.cjs: both hashes equal: true; longest run with any alpha 18 and 15 px. h/s-pictures.cjs A: 0.1.25 and 0.1.26, both seats, max 1-4, all levels: worst 24 px (row 99), glyph rows 0-96 worst 12 px.
+- tests-docs/f2 | confirmed | Guard tests pass with doubles more permissive than the real strip and request module | tests/overlays-service-start.cjs:417
+  reason: Three mutants of service.js pass all 251 tests and both Python checks: guard at 'connecting'/'unavailable'/'unsupported', guard with no seat, guard naming driver.wheel. The test double accepts any key list; the real module rejects [] and a list with driver.wheel. The code at this commit behaves correctly; the tests do not hold it. A test gap, not a fault on the car.
+  reproduction: mut-m1, m2, m3: each '251 pass 0 fail', store test OK, replay exit 0. h/s-wheel.cjs with m3 and the real other tool: every request fails with 'Seat setup requires supported heated-seat buttons' and both seat buttons stay on.
+  smallest fix: In guardedService make the double reject what iterio-seats.js:27-29 rejects, report driver.wheel in the first guard test, and assert no request at 'connecting', 'unavailable', 'unsupported' and none with the strip ready and no seat.
+- tests-docs/f4 | duplicate | Documents and test messages tie the guard to what is on screen; the code ties it to 'ready' and the switch-off persists | docs/HEATED-SEAT-DRAWING.md:34
+  reason: Same defect as guard/f5: 'once its own seat buttons are up' against the 'ready' gate (off at 0.11 s, PP visible at 15.22 s). Its other point, that the switch-off stays, is true and already stated in HEATED-SEAT-DRAWING.md:34 ('The choice is stored by that tool'). Test messages at overlays-service-start.cjs:446 and 477 belong to the same rewording.
+  smallest fix: See guard/f5; reword the two test messages to speak of the strip being ready.
+- tests-docs/f6 | confirmed | 'where the band was reported' does not match the recorded reports | docs/HANDOFF.md:17
+  reason: The geometry is right, the clause about the report is not. Records: 'whenever the heat level changed' (HANDOFF.md:29), 'at the fourth tap' (7bbf5aa), photo at full heat (81e5f49). Four LEDs is recorded; three is in no record, and 'every change' includes one and two LEDs, where this picture gives 36 and 78 px. Same clause in seat-led-bar.md:11.
+  reproduction: h/s-pictures.cjs B, real drawButton under PP 0.1.25, row 101: other tool max 3: 36, 78, 120, 120 px at 1-4 LEDs; max 4: 26 px at every level; max 1: 120 px at every level.
+  smallest fix: HANDOFF.md:17: 'at three and at four LEDs. The photo was at full heat. The 0.1.25 report said every change of level, which this picture covers only if that tool holds a maximum of one.'
+- tests-docs/f8 | refuted | A seat test still names the pixels under the seat strip as the factory HMI's | tests/seat-climate.cjs:58
+  reason: factoryTrim() and its comment name the background the test puts under the overlay; line 146 is about touches outside PP's own claim. Neither says anyone else decides the seat button's pixels or that they cannot be decided here. This commit's documents say the same about what lies underneath (HEATED-SEAT-DRAWING.md:32). Lines are from 34b515f and 1a08e1c. A wording matter only.
+- guard/f2 | confirmed | Settings button queued behind a guard exchange makes the app report 'PP DATA Overlays did not respond' and drop its connection | tools/pp-data-overlays/service.js:397
+  reason: Reproduced with the real 0.5.0 tool under SIGSTOP and the real app class: guard exchange at 0 s, press at 0.5 s; at 4.51 s the app shows 'PP DATA Overlays did not respond', connected false. Same script on 0e3f2c3: 3.01 s 'Could not confirm IterioDev seat button settings', connected true. Needs a tool that accepts and stays silent and a press in the first 1.0 s of a guard exchange.
+  reproduction: node <scratch>/harness/f2.js <tree> 0.5 on the 54ef8a6 and 0e3f2c3 trees. Path: service.js:396-400 queues the button behind the guard; iterio-seats.js:11 allows 2500 ms per exchange; package/data/overlays.js:9,189-205 drops the connection after 4000 ms.
+  smallest fix: Give the guard's own exchange a 1000 ms limit: hideSeats(keys, isReady, timeoutMs) passes timeoutMs to hideIterioSeatButtons and the guard calls it with 1000. Tried in scratch: worst case (press at 0.05 s) answers 'Could not confirm' at 3.51 s with the connection kept; 251 tests pass.
+- guard/f4 | confirmed | A switch-off is still written after PP's strip has left 'ready' | tools/pp-data-overlays/service.js:413
+  reason: Reproduced: status left ready at 0.65 s, the stand-in peer received the set at 1.51 s and the journal logged the switch-off at 1.62 s; a stop in the same window sends nothing. service.js:413 rechecks stopping and shownSeats, not stripStatus. With 0.5.0 an exchange lasts about 0.1 s and the end state equals a check that finished just before the strip dropped, so the effect is small.
+  reproduction: node <scratch>/harness/f4.js <tree> slow-peer | stop | real. With real 0.5.0 and ready then unavailable in one tick, its stored show ends with driver.heat off and passenger.heat off.
+  smallest fix: service.js:413: (key) => !stopping && stripStatus === 'ready' && shownSeats.includes(key). Tried in scratch: no set received in the same run; 251 tests pass.
+- strip-request/f1 | confirmed | A seat removed and re-added while its heat request is open comes back with a transparent strip | tools/pp-data-overlays/strip.js:209
+  reason: Reproduced end to end with the real worker logic, manager and strip: seat withdrawn at 205 ms and offered again at 405 ms while the request was open; the new surface shows 0 of 960 strip pixels until the level-1 report at 2007 ms (control run: 960 throughout). strip.js:391 and :209 start the new control with asked false. Same picture at 0e3f2c3. Whether the car ever does this is unknown.
+  reproduction: node <scratch>/harness/f1.js <tree> (and with no-flap). Only the worker's write window qualifies: while it is confirming, a withdrawn seat ends the request at once (climate-worker.js:356-366). README.md:60 and HEATED-SEAT-DRAWING.md:18 promise the strip for the whole open request.
+  smallest fix: strip.js:209: asked: isSeat(box.key) && heatPending(box.key) === true. Tried in scratch: the re-added surface has 960 of 960 strip pixels at 412 ms; 251 tests pass; the file loads on Node 8.17.0. Add a test for a seat re-added while its request is open.
+- two-tools-picture/f1 | confirmed | The 120 px band at four LEDs needs the other tool to hold three levels; on the same car values it holds four and there is no band | docs/HANDOFF.md:17
+  reason: Reproduced with the other tool's real drawButton and the 0.1.25 painter: both at 4/4 or 3/4 give a longest red run of 26 px; 120 px needs the other tool at 3/3 (a three-level seat, or PP at four while it holds three). Real seats.js and the PP worker both hold 4/4 from the same ClimateMaster or AUTO values. The three documents give the band as the reported picture without that condition.
+  reproduction: node <scratch>/work/compose.js and work/samevalues.js. Documents: HANDOFF.md:17, HEATED-SEAT-DRAWING.md:31, memory/handoffs/seat-led-bar.md:11. The 0.1.22 dev tool in history prints the same: PP 4 with Iterio 4/4 26 px, with Iterio 3/3 120 px.
+  smallest fix: Documents only: three-level seat, 120 px at level 3 and 78 px at level 2; four-level seat read alike by both tools, 26 px and no band. Say a band at four LEDs needs the other tool at three levels and that this is not shown for the owner's car. Remove 'where the band was reported' and 'the reported picture'.
+- two-tools-picture/f3 | refuted | Only composite with 60 px or more of red after the commit: the other tool's single 120 px line on a one-level seat while its button is still drawn | tools/pp-data-overlays/iterio-seats.js:19
+  reason: Facts reproduced (other tool 1/1 over PP 0.1.26: 120 px; under settled Off: 120 px; at 3/3 or 4/4 over PP: 36 and 26 px), but this is the other tool's own picture for a one-level seat while its button is still up. HANDOFF.md:17 and HEATED-SEAT-DRAWING.md:31,34 already state the one-level line, the five-second check and the logged failure. No statement in the commit is contradicted.
+  reproduction: node <scratch>/work/compose.js (section PP 0.1.26) and work/samevalues.js (ClimateMaster max 1: both tools 1/1).
+  smallest fix: None. A four-tap seat is not affected.
+- two-tools-picture/f5 | confirmed | After the guard has acted, a seat PP stops showing has no heat button from either tool | tools/pp-data-overlays/README.md:58
+  reason: Reproduced with real 0.5.0: after the guard its frame loses images 7 and 9; with PP showing no seat for three guard periods, then stopped, then the other tool restarted, the frame stays [1,2,3,4,5,6,8] and show stays off. That follows from the stored choice, but README.md:58 and HEATED-SEAT-DRAWING.md:36-44 do not say that in PP's no-button periods neither tool offers the seat button.
+  reproduction: node <scratch>/harness/f5.js <tree>. Side check harness/boot.js: the strip reports ready during the 15 s start hold while the seat surface is hidden, so the guard (service.js:409) acts before PP's buttons are up.
+  smallest fix: Say in both READMEs and HEATED-SEAT-DRAWING.md that the switch-off stays until turned on in the other tool, also while PP shows no seat button, is stopped or is removed. Restoring that tool's button would bring its level line back, so leave that to the owner.
+- tests-docs/f1 | confirmed | The corrected release history in HANDOFF.md is wrong about earlier tests | docs/HANDOFF.md:31
+  reason: Verified in history: the 0.1.22 seat tests have the same blob ids as at 0.1.25, so 'only the 0.1.25 suite' is wrong. 0.1.23 and 0.1.24 seat-composed-repair.cjs:55-66,122 put a replica Iterio 3/3 indicator under PP. The 0.1.22 dev tool composed the other tool's real drawButton under and over PP (ran it, rc 0). At 54ef8a6 no test loads the other tool's code, so HANDOFF.md:123 misleads as well.
+  reproduction: git rev-parse 81e5f49:<path> against 3a02988:<path> for seat-fourth-tap, seat-climate, overlay-strip-recovery; git show 52b2f8e:tests/seat-composed-repair.cjs; node tools/dev/seat-composition.cjs <0.5.0 folder> in the 81e5f49 tree; git grep drawButton 54ef8a6 -- tests.
+  smallest fix: Rewrite HANDOFF.md:31 and :123: the 0.1.22 and 0.1.25 suites used clean backgrounds; 0.1.23 and 0.1.24 composed a replica of the other tool's 3/3 indicator; the 0.1.22 to 0.1.24 dev tool ran its real drawButton; the 0.1.26 tests hold a plain full-length line and do not run the other tool.
+- tests-docs/f3 | confirmed | Rewritten status wiring and two new branches have no test | tools/pp-data-overlays/service.js:478
+  reason: Three mutants each pass every suite (251 of 251, store-package rc 0, replay passed): service.js:478 controller.status(status) deleted; guardAgain removed at :410 and :420; checker CLI ignoring /N. The first hole is older (233 of 233 at 0e3f2c3 with () => {} at :443); the guardAgain branch and the CLI /N form are new in this commit and untested. Nothing spawns check-seat-frame.cjs.
+  reproduction: Mutated copies of the scratch tree, then node --test tests/*.cjs, python3 -B tests/test_store_package.py, python3 -B tools/dev/replay-regressions.py for each.
+  smallest fix: Add three tests: Settings state.render follows the strip's status callback; a seat reported during a running check is asked for right after it, without the five-second wait; check-seat-frame.cjs is spawned once with 2/3 and 0c/3 frames.
+- tests-docs/f5 | confirmed | README says the Settings button does the same as the guard; it does not | tools/pp-data-overlays/README.md:58
+  reason: Reproduced with real 0.5.0 and the real app class, PP showing the driver only: automatic checks leave passenger.heat on; the button press sets it off and writes no journal line. service.js:487 passes both seats and isCurrent (:529) ignores the seat; the info line exists only at :414. README.md:58 'does the same on request' and HANDOFF.md:123 are wrong for the button.
+  reproduction: node <scratch>/harness/f5b.js <tree>: requests [driver], [driver], [driver, passenger]; journal lines written by the button press: 0.
+  smallest fix: README.md:58: say the button switches off both of that tool's seat buttons whatever PP shows and reports in Settings only. Or limit the button to shown seats and log its change, and change tests/overlays-service-start.cjs:558 to match.
+- tests-docs/f7 | confirmed | 'Another version' test uses an invented status labelled 0.7.9 | tests/seat-iterio-ownership.cjs:137
+  reason: The fixture at seat-iterio-ownership.cjs:137 is not the status of 0.7.9: upstream overlays.js at the commit HANDOFF.md:49 cites (read, not run) builds state{settings,slots,car,shift,notice} with five show keys (:815-818, :92), as 0.5.0 does (:726-729). The real 0.5.0 status passes the old parser too; the fixture passes only the new one. No version read or run shows a different status.
+  reproduction: node <scratch>/harness/f7.js (real 0.5.0 status through both parsers); upstream file copied to <scratch>/upstream079 and read only. The repository holds one version of the tool (0.5.0, commit d27e30e).
+  smallest fix: Remove the version label from the fixture; reword iterio-seats.js:17 and the test comment to say only that the check needs settings.show; in seat-led-bar.md:12 say 0.5.0 was run and 0.7.9 was read and has the same status shape.
+
+## fix:third-commit-verification (claude, 2026-12-11)
+Scope: the 14 findings the skeptics confirmed on 54ef8a6, each checked against the code before changing anything.
+
+Changed, by finding:
+- guard/f1 (+ two-tools-picture/f2): iterio-seats.js now acts by screen spot. With that tool's side set to 'right' it switches off the button that sits on the spot PP draws (its passenger button for PP's driver seat). Read, write and confirmation use the mapped key; the answer names the seat as asked.
+- guard/f2: a check gets one second (SEAT_CHECK_MS); the Settings request keeps its 2.5 s. Worst case press-to-answer 3.5 s against the app's 4 s. A queued request nobody waits for (client gone, service stopping) is not sent.
+- guard/f3, f4, f5 (+ tests-docs/f4): the guard goes by what is on the screen. strip.js reports shown(key) and calls back when a seat surface becomes visible; service.js asks for exactly the seats on the screen, at that moment and every 5 s, and re-checks before it writes. It no longer depends on the status of PP's other surfaces and no longer acts during the 15 s start/wake gate.
+- strip-request/f1: the strip reads the manager's pending(key) directly (the 'asked' flag is gone), so a seat withdrawn and offered again during an open request returns painted.
+- status reading: both seat choices must be one of auto/on/off, otherwise nothing is sent (that tool writes its settings file on every 'set').
+- tests-docs/f2, f3, f7: guard tests use a stand-in that refuses what the real module refuses, put the wheel on the screen, cover every strip status, the re-run after a seat appears during a check, the status wiring to Settings, the one-second limit with the real module against a silent socket, and the unwanted-request skip. New tests/seat-frame-checker.cjs runs the checker CLI (2/3, 0c/3, 2, 0, 5). The invented '0.7.9' fixture is gone.
+- two-tools-picture/f1, f5, tests-docs/f1, f5, f6, guard/f5: documents corrected (band depends on the levels the other tool holds; four-level seat read alike by both gives 26 px runs; the 0.1.24 setup already asked that tool to switch its seat buttons off; earlier test history; the Settings button switches off both; the switch-off stays).
+- tests-docs/f8 (refuted, wording only): tests/seat-climate.cjs names its background model neutrally.
+
+RED seen before each change: seat-iterio-ownership 2 of 8 failing (missing rejection; wrong key set); overlay-strip-recovery 2 of 22 ('the returning seat starts painted', 'run.strip.shown is not a function'); overlays-service-start 7 of 12 ('onSeatShown is not a function').
+
+Results on the working tree:
+- node --test tests/*.cjs: 259 tests, 259 pass, 0 fail on Node v22.23.5 and on Node v24.24.0.
+- python3 -B tests/test_store_package.py: OK (both).
+- python3 -B tools/dev/replay-regressions.py: exit 0, 32 suite runs (both). Source and pp-data-overlays@0.1.26.tgz: seat-led-strip 11, seat-climate 7, seat-iterio-ownership 8, overlay-strip-recovery 22, overlays-service-start 12.
+- git diff --check: clean.
+- Node v8.17.0: node --check on 60 deployed files, 0 failures; five-tap painter: 'five taps gave 12 checked frames, never a full-length red row while the strip was painted'; round-3 smoke: side right, driver asked -> {"present":true,"changed":["driver.heat"]} sent {"op":"set","settings":{"show":{"passenger.heat":"off"}}}; status without the driver choice -> 'Unexpected reply from IterioDev Overlays', requests sent 0; strip: shown before the start gate false, after it true, told ["driver.heat"], after close false.
+- node tools/dev/seat-composition.cjs <iteriodev-overlays>: 'IterioDev Overlays 0.5.0 removed both heat buttons from its frame and kept the other seven images.'
+
+Mutations (scratch copy, 34 faults in the changed lines of service.js, strip.js, iterio-seats.js and the checker CLI): 33 killed. One survivor is equivalent: without the early return for an empty seat list the request is skipped one line later.
+
+Skeptics' reproductions re-run on the fixed tree with the real other tool 0.5.0:
+- side.cjs: side=right, PP shows driver.heat: 'other tool at x=864: draws nothing, claims false; PP draws there: true', 'at x=2486: draws driver.heat'. No case with both tools on a seat (six cases).
+- s-closed.cjs closed: after 'closed' on the shortcut surface and that tool's seat buttons turned on again: 16 s later 'other tool at 864: nothing claims false, at 2486: nothing claims false', guard requests in these 16 s: 3. Journal: first switch-off at 15.26 s, when PP's seat surfaces appear (was 0.1 s).
+- f2.js (tool under SIGSTOP, real app class), press 0.05 / 0.5 / 0.9 s after a check began: app view at 3.51 / 3.51 / 3.50 s 'notice "Could not confirm IterioDev seat button settings", busy false, connected true' (was 'PP DATA Overlays did not respond', connected false).
+- f1.js (real worker logic, manager, strip; Node 22 and Node 8): seat withdrawn at 205 ms, offered again at 405 ms, '410 ms SCREEN: request open true, surface #1: 960 of 960 strip pixels painted' (was 0 of 960).
+
+Not run: the native mgu-render replay (no renderer binary here). Nothing was validated on the car.

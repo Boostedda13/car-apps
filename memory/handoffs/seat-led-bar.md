@@ -1,31 +1,38 @@
 # seat-led-bar
 
-- **Agent / updated:** claude · 2026-12-11, third pass (session branch `claude/confident-darwin-4zo0kd`; not on `main`, not in the Store)
+- **Agent / updated:** claude · 2026-12-11, fourth pass (session branch `claude/confident-darwin-4zo0kd`; not on `main`, not in the Store)
 - **Goal:** Heated-seat button in the climate bar shows exactly its LEDs. Taps 1–4 light one more LED each; tap 5 turns every LED off. No full-length red bar in any state. Owner's rules: the seat button is our own overlay and we decide every pixel in it; never answer "someone else draws there"; do not rely on other projects' comments, read and run the code (the IterioDev overlay may have the same bug).
 - **Verify (from `apps/pp_engine_preview/source`):** `node --test tests/*.cjs` · `python3 -B tests/test_store_package.py` · `python3 -B tools/dev/replay-regressions.py` · `git diff --check`.
-- **Last result (2026-12-11, working tree of the second fix commit):** 251/251 Node tests on Node 22.23.5 and Node 24.24.0 · Store package test OK · replay 32 suite runs passed on source and on built `pp_engine_preview@0.2.48` / `pp-data-overlays@0.1.26` · diff check clean · Node 8.17.0: 60 deployed files parse, five-tap painter run and the hide request run · `tools/dev/seat-composition.cjs` against the real IterioDev Overlays 0.5.0 service in demo mode: its two heat buttons removed, the other seven images kept.
+- **Last result (2026-12-11, third fix commit):** 259/259 Node tests on Node 22.23.5 and Node 24.24.0 · Store package test OK · replay 32 suite runs passed on source and on built `pp_engine_preview@0.2.48` / `pp-data-overlays@0.1.26` · diff check clean · Node 8.17.0: 60 deployed files parse, painter and hide-request runs · `tools/dev/seat-composition.cjs` against the real IterioDev Overlays 0.5.0 passes · the skeptics' four real-tool reproductions no longer reproduce.
 
 ## Done
-- First commit `0e3f2c3`: the seat paints its whole LED strip (opaque `#010408` + lit `#ff303b` / unlit `#363636` LEDs while on; plain strip for a hold at Off; clear at settled Off).
-- Full end-to-end read ordered by the owner (10 readers, file-disjoint, every line, code executed; sections `## read:*` in the log) plus adversarial review of `0e3f2c3` (5 lenses, 2 skeptics; `## review:*`).
-- Finding that changed the fix: PP alone never draws more than a 24 px LED at a seat. The only other code in the repo that draws in those rows is the IterioDev Overlays tool: seat buttons on by default at the same two spots, level line on rows 99–104, claims the touches, never yields. Under PP 0.1.25's see-through strip its three segments + PP's LEDs = one 120 px band at 3 and 4 LEDs (the reported picture). PP only hid it on a manual Settings button, never re-checked.
-- Second commit: (1) the service keeps that tool's button off for every seat PP shows (on strip `ready`, when a seat appears, every 5 s; serialised with the Settings button; logged once per change or distinct failure); (2) status parsing needs only `settings.show`, so other versions of that tool work; (3) the strip stays painted while the seat's request is open in the manager (`climate.pending(key)`), not just 3.2 s from the tap; (4) a surface replaced after a renderer stall keeps its hold; (5) tests: honest display double (show/close), late answer, refused tap, hold length, limit of the hold, shortcut branch of the service callback, wheel press look, checker CLI `2/3`, `0c/3`.
-- Docs rewritten: `docs/HANDOFF.md` (status, what the code established, corrected history, open owner decisions), `docs/HEATED-SEAT-DRAWING.md` (who can draw at a seat, when PP has no seat button), `docs/WORKFLOW.md`, `docs/NEXT-SESSION.md`, both READMEs.
+- `0e3f2c3`: the seat paints its whole LED strip (opaque `#010408` + lit `#ff303b` / unlit `#363636` LEDs while on; plain strip for a hold at Off; clear at settled Off).
+- Full end-to-end read ordered by the owner (10 readers, `## read:*`) and review of `0e3f2c3` (`## review:*`).
+- `54ef8a6`: automatic one-tool-per-seat-button guard; strip painted while the seat's request is open (`climate.pending`).
+- Review of `54ef8a6` (4 lenses, 2 skeptics, `## review2:*`): 14 confirmed, 5 refuted, 2 duplicates.
+- Third commit, all 14 handled: the guard goes by the seats on the screen (`strip.shown`, callback when a seat appears, every 5 s, re-check before writing) and by screen spot (other tool's side `right`); a check gets 1 s so a Settings press behind it answers inside the app's 4 s; unwanted queued requests are not sent; status needs a known choice for both seats; a seat re-added during an open request returns painted (`asked` flag removed); honest guard tests, CLI test; documents corrected.
+
+## What the evidence says (do not overstate)
+- PP alone never draws a red run over 24 px in a seat surface. The photo recorded in the 0.1.22 handoff is a continuous band above four LED tips, with a flash on the fifth tap: something under PP's surface in the upper rows of the strip.
+- The only code in the repo that draws there is IterioDev Overlays' seat button (rows 99–104, default on). Under a see-through PP strip it gives the photographed band only if it holds three levels (or one) while PP holds four; read alike on a four-level seat the runs are 26 px. Not shown for the owner's car.
+- The 0.1.24 setup already asked that tool to switch its seat buttons off; its answer on the car was not recorded. If they were off, the 0.1.25 bar had another source under the seat that is not in this repo.
+- Whether that tool is installed, the stacking order and touch arbitration are unknown from the repo. The painted strip covers whatever is underneath while it is painted.
 
 ## Next
-- Owner decides: (a) merge to `main` and publish 0.2.48 / 0.1.26 to `Boostedda13/PP-ID8-APPS`; (b) painted strip vs clear strip (lit LEDs only) vs a Settings switch between them; (c) whether the one-level wheel's single 117 px bar should become one LED.
-- Owner checks on the car: is IterioDev Overlays installed; what Settings → Overlays → Hide IterioDev seat buttons answers on the current version; after 0.1.26, journal line `switched off IterioDev seat buttons`, five taps per seat, the seconds after tap 5, first 15 s after wake with heat on.
-- Native gate `tools/dev/seat-native-replay.cjs` still needs a real mgu-render binary; review finding tests/f8 (advance a step between tap and answer, assert exact state sequence) is not done.
-- Not done, by decision: display doubles in `seat-alpha`, `seat-composition`, `seat-fourth-tap` still ignore show/close; the hold uses the wall clock (a forward step under 10 s ends it early); no cover for heat switched on away from the button until its report is drawn.
+- Owner decides: (a) merge to `main` and publish 0.2.48 / 0.1.26 to `Boostedda13/PP-ID8-APPS`; (b) painted strip vs clear strip (lit LEDs only) vs a Settings switch; (c) whether the one-level wheel's single 117 px bar should become one LED.
+- Owner checks on the car: answer of Settings → Overlays → Hide IterioDev seat buttons; after 0.1.26 the journal line `switched off IterioDev seat buttons`, five taps per seat, the seconds after tap 5 (anything red once the plain strip clears?), heat switched on from the climate menu, first 15 s after wake with heat on.
+- Review of the third commit: sections `## review3:*` in the log when it has run.
+- Native gate `tools/dev/seat-native-replay.cjs` still needs a real mgu-render binary.
+- Not done, by decision: display doubles in `seat-alpha`, `seat-composition`, `seat-fourth-tap` ignore show/close; the timed hold uses the wall clock; no cover for heat switched on away from the button until its report is drawn; PP re-reads the level every 30 s and cannot re-read a legacy AUTO level; no journal line for seat state; the other tool's wheel button and shortcuts still overlap PP's.
 
 ## Decisions
-- One tool per seat button is enforced automatically. It changes a stored setting in the other tool (`show[seat.heat] = 'off'`), only for seats PP shows, only while PP's strip is `ready`.
-- Painted strip kept as the default because it also covers anything else under the button, which cannot be checked from the repo. It is NOT an owner-accepted look: earlier handoffs record a black backing, dim blocks at Off and a black line across unused positions as failing the owner's visual check (correction of the earlier note here).
-- Did not hide the other tool's wheel button or shortcuts (same overlap exists there; outside the seat request).
+- One tool per seat button, automatic: only for a seat PP has on the screen, re-checked before the write. The other tool stores `show[...] = 'off'`; PP never turns it back on (it would bring the line back), so with PP's button absent neither tool shows that seat's button. Documented.
+- The Settings button keeps switching off both seat buttons whatever is on the screen (explicit owner action).
+- Painted strip stays the default because it covers anything under the button. It is NOT an owner-accepted look: earlier handoffs record a black backing, dim blocks at Off and a black line across unused positions as failing the owner's visual check.
 
 ## Gotchas
 - A seat test over a clean background passes a see-through strip. Hold a red line under the seat.
-- The renderer and its client library are not in the repo: stacking order of two tools and who gets a doubly claimed touch are unknown. Do not write either as fact.
-- The mock clock runs timer callbacks at the end time of a tick; offset tests must tick the offset after the event, not before.
-- `theme.js` ships in both packages, so the strip colour change bumps the app too.
-- `memory/handoffs/seat-led-bar.log` holds all evidence: `audit:*`, `verify:*`, `read:*` (10), `review:*` (5 lenses, 2 verifiers, critic), `fix:*`.
+- The other tool rewrites its settings file on every `set`: never write to it on a status that is not understood.
+- The renderer and its client library are not in the repo. Do not write stacking order or touch arbitration as fact.
+- Mock timers run callbacks at the end time of a tick; Node 24 needs `--test-reporter=tap` for countable output.
+- `memory/handoffs/seat-led-bar.log` holds all evidence: `audit:*`, `verify:*`, `read:*`, `review:*`, `review2:*`, `fix:*`.
