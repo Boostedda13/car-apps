@@ -8,6 +8,7 @@ const { play } = require('../package/renderer/kit/record');
 const createClimate = require('../tools/pp-data-overlays/climate');
 const { SIZE, makeIcons, dropIcons } = require('../tools/pp-data-overlays/oe-icons');
 const { startStrip } = require('../tools/pp-data-overlays/strip');
+const { checkSeatFrame } = require('./support/check-seat-frame.cjs');
 
 class SeatRenderer extends EventEmitter {
     frames = [];
@@ -22,34 +23,11 @@ class SeatRenderer extends EventEmitter {
     frame(record) { this.frames.push(play(record.words(), new Canvas(record.w, record.h))); }
 }
 
-const red = '#ff303b';
-const redPixel = [255, 48, 59, 255];
+const redPixel = Buffer.from([255, 48, 59]);
 const faces = [0, 32, 64, 96];
 
-function assertFourBlocks(frame, background) {
-    const visible = new Canvas(120, 120).blit(background, 0, 0).blit(frame, 0, 0);
-    for (let y = 98; y <= 107; y++) {
-        const indicatorRow = y >= 99 && y <= 106;
-        let redCount = 0;
-        for (let x = 0; x < 120; x++) {
-            const i = 4 * (y * 120 + x);
-            const face = indicatorRow && faces.some(left => x >= left && x < left + 24);
-            const raw = frame.d.subarray(i, i + 4);
-            if (redPixel.every((value, channel) => raw[channel] === value)) redCount++;
-            if (face) {
-                assert.deepEqual([...raw], redPixel, `the first four-bar frame must have a flat red face at (${x}, ${y})`);
-            } else {
-                assert.equal(raw[3], 0, `the first four-bar frame must be transparent at (${x}, ${y})`);
-            }
-            const expected = face ? redPixel : background.d.subarray(i, i + 4);
-            assert.deepEqual([...visible.d.subarray(i, i + 4)], [...expected], `composited seat pixel (${x}, ${y})`);
-        }
-        assert.equal(redCount, indicatorRow ? 96 : 0, `red pixels contributed by PP in row ${y}`);
-    }
-}
-
 for (const [side, origin] of [['driver', 864], ['passenger', 2486]]) {
-    test(side + ' fourth tap draws four red LED blocks and leaves the three gaps transparent', (t) => {
+    test(side + ' first confirmed fourth and fifth frames show four separated LEDs then clear trim', (t) => {
         const key = side + '.heat';
         const worker = Object.assign(new EventEmitter(), { connected: true, kill() {} });
         const requests = [];
@@ -60,8 +38,9 @@ for (const [side, origin] of [['driver', 864], ['passenger', 2486]]) {
         const climate = createClimate(snapshot => strip.replace(0, [], snapshot), () => worker);
         const strip = startStrip(() => client, control => climate.tap(control), () => {}, () => now);
         t.after(() => { climate.close(); strip.close(); dropIcons(icons); });
+        let revision = 0;
         const confirm = (level, id) => worker.emit('message', {
-            snapshot: { [key]: { level, max: 4 } }, revisions: { [key]: level + 1 }, done: id,
+            snapshot: { [key]: { level, max: 4 } }, revisions: { [key]: ++revision }, done: id,
         });
 
         climate.start();
@@ -69,24 +48,63 @@ for (const [side, origin] of [['driver', 864], ['passenger', 2486]]) {
         now = 16000;
         confirm(0);
         assert.deepEqual(client.placement, { x: origin, y: 840, w: 120, h: 120, scale: 1 });
-        let beforeConfirmation;
-        for (let level = 1; level <= 4; level++) {
+        const firstFrames = [];
+        for (const [index, level] of [1, 2, 3, 4, 0].entries()) {
             client.emit('touch', 'down', 84, 55);
             client.emit('touch', 'up', 84, 55);
-            assert.equal(requests.length, level);
-            const request = requests[level - 1];
+            assert.equal(requests.length, index + 1);
+            const request = requests[index];
             assert.equal(request.key, key);
-            assert.deepEqual(request.expected, { level: level - 1, max: 4 });
-            beforeConfirmation = client.frames.length;
+            assert.deepEqual(request.expected, { level: index, max: 4 });
+            assert.equal(request.revision, revision);
+            const beforeConfirmation = client.frames.length;
             confirm(level, request.id);
             assert.ok(client.frames.length > beforeConfirmation, 'confirmation must present the new level');
+            firstFrames[level] = client.frames[beforeConfirmation];
         }
 
-        const firstFour = client.frames[beforeConfirmation];
         const clean = new Canvas(120, 120).gradientRect(0, 0, 120, 120, [[0, '#1c3150'], [1, '#405568']]);
         clean.gradientRect(65, 90, 55, 20, [[0, '#354258'], [1, '#435a79']]);
-        assertFourBlocks(firstFour, clean);
-        const accent = new Canvas(120, 120).blit(clean, 0, 0).fillRect(0, 99, 120, 6, red);
-        assertFourBlocks(firstFour, accent);
+        const composed = level => new Canvas(120, 120).blit(clean, 0, 0).blit(firstFrames[level], 0, 0);
+        for (const level of [4, 0]) checkSeatFrame(side, level, clean.d, composed(level).d);
+
+        // Inject defective final pixels so the negative controls stay meaningful
+        // even if the compositor changes how it prevents the underlying accent.
+        const bridged = composed(4);
+        for (const x of [24, 56, 88]) bridged.fillRect(x, 99, 8, 6, '#ff0000');
+        assert.throws(() => checkSeatFrame(side, 4, clean.d, bridged.d), /full heat has a continuous red line/);
+        const overLeds = composed(4).fillRect(0, 99, 120, 6, '#ff0000');
+        assert.throws(() => checkSeatFrame(side, 4, clean.d, overLeds.d), /full heat has a continuous red line/);
+        const flash = composed(0).fillRect(0, 99, 120, 1, '#ff0000');
+        assert.throws(() => checkSeatFrame(side, 0, clean.d, flash.d), /first Off has a continuous red line/);
+
+        const backing = composed(4);
+        for (const x of [24, 56, 88]) backing.fillRect(x, 99, 8, 8, '#000000');
+        assert.throws(() => checkSeatFrame(side, 4, clean.d, backing.d), /changed the trim/);
+        const gray = composed(0).fillRect(119, 107, 1, 1, '#666666');
+        assert.throws(() => checkSeatFrame(side, 0, clean.d, gray.d), /changed the trim/);
+        assert.throws(() => checkSeatFrame(side, 4, clean.d, firstFrames[4].d), /opaque pixels from the final composition/);
     });
 }
+
+test('native panel RGB, seat RGBA and cropped RGB refer to the same screen pixels for each seat', () => {
+    const width = 2880;
+    const reference = Buffer.alloc(width * 960 * 3, 31);
+    const full = Buffer.from(reference);
+    for (const [side, left, shade] of [['driver', 864, 38], ['passenger', 2486, 57]]) {
+        const off = new Canvas(120, 120).clear([shade, shade, shade, 255]);
+        const band = Buffer.alloc(120 * 10 * 3, shade);
+        for (let y = 938; y <= 947; y++) {
+            const start = 3 * (width * y + left);
+            reference.fill(shade, start, start + 120 * 3);
+            full.fill(shade, start, start + 120 * 3);
+            if (y === 938 || y === 947) continue;
+            for (const x of faces) {
+                full.fill(redPixel, start + 3 * x, start + 3 * (x + 24));
+            }
+        }
+        checkSeatFrame(side, 4, band, full);
+        checkSeatFrame(side, 0, reference, off.d);
+    }
+    assert.throws(() => checkSeatFrame('driver', 4, reference, full.subarray(1)), /requires packed RGB or RGBA/);
+});

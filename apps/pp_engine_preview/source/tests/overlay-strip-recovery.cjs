@@ -249,12 +249,11 @@ test('seat frames paint only confirmed red LEDs through rapid taps and delayed r
     const manager = createClimate((snapshot) => run.strip.replace(0, [], snapshot), () => worker);
     const run = fixture(true, 0, (key) => manager.tap(key));
     const icons = makeIcons({ [key]: Buffer.alloc(SIZE * SIZE, 255) });
-    // These are factory HMI surfaces, supplied only to the test compositor. The overlay receives no trim image.
+    // The compositor places each presented frame over the same clean trim.
     const trim = new Canvas(122, 120).clear('#293848');
     trim.gradientRect(0, 96, 122, 15, [[0, '#1d314a'], [1, '#3c5369']]);
     trim.gradientRect(69, 96, 53, 15, [[0, '#243953'], [1, '#4d6179']]);
     const red = '#ff303b';
-    const accent = new Canvas(122, 120).blit(trim, 0, 0).fillRect(1, 99, 120, 6, red);
     let revision = 0;
     function confirm(level) {
         worker.emit('message', { snapshot: { [key]: { level, max: 4 } }, revisions: { [key]: ++revision } });
@@ -265,9 +264,9 @@ test('seat frames paint only confirmed red LEDs through rapid taps and delayed r
         seat.ack(); // May submit the next frame; the compositor still shows these saved pixels.
         return pixels;
     }
-    function check(frame, level, background, phase) {
-        const actual = new Canvas(122, 120).blit(background, 0, 0).blit(frame, 1, 0);
-        const expected = new Canvas(122, 120).blit(background, 0, 0);
+    function check(frame, level, phase) {
+        const actual = new Canvas(122, 120).blit(trim, 0, 0).blit(frame, 1, 0);
+        const expected = new Canvas(122, 120).blit(trim, 0, 0);
         const starts = [0, 32, 64, 96].slice(0, level);
         for (const x of starts) expected.fillRect(x + 1, 99, 24, 8, red);
         for (let y = 98; y <= 107; y++) {
@@ -294,7 +293,7 @@ test('seat frames paint only confirmed red LEDs through rapid taps and delayed r
         const [seat] = run.clients;
         seat.handshake();
         run.advance(19);
-        check(present(seat), 4, accent, 'Full heat before the tap');
+        check(present(seat), 4, 'Full heat before the tap');
         seat.emit('touch', 'down', 10, 20);
         run.advance(1);
         assert.equal(requests.length, 0, 'holding the seat leaves the confirmed heat level on screen');
@@ -307,21 +306,20 @@ test('seat frames paint only confirmed red LEDs through rapid taps and delayed r
         worker.emit('message', { done: requests[0].id, success: true });
         seat.tap();
         assert.equal(requests.length, 1, 'the old frame still shows four');
-        check(present(seat), 4, accent, 'Queued full-heat frame');
+        check(present(seat), 4, 'Queued full-heat frame');
         seat.tap();
         assert.equal(requests.length, 1, 'the zero frame is submitted but has not been presented');
         const off = present(seat);
-        check(off, 0, accent, 'First confirmed Off frame');
-        check(off, 0, trim, 'Off after the factory accent clears');
+        check(off, 0, 'First confirmed Off frame');
 
         seat.tap(); seat.tap();
         assert.deepEqual(requests.map((request) => request.expected.level), [4, 0]);
-        run.advance(2); // This time the native HMI draws its red accent before the level-one report.
-        check(off, 0, accent, 'Off while awaiting the next heat confirmation');
+        run.advance(2);
+        check(off, 0, 'Off while awaiting the next heat confirmation');
         confirm(1);
         worker.emit('message', { done: requests[1].id, success: true });
-        check(present(seat), 0, accent, 'Queued Off frame');
-        check(present(seat), 1, accent, 'First confirmed level-one frame');
+        check(present(seat), 0, 'Queued Off frame');
+        check(present(seat), 1, 'First confirmed level-one frame');
     } finally { manager.close(); run.strip.close(); dropIcons(icons); }
 });
 
