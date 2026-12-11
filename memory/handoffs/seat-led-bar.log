@@ -5915,3 +5915,501 @@ Skeptics' reproductions re-run on the fixed tree with the real other tool 0.5.0:
 - f1.js (real worker logic, manager, strip; Node 22 and Node 8): seat withdrawn at 205 ms, offered again at 405 ms, '410 ms SCREEN: request open true, surface #1: 960 of 960 strip pixels painted' (was 0 of 960).
 
 Not run: the native mgu-render replay (no renderer binary here). Nothing was validated on the car.
+
+## review3:guard
+
+Lens: the automatic seat-button check, claims C1 to C4 of commit a24bd24. Nothing in the repository was changed.
+Scripts and outputs: /tmp/claude-0/s/476802446402/scratchpad/review3-guard (lib.js, pp-child.js, s1 to s10, out-*.txt for Node 22.23.5, out8-*.txt for Node 8.17.0).
+
+What ran: the real tools/pp-data-overlays/service.js run() (loaded unmodified through vm), the real strip.js and the real iterio-seats.js (only its socket path differs), against the real tools/iteriodev-overlays overlays.js 0.5.0 in demo mode as a child process. Stand-ins: PP's renderer client, climate manager, glyph scan, config, navigation, M mode transport and app icons; the other tool's renderer client (records show, claim and frame) and hmictl. Every line PP writes to the other tool's socket is recorded by a wrapper around net.createConnection; rewrites of that tool's settings file are counted by inode. The Settings client is the real class in package/data/overlays.js. For stop, the service runs as a process of its own (pp-child.js) and gets a real SIGTERM.
+
+Commands (from the scratch directory; N8 = /tmp/claude-0/s/476802446402/scratchpad/node8/node-v8.17.0-linux-x64/bin/node):
+- node s1-cold-wake.js; node s2-life.js; node s3-side.js; node s4-silent.js; node s5-stop.js; node s6-status.js; node s7-extra.js; node s8-recheck.js; node s10-stress.js
+- for s in s1-cold-wake s3-side s4-silent s5-stop s6-status s7-extra s2-life; do $N8 $s.js > out8-$s.txt; done (all exit 0, same results)
+- node s9-compare.js and PP_SRC=old/apps/pp_engine_preview/source node s9-compare.js (old = git archive 54ef8a6)
+- source root: node --test tests/*.cjs -> '# pass 259 # fail 0' on Node 22.23.5 and on Node 24.24.0 (tap); python3 -B tests/test_store_package.py -> OK; python3 -B tools/dev/replay-regressions.py -> 3 lines, each '1 passed'.
+
+Decisive output:
+- s1 cold start, real 15 s gate: 'PP driver seat surface shown 15219 ms after start; connections to the other tool before that: 0'; s9: 'seat surfaces shown at 864: 2.726, 2486: 2.726; first call 2.727; first connection opened 2.728'.
+- s1 at the reveal the service makes two exchanges and two set requests: 'conn opened 16.479 ... {"op":"set","settings":{"show":{"driver.heat":"off"}}}' then 'conn opened 16.485 ... {"op":"set","settings":{"show":{"passenger.heat":"off"}}}', 'set requests so far: 2; settings file rewrites: 2', two journal lines. The same after the wake gate ('sets after the gate: 2; rewrites by PP after the gate: 2').
+- s9 same start on the 54ef8a6 tree: 'sets ["{\"op\":\"set\",\"settings\":{\"show\":{\"driver.heat\":\"off\",\"passenger.heat\":\"off\"}}}"]; settings file rewrites 1; connections 1' (and its first connection came 1593 ms before the seat surface was shown, which this commit ended).
+- s1 wake gate (clock +120 s), other tool's seat buttons turned on 2 s into it: 'PP seat surface shown again 15382 ms after the jump; connections during the gate: 0; sets by PP during the gate: 0'; both tools on one spot for 9 and 19 ms after the reveal.
+- s2 A, seat withdrawn, other tool's passenger button on for 11 s: 'connections 2, sets [], rewrites 0 ... keys asked: ["driver.heat","driver.heat"]'; offered again: one set for passenger.heat, both on the spot for 10 ms.
+- s2 B, renderer CLOSED on the driver seat surface, other tool's driver button on for 11 s: 'sets [] ... keys asked: ["passenger.heat","passenger.heat","passenger.heat"]'; surface ready again: one set, 10 ms.
+- s2 C, CLOSED on the wheel and a shortcut surface, both buttons turned on right after a check ended: one set for both, 'both on the driver.heat spot ... for 4966 ms' (the longest time found with a live tool).
+- s2 D, reset from its socket: 'sets [], rewrites 1 (1 rewrite is the reset itself)'; stopped by SIGTERM (its socket file stays): one journal line 'connect ECONNREFUSED'; restart with settings kept: 'sets []'; restart without the settings file: 'switched off IterioDev seat buttons: driver.heat, passenger.heat' before that tool had shown its bar; file removed while it runs: 'sets [], rewrites 0'.
+- s3 side right: one seat (864) -> 'PP wrote [..."passenger.heat":"off"...]', other tool 'draws at 864 [] claims false; at 2486 ["driver.heat"] claims true'; one seat (2486) -> '"driver.heat":"off"'; both -> both off, nothing drawn on either spot. Journal for the first case: 'switched off IterioDev seat buttons: driver.heat' although passenger.heat was set.
+- s3 side changed to left while PP shows only its 864 seat: PP switches driver.heat off after 1.3 s; then 'draws at 864 [], at 2486 []; PP shows passenger(2486) false' (that tool's earlier passenger.heat off now sits on a spot PP does not draw).
+- s4 other tool under SIGSTOP, Settings pressed 50 / 500 / 951 ms after a check began: answered after 3455 / 3005 / 2556 ms with 'Could not confirm IterioDev seat button settings', connection kept (Node 8: 3456 / 3005 / 2559). Check limit 1000, Settings limit 2500 ('call ... limit undefined -> 2502 ms').
+- s4 two Settings clients: A after 3454 ms, 'B view after 4002 ms {"busy":false,"status":"PP DATA Overlays did not respond",...,"connected":false}'; with no check in front: A2 2507 ms, B2 4000 ms the same way. s7 d, one app, pressed, page left after 300 ms, entered and pressed again at 601 ms: '4004 ms: status "PP DATA Overlays did not respond"'. The queue is unchanged from 54ef8a6 (git diff 54ef8a6 a24bd24: hideSeats still chains every request).
+- s4 and all others: 'most connections at once 1; most exchanges at once 1'; never 'already in progress'; journal while frozen: one line from the check, one per Settings press.
+- s5 A stop 200 ms into a check, tool frozen: 'service process exited by itself 802 ms after SIGTERM, code 0', wrote [], journal line 802 ms after the stop. B, tool wakes 200 ms after the stop: 'wrote [{"afterStop":202,"text":"{\"op\":\"get\"}"}]', no set, that tool's buttons stay on. s9: the same line 203 ms after the stop on the 54ef8a6 tree. E: a check called 2 ms before SIGTERM opened its connection 1 ms after it.
+- s5 C stop with a check in flight and two Settings requests queued: only the check's connection, exit after 701 ms. D stop with a Settings request in flight: exit after 2302 ms. E a Settings client that left before its turn: its request does not appear among the calls.
+- s6 status without a seat key or with an unknown value (scripted stand-in, real module): eleven hello variants 'refused: Unexpected reply from IterioDev Overlays ... lines written to the tool: []'; a line that is not JSON is refused with the JSON parser's message; bad reply to get: only '{"op":"get"}' written. Through the service for 16 s: 'exchanges 5, lines written to the tool [], journal lines about it 1'; Settings press: 'Could not confirm IterioDev seat button settings'.
+- s7 wheel only for 11 s: 'connections to the other tool 0'. Settings button with only the driver seat shown: 'PP wrote [..."passenger.heat":"off"...]' (as the documents say). Real status line 916 characters. Handles 6 / 6 before and after.
+- s8 look again before writing (tool frozen while the check waits, then PP's surface goes): passenger withdrawn -> only driver.heat set; both withdrawn -> only get; driver surface CLOSED -> only passenger.heat set.
+- s10 171 seat changes in 12 s with that tool's buttons turned on 42 times: 'connections 91, sets 44, lines other than get or a seat set to off 0, most connections at once 1 ... longest time both on one seat spot: 13 ms'; no warnings.
+- No unhandled rejection or uncaught exception in any run ('problems 0').
+
+Findings (all minor): guard/f1 two set requests and two rewrites where one would do when both seats appear together (new in a24bd24); guard/f2 the journal names this service's key, not the button that was switched, when that tool is set to side right (new); guard/f3 an exchange in flight at stop still connects, sends get and writes a journal line (as before); guard/f4 a Settings request behind another Settings request runs past the app's four seconds with a silent tool (as before).
+Held as claimed: C1 except the get after stop, C2, C3, C4 for one request behind one check.
+Not run: the car, the real renderer, the real climate worker, an older version of the other tool (only 0.5.0 is in the repository).
+
+## review3:strip
+Reviewer lens: the strip change of a24bd24 (claims C5 and C6). Scratch: /tmp/claude-0/s/476802446402/scratchpad/review3-strip
+Nothing in the repository was changed besides this section. All processes I started have exited.
+
+Trees: git archive 54ef8a6 and a24bd24 into tree-54ef8a6/ and tree-a24bd24/ (strip.js of tree-a24bd24 is byte-equal to the
+checked-out file; climate.js and package/ are byte-equal in both trees). full/ and mut/ are archives of the whole repository at a24bd24.
+
+Baseline (in full/apps/pp_engine_preview/source):
+- node --test tests/*.cjs on v22.23.5: tests 259, pass 259, fail 0. On v24.24.0 (--test-reporter=tap): tests 259, pass 259, fail 0.
+- python3 -B tests/test_store_package.py: OK. python3 -B tools/dev/replay-regressions.py: rc 0.
+
+Model (model.js, diff.js): the real startStrip of each tree, the REAL climate.js manager, a stand-in worker, a stand-in
+renderer client that records every call (connect, place, claim, show, fingers, frame words, close), virtual Date.now and
+timers. Random sequences: heat reports, taps accepted and refused, answers late, wrong or never, acknowledgements withheld,
+rejected frames, back-pressure, silent handshakes, close / closed / renderer-error, state on and off screen, wake and clock
+steps, worker faults, seats withdrawn and offered again, wheel and one to four shortcuts, finger events. Six flavours.
+Checks at every step: shown(key) for the three heat keys and four shortcut keys against the surface's last claim and show;
+every seat frame rasterised (level above zero: 960 of 960 strip pixels opaque, faces as confirmed, longest red run with
+see-through pixels counted as red; Off: painted exactly when pending(key) or a hold modelled from taps, level changes,
+replacement and wake); the frame on a free surface after each 800 ms tick; each callback against the show(true) before it.
+Third strip for explaining differences: 54ef8a6 with its flag set when a surface is created during an open request
+(tree-54ef8a6/.../strip.oldinit.js, one line changed).
+
+Command: SEEDS=2000 LENGTH=300 node diff.js > run-node22.out (v22.23.5); SEEDS=300 on v8.17.0 (run-node8.out) and v24.24.0 (run-node24.out).
+- totals v22: 36000 runs, 5836193 events, 4209759 frames, 1668439 seat frames, 186707 taps accepted, 290743 refused,
+  228044 callbacks, 23090 seats added during an open request (13805 at Off).
+- 54ef8a6 vs a24bd24, every renderer call equal: 2000 of 2000 in each of the three flavours where seats stay;
+  108, 701 and 136 of 2000 in the three flavours with seats withdrawn and offered again.
+- (54ef8a6 + flag at creation) vs a24bd24, every call equal: 2000 of 2000 in all six flavours. So every difference is
+  the one fix. First differing call in every differing seed: a seat frame on a surface created while its still-open
+  request was already open, '54ef8a6 frame strip clear, a24bd24 frame strip SSSS' (or the clear frame 54ef8a6 sends
+  when the hold ends during such a request and a24bd24 does not send).
+- invariant breaks, a24bd24: none. 54ef8a6: only F-off-unpainted-readded / S-off-unpainted-readded (the defect fixed).
+- checks passed, a24bd24 (five-flavour run): 649134 frames at a level 'full strip, run 24'; Off painted 86594 (request
+  and hold), 55610 (request only), 29135 (hold only); Off clear 468249; shown() true matches 26953447, false matches
+  36396014; callback right after show(true) 162284, none missing, none extra, none for wheel or shortcut.
+- wheel and shortcut surfaces, calls differ between the two commits: 0 seeds in five flavours; 1 seed in the sixth
+  (seed 146: node one2.js 5 146). There a re-added passenger seat is repainted in a24bd24 when its request ends, its next
+  unacknowledged frame is 1600 ms later than in 54ef8a6, and the one-per-tick stall replacement takes shortcut 2 at
+  77600 ms instead of 78400 ms. Same calls, one tick earlier; a knock-on of the fix, equal to the flag-at-creation strip.
+- v8.17.0 and v24.24.0, 300 seeds: same picture, identical totals (5400 runs, 873793 events, 639323 frames), no break.
+
+Fixed scenarios (node scenarios.js > scenarios-node22.out; output identical on v8.17.0, scenarios-node8.out):
+- 1. tap at Off, seat withdrawn +200 ms, offered +400 ms, level and answer +1900 ms: 54ef8a6 '+400 ms #5 driver.heat frame
+  strip clear (0/960 opaque)'; a24bd24 '+400 ms #5 driver.heat frame strip SSSS (960/960 opaque)', then '+1900 ms LUUU'.
+- 3. state {onScreen:false} on a visible seat: 'shown true ... tap reached the manager: false'; back to true: no callback.
+- 4. callbacks: start '15200 driver.heat shown=driver.heat', '15200 passenger.heat shown=driver.heat+passenger.heat';
+  after a wake none at 15.2 s, both at 16 s; one after a replaced surface is ready, one after a re-added seat, one after
+  closed + reconnect; none for wheel and shortcut surfaces dropped, reconnected, added and removed.
+- 5. a callback that throws: the tick, the ready handler or replace() stops there; the other surfaces come up one tick
+  later each ('show(true) at 15200 driver.heat, 16000 passenger.heat, 16800 driver.wheel'). A callback that calls
+  strip.replace: no problem. One that calls strip.close inside the tick: the loop still shows the next closed surface and
+  calls back for it. node asynccb.js (v22 and v8): an async callback reads shown() true before and after its await; a
+  rejection after the await is an unhandled rejection, the strip drops the promise. service.js:408-422 catches its own.
+- 6. wheel tap accepted, request open 5 s: wheel surface calls identical in both commits (6 calls).
+
+Real worker logic (createNativeClimate), real manager, real strip, real time (e2e-readd.js is the earlier reviewer's
+script, read and re-pointed; e2e-readd-accept.js and e2e-off.js are my variants of the stand-in car):
+- node e2e-readd.js (car accepts at 900 ms, after the seat is back): '506 ms SCREEN: pending=true ... surface #1: 960 of 960'.
+- ACCEPT_MS=300 node e2e-readd-accept.js (car accepts while the seat is withdrawn): '307 ms worker -> manager: done 1
+  success false', '520 ms SCREEN: pending(driver.heat)=false, confirmed {"level":0,"max":4}, surface #1: 0 of 960 strip
+  pixels painted', '1911 ms ... 1 lit LED(s)'. v8.17.0: same (534 ms, 0 of 960).
+- node e2e-off.js (tap at 4/4, withdrawn 204 ms, accepted 304 ms, offered 404 ms, Off 504 ms): '525 ms ... surface #1:
+  0 of 960 strip pixels painted'. BLIP=0: '511 ms ... 960 of 960 ... 0 lit', '4499 ms ... 0 of 960'. TREE=tree-54ef8a6: 0 of 960 too.
+- Variant strip.fixhold.js (a seat's hold and last level kept while it is away, cleared on wake): '507 ms ... surface #1:
+  960 of 960' and Off '510 ms 960 of 960', '3710 ms 0 of 960'; node --test with it in mut/: 259 pass, 0 fail.
+
+Mutants of the changed strip lines (python3 mutate.py; each in mut/, all three suites; mutate.out, mutate2.out), 27 run:
+- killed 22 (test 94 'the strip says which seat buttons...' kills the shown() and most callback faults; 90, 91, 92, 93, 186 the rest).
+- survived, all 259 node tests + store-package rc 0 + replay rc 0:
+  m03 coverShown without !!heat: equivalent (no seat control exists without heat; model: 0 of 360 runs differ).
+  m22 callback before the first frame, m23 callback before claim/show reach the renderer: order only, shown() already true.
+  m25 shown() false for wheel and shortcuts: no test asks shown() of a visible wheel or shortcut.
+  m27 callback before the strip counts the seat as shown: behavioural. node svc-strip.js (REAL service.js, real strip
+  file, stand-in renderer, recorder for the request): clean strip '1.61 s renderer: seat surface at x=864 show(true)',
+  '1.61 s service asks the other tool to switch off: driver.heat'; strip.m27.js: show(true) at 1.61 s, no request until
+  the 5 s check is run by hand at 2.91 s.
+- node mutmodel.js (mutmodel.out): the model flags every behavioural mutant it can see (m14 only after the sixth flavour was added).
+
+Findings: strip/f1 the hold is still lost when a seat is withdrawn; with the real worker the request ends during the
+withdrawal if the car answers then, so the returning seat is clear at Off (not new in a24bd24). strip/f2 shown() stays
+true and no callback follows while the renderer reports the surface off screen; its comment says 'takes touches' (new).
+strip/f3 no test fixes that shown(key) is already true inside the callback; m27 passes every suite (new tests).
+Held as claimed: C5 frame content and timing against pending(key) and the hold; C6 for claim/show state and callback count.
+Not run: the car, the real renderer and its client library (not in the repository).
+
+## review3:docs-tests
+
+Lens: claim C7 (documents) and the honesty of the new tests of a24bd24. Reviewer scratch:
+/tmp/claude-0/s/476802446402/scratchpad/review3-docs-tests (scripts/ = what was run, out-*.txt = full output,
+tree/ = git archive a24bd24, hist/<commit>/ = git archive of earlier commits, mut/<id>/ = surviving mutants).
+Nothing in the repository was changed apart from this section.
+
+Baseline (source root, Node 22.23.5): node --test tests/*.cjs -> tests 259, pass 259, fail 0.
+python3 -B tests/test_store_package.py -> OK. python3 -B tools/dev/replay-regressions.py -> all suites passed.
+Node 24.24.0 --test-reporter=tap on the a24bd24 copy -> tests 259, pass 259. Node 8.17.0 -c parses service.js,
+strip.js, iterio-seats.js.
+
+### Documents: what was run
+
+1. scripts/pixels.cjs PP_ROOT tools/iteriodev-overlays: the other tool's real drawButton (extracted from overlays.js
+   0.5.0 with vm, as the 0.1.22 dev tool did) composed with PP's real paint(), both stacking orders, rows 99-104.
+   0.1.25 strip (3a02988), PP on top: theirs 1/3 -> 36 [0-35]; 2/3 -> 78 [0-77]; 3/3 under PP 3/4 and 4/4 -> 120 [0-119];
+   theirs n/4 -> 26 [0-25,32-56,63-88,95-119]; theirs 1/1 -> 120 at every level. Rows 105-106: PP's 24 px tips only.
+   The numbers 36, 78, 120 and 26 in HANDOFF.md and HEATED-SEAT-DRAWING.md hold for the other tool UNDER PP.
+   0.1.25 strip, theirs on top: 3/3 -> 36 [0-35,42-77,84-119] (no band); 1/1 -> 120.
+   Current strip (a24bd24), PP on top: 24 px runs only, for every case.
+   Current strip, theirs on top: 3/3 -> 36 [0-35,42-77,84-119]; n/4 -> 26; 1/1 -> 120 [0-119].
+2. scripts/pp-alone.cjs: PP alone, max 1-4, level 0-max, pressed or not, both seats, 3a02988 and a24bd24:
+   rows 99-119 longest red run 24; glyph rows 18 (hmi-heat-driver.png) and 15 (hmi-heat-passenger.png);
+   a solid 68 px glyph gives 78 in the glyph rows (the glyph comes from the car's firmware at run time).
+3. scripts/their-levels.cjs (the other tool's real seats.js): legacy, zone in AUTO, AUTO level 0x802b not received ->
+   {level: manual stage 0-3, max 3}; AUTO level received -> max 4; max 1 only from ClimateMaster max byte 1.
+4. History. git archive of 3631381 (0.1.20): node --test -> 203 tests, 202 pass, failing 'seat LED frames survive rapid
+   taps and delayed renderer acknowledgements over a late factory accent'. 7bbf5aa (0.1.21): 208/208, seat-fourth-tap.cjs:89-90
+   puts a red line under and expects it in the gaps. 81e5f49 (0.1.22) and 3a02988 (0.1.25): seat tests compose over clean
+   backgrounds. 52b2f8e / 4b859b3 (0.1.23 / 0.1.24): seat-composed-repair.cjs competingIndicator = plain line or copy of the 3/3
+   indicator. grep -rl drawButton tools tests per commit: 81e5f49, 52b2f8e, 4b859b3 -> tools/dev/seat-composition.cjs;
+   3a02988, 0e3f2c3, 54ef8a6, a24bd24 -> no file. git diff 3a02988 a24bd24 -- tools/dev/seat-composition.cjs is empty.
+   The 0.1.24 dev tool run today prints a column 'Upper button visible: overwrites PP' for every level.
+   Photo: first recorded in docs/HANDOFF.md of 9aee2dd (component 0.1.21), same words in 81e5f49 (0.1.22).
+5. scripts/old-setup.cjs: the 0.1.24 iterio-seats.js (4b859b3) against the real 0.5.0 service in demo mode ->
+   {"present":true,"changed":["driver.heat","passenger.heat"]}, stored show both 'off', second request changed [].
+   service.js:488 of 4b859b3 sends it before captureSeatTrim and seatTrimStore.save.
+6. scripts/real.cjs: real service.js + real iterio-seats.js (a24bd24) against the real 0.5.0 service in demo mode;
+   strip, climate manager, renderer client are stand-ins (out-real.txt):
+   J1 both seat buttons on, PP driver seat appears -> journal 'info PP DATA Overlays switched off IterioDev seat buttons:
+      driver.heat'; two more checks -> still 1 line.
+   J2 seat buttons already off, both PP seats appear, two more checks -> journal [] (no line at all).
+   J3 tool not installed -> journal []; Settings button -> 'IterioDev Overlays is not running'.
+   J4 Settings button, no PP seat on the screen -> 'IterioDev seat buttons hidden', stored both off, journal [];
+      PP seats appear afterwards -> journal [].
+   J5 Settings button, tool frozen (SIGSTOP) -> error after 2510 ms, journal 'warn PP DATA IterioDev seat buttons:
+      IterioDev Overlays did not confirm seat setup'.
+   J6 PP stopped, other tool killed and restarted -> stored both 'off', frame image ids [1,2,3,4,5,6,8].
+   J7 other tool side 'right', PP driver seat appears -> stored passenger.heat 'off', driver.heat 'on';
+      journal names 'driver.heat'.
+   J8 real time, tool frozen, PP seat appears, Settings pressed at once -> error after 3521 ms.
+7. node tools/dev/seat-composition.cjs tools/iteriodev-overlays -> 'IterioDev Overlays 0.5.0 removed both heat buttons
+   from its frame and kept the other seven images.'
+
+### Documents: findings
+
+docs-tests/f1 HANDOFF.md:22 'The painted strip does not depend on these answers.' One of the answers (line 20) is which
+   surface the renderer puts on top. With the other tool's button over the painted strip: 36 px runs (3/3), 120 px bar
+   (1/1). memory/handoffs/seat-led-bar.md:16 writes 'something under PP's surface' as fact; the same picture (120 px band,
+   four tips below) comes from the one-level line over PP's surface. Line 36 of that file forbids writing the order as fact.
+docs-tests/f2 WORKFLOW.md:212 'The journal line appears once a PP seat button is on the screen, 15 seconds or more after
+   a start or a wake.' It appears only when that check itself changed a button (service.js:415): J2, J3, J4 give no line.
+   HANDOFF.md:7 and HEATED-SEAT-DRAWING.md:34 'answers in Settings only': a failed press also writes a warning (J5).
+   With side 'right' the journal names PP's seat, not the button changed in that tool (J7).
+docs-tests/f3 HANDOFF.md:35 'From 0.1.22 on a development tool drew the other tool's real button under and over PP's.'
+   True for 0.1.22-0.1.24. Commit 3a02988 (0.1.25) replaced that tool; nothing in 0.1.25 or 0.1.26 runs drawButton.
+docs-tests/f4 HANDOFF.md:18 and HEATED-SEAT-DRAWING.md:31 'three levels, or one ... The code allows this when that tool
+   has not received the AUTO level'. That state gives max 3 with the car's manual stage lit (0 = no line), never max 1.
+
+### Tests: one production change per new test (scripts/mutants-a.cjs, out-mutants-a.txt)
+
+All 16 killed, each by the test it was aimed at: A-T1 (five-second tick without the check), A-T2 (no re-check before the
+write), A-T3 (no re-run), A-T4 (every failure logged), A-T5 (no queue), A-T6 (queued request always sent), A-T7 (check
+keeps 2.5 s), A-T8 (status not forwarded), A-S1 (asked flag of 54ef8a6 back), A-S2a (shown = surface exists), A-S2b
+(callback for wheel and shortcuts), A-O1 (status also needs car data), A-O2 (one known choice enough), A-O3 (side
+ignored), A-F1a ('/3' ignored), A-F1b ('0c' as settled Off).
+
+### Tests: 55 further mutants (scripts/mutants-b.cjs, out-mutants-b.txt): 38 killed, 17 passed 259/259 and both Python checks
+
+Passed, behaviour differs (each shown by a reviewer test that passes on a24bd24 and fails on the mutant,
+scripts/make-extra.cjs, out-extra-on-survivors.txt, or by a run):
+  B-s02 SEAT_CHECK_MS = 1. real.cjs on mut/B-s02, J1: journal 'warn ... did not confirm seat setup', stored
+        driver.heat 'on'. The guard never switches anything off against the real tool. extra-4 fails.
+  B-s07 the 'if (guarding)' gate removed. extra-3 fails: three checks in front of one Settings press.
+  B-s09 isCurrent without !client.destroyed. extra-1 fails: the request of a client that left is sent.
+  B-s10 isCurrent without !stopping. extra-2 fails.
+  B-s05 keys.some(isReady) -> keys.every(isReady). extra-5 fails: the seat still shown waits for the next tick.
+  B-i14 confirm phase changed.every -> changed.some. scripts/partial-confirm.cjs: a24bd24 'refused: ... did not confirm',
+        mutant answers changed both with passenger.heat still 'on'. (Same gap at 54ef8a6.)
+Passed, small or no effect: B-s01 (999 ms), B-s12 (Settings 2450 ms), B-s23 (no early return with no seat: a remembered
+failure is forgotten), B-i18 (duplicate keys, never passed by the service), B-i21 (bad status after the write ends as
+'did not confirm'), B-c01 / B-c02 (checker CLI: odd argument list, '/4'). Equivalent: B-s19, B-s21, B-t07, B-i20.
+Killed, among others: every wrong key in the read, write, confirm and isReady phases (B-i06 to B-i12, B-i17), every
+choice list change (B-i01 to B-i04), hello not validated (B-i13), 1001 ms and 1500 ms checks (B-s03, B-s04), Settings
+2600 ms and 1000 ms (B-s11, B-s13), default 2600 ms (B-i15), caller's limit ignored (B-i16), strip mutants B-t01 to B-t06.
+
+Stand-ins: the iterio-seats stand-in refuses what the real module refuses for keys; it does not refuse overlapping calls
+(the real one throws 'already in progress'), which only 'the Settings button waits' checks through run.most. The strip
+stand-in reports shown() and calls the seventh argument for seats only, as strip.js does. The timing test asserts the
+second connection (peers.length === 2) before it reads the clock, and mock timers reach the real module's timer: 1001 ms
+fails it. It cannot pass without a second connection.
+Not run: the car, the real renderer and its client library.
+
+## review3:verify-guard
+
+Skeptic pass over the four findings of review3:guard about commit a24bd24. Nothing in the repository was changed.
+Scripts and outputs: /tmp/claude-0/s/476802446402/scratchpad/review3-verify-guard (lib.js copied from review3-guard after reading it; own scripts child.js, v1-both.js, v3-stop.js, v4-silent.js, v5-wake.js, v6-stop-settings.js, apply-fix2.py; outputs out-*.txt on Node 22.23.5, out8-*.txt on Node 8.17.0).
+
+What ran: the real service.js run() (unmodified, through vm), the real strip.js and iterio-seats.js (only the socket path differs), the real tools/iteriodev-overlays 0.5.0 in demo mode as a child process, the real Settings client class of package/data/overlays.js. Stand-ins as in lib.js: renderer clients, climate manager, glyph scan, config, navigation. Every line written to the other tool's socket is recorded at net.createConnection; rewrites of its settings file are counted twice (inode poll and fs.watch on the rename). For stop the service is a process of its own and gets a real SIGTERM. Trees: new = git archive a24bd24 (identical to the work tree), old = git archive 54ef8a6, fix-N = new plus one candidate fix.
+
+Commands (from the scratch directory; N8 = .../node8/node-v8.17.0-linux-x64/bin/node; S = apps/pp_engine_preview/source):
+- node v1-both.js real; PP_SRC=old/$S node v1-both.js real; node v5-wake.js
+- node v1-both.js step right driver.heat; PP_SRC=old/$S node v1-both.js step right driver.heat
+- node v3-stop.js; PP_SRC=old/$S node v3-stop.js; node v6-stop-settings.js
+- node v4-silent.js; PP_SRC=old/$S node v4-silent.js
+- $N8 v1-both.js step; $N8 v1-both.js step right driver.heat; $N8 v3-stop.js; $N8 v4-silent.js
+- for w in 1 2 3 3p 4 1234p: python3 apply-fix2.py fix-$w $w; (cd fix-$w/$S && node --test tests/*.cjs); then the matching script with PP_SRC=fix-$w/$S
+- source root: node --test tests/*.cjs -> '# pass 259 # fail 0' (Node 22.23.5)
+
+guard/f1 confirmed, new in a24bd24, breaks none of C1 to C7:
+- new, real 15 s gate: 'surfaces shown: 1132@16.423 864@16.424 2486@16.424 20@16.424'; 'call 16.424 keys driver.heat limit 1000'; 'call 16.430 keys driver.heat,passenger.heat'; 'connections 2; set lines [{"show":{"driver.heat":"off"}}, {"show":{"passenger.heat":"off"}}]; rewrites (inode poll) 2; slots.json renames seen 2'; two journal lines. Node 8 the same.
+- new, wake gate with that tool's two buttons turned on during it: 'set lines [driver.heat off, passenger.heat off]; rewrites 2'.
+- old: 'call 1.261 keys driver.heat,passenger.heat ... set lines [{"show":{"driver.heat":"off","passenger.heat":"off"}}]; rewrites 1'.
+- Scope: only when both of that tool's seat buttons are not off at the reveal. It stores the choice, so later starts and wakes send get only ('call ... -> {"present":true,"changed":[]}').
+- Fix tried (fix-1): 'await null;' as the first line of guardSeatButtons, before 'const keys = SEATS.filter(onScreen)'. Result: 'connections 2; set lines [{"show":{"driver.heat":"off","passenger.heat":"off"}}]; rewrites 1', one journal line, wake the same, Node 8 the same, 259 pass. Passing SEATS instead of keys also gives one set but fails four tests in overlays-service-start.cjs that assert the keys handed over.
+
+guard/f2 confirmed, new in a24bd24:
+- new, other tool side right, PP shows only its 864 seat: 'draws at 864 ["passenger.heat"] at 2486 ["driver.heat"]' before; 'set lines [{"show":{"passenger.heat":"off"}}]'; 'journal: ["info PP DATA Overlays switched off IterioDev seat buttons: driver.heat"]'; after: 'driver.heat":"auto" ... "passenger.heat":"off"; draws at 864 [] claims false; at 2486 ["driver.heat"] claims true'. Node 8 the same.
+- old: set and journal both named driver.heat (and left that tool's button on the 864 spot: 'draws at 864 ["passenger.heat"] claims true').
+- docs/HANDOFF.md:127 says 'the service journal names every seat button it switched off in IterioDev Overlays'; with side right it names this service's seat. tests/seat-iterio-ownership.cjs:164 fixes the returned key as this service's on purpose.
+- Fix tried (fix-2): journal text 'PP DATA Overlays switched off IterioDev seat buttons on the spot of its own: ' (service.js:415) and the expected string in tests/overlays-service-start.cjs:485; 259 pass; the phrase the documents tell the owner to look for stays. HANDOFF.md:127 needs the same wording.
+
+guard/f3 confirmed, already at 54ef8a6 (no set after the stop in any run):
+- new B (tool frozen, SIGTERM 200 ms into a check, tool wakes 200 ms later): 'connection opened -200 ms rel. to SIGTERM, closed 205, lines in 2, wrote [{"afterStop":204,"text":"{\"op\":\"get\"}"}]'; that tool's buttons stay on.
+- new A (tool frozen throughout): 'process exited by itself 800 ms after SIGTERM'; 'journal 799 ms after stop: warn PP DATA IterioDev seat buttons: IterioDev Overlays did not confirm seat setup'.
+- new E (SIGTERM raised as the check is handed over): 'connection opened 1 ms rel. to SIGTERM ... wrote [{"afterStop":1,"text":"{\"op\":\"get\"}"}]'.
+- new v6 (Settings request in flight): 'process exited by itself 2298 ms after SIGTERM', journal line 2297 ms after the stop.
+- old: B 'wrote [{"afterStop":203,"text":"{\"op\":\"get\"}"}]'; A 'exited by itself 2302 ms after SIGTERM' with the journal line; E the same get 2 ms after the stop. The commit shortened A from 2302 to 800 ms.
+- Fix tried (fix-3): hideSeats passes 'cancelled: () => !keys.some(isReady)'; iterio-seats.js returns before net.createConnection and finishes before writing get when cancelled; both console.warn lines for this request get 'if (!stopping)'. Result: A no journal line after the stop, B 'lines in 1, wrote []', E no connection; 259 pass. With a 100 ms poll of cancelled before the confirm phase (fix-3p): A and B exit 100 ms after SIGTERM, v6 97 ms.
+
+guard/f4 confirmed, already at 54ef8a6, outside C4 as worded (one press behind one check holds):
+- new c (pressed 51 ms into a check): 'answered after 3453 ms ... connection kept true', notice 'Could not confirm IterioDev seat button settings'.
+- new d: 'first press at 0, page left at 300 ms, second press at 601 ms -> second answered after 4000 ms: status "PP DATA Overlays did not respond" ... connection kept false'; 'call 17.130 ... -> 19.631 did not confirm' then 'call 19.631 ... in flight'.
+- new t (two clients): 'A answered after 2504 ms'; 'B pressed at 103 ms -> B answered after 4000 ms: status "PP DATA Overlays did not respond" ... connection kept false'. Node 8 the same.
+- old: d 4003 ms and t 4001 ms the same way; old c also ran out ('c answered after 4002 ms: status "PP DATA Overlays did not respond"'), which this commit ended.
+- Fix tried (fix-4): hideSeatButtons passes its arrival time; at its turn hideSeats uses Math.min(2500, 3500 - waited) as the limit and fails with the existing error when nothing is left. Result: d 'second answered after 3501 ms ... connection kept true', t 'B answered after 3501 ms ... connection kept true', c 3456 ms; 259 pass. With fix-3p as well the abandoned request of d ends after 301 ms and the second press gets its full 2.5 s.
+
+All four fixes together (fix-1234p): 259 pass on Node 22.23.5; the fixed iterio-seats.js loads and the fixed service.js parses on Node 8.17.0; fix-all.diff holds the 26 changed lines.
+Not run: the car, the real renderer and its client library, an older version of the other tool.
+No process of mine is left running.
+
+## review3:verify-strip
+
+Skeptic for the lens 'strip': the three findings of '## review3:strip' re-run against commit a24bd24.
+Scratch: /tmp/claude-0/s/476802446402/scratchpad/review3-verify-strip. Nothing in the repository was changed besides this
+section. No process of mine is left running (pgrep -af review3-verify-strip: none).
+
+Trees: git archive 54ef8a6 and a24bd24 (source subtree) into tree-54ef8a6/ and tree-a24bd24/, whole repository at a24bd24
+into full/. cmp of tree-a24bd24 strip.js with the checked-out file: same. Baseline in full/apps/pp_engine_preview/source on
+v22.23.5: node --test tests/*.cjs '# tests 259 # pass 259 # fail 0'; python3 -B tests/test_store_package.py OK;
+python3 -B tools/dev/replay-regressions.py rc 0.
+
+The reviewer's scripts were read before use. e2e-readd-accept.js and e2e-off.js load the real createNativeClimate, the real
+climate manager and the real startStrip; only the car proxy, the process bridge and the renderer client are stand-ins. They
+were copied to my scratch and pointed at my own trees. f2.js, mut.py, svc2.js and svc3.js are mine.
+
+strip/f1 CONFIRMED, not introduced by a24bd24.
+- ACCEPT_MS=300 node e2e-readd-accept.js (a24bd24): '11 ms SCREEN: pending(driver.heat)=true ... surface #0: 960 of 960',
+  '205 ms worker -> manager: snapshot null', '305 ms worker -> manager: done 1 success false',
+  '512 ms SCREEN: pending(driver.heat)=false, confirmed {"level":0,"max":4}, surface #1: 0 of 960 strip pixels painted',
+  '1906 ms ... surface #1: 960 of 960 strip pixels painted, 1 lit LED(s)'.
+- Same script, TREE=tree-54ef8a6: '509 ms ... surface #1: 0 of 960'. On v8.17.0 with a24bd24: '532 ms ... surface #1: 0 of 960'.
+- ACCEPT_MS=900 (the car answers after the seat is back): '513 ms SCREEN: pending(driver.heat)=true ... surface #1: 960 of 960'.
+  So the fix of a24bd24 holds for a request that is still open and not for one that ended while the seat was away.
+- node e2e-off.js (tap at 4 of 4, withdrawn 202 ms, accepted 302 ms, offered 402 ms, Off 502 ms):
+  '514 ms ... surface #1: 0 of 960 strip pixels painted'. BLIP=0: '512 ms ... surface #0: 960 of 960 ... 0 lit', clear at
+  '4511 ms'. TREE=tree-54ef8a6: '510 ms ... surface #1: 0 of 960'.
+- Why, from the code: climate-worker.js:353-367 ends the request with success false once the route is gone (same is false);
+  climate.js:89 ends pending on any done; strip.js:210 starts a new surface with coverUntil -Infinity and its level taken
+  from the report, so strip.js:403-406 sets no hold either. docs/HEATED-SEAT-DRAWING.md:18 (row not changed by a24bd24)
+  promises the plain strip at Off for 3.2 to 4.0 seconds after an accepted tap or a confirmed change of level.
+- node svc3.js (real service.js, real strip): a null report for the seat gives 'seat surface at x=864 show(false)' and the
+  next report a new surface ('surfaces created so far 2' then 3), so the real service takes the same path.
+- Fix tried (variants/strip.fixhold.js, byte-equal to the reviewer's; five added lines, a Map keyed by seat holding
+  coverUntil and level, filled in remove(), read in add(), cleared in beginWake()): accept at 300 ms gives
+  '511 ms ... surface #1: 960 of 960' (v8.17.0: '539 ms ... 960 of 960'); e2e-off gives '513 ms ... 960 of 960' and
+  '4509 ms ... 0 of 960'. python3 mut.py: 'fixhold: node tests 259, pass 259, fail 0; store-package rc 0; replay rc 0'.
+- Whether a car sends such a withdrawal is not measured; the scenario is the stand-in car's.
+
+strip/f2 CONFIRMED as stated (the code and its comment disagree); shown() and the comment are new in a24bd24.
+- node f2.js (real strip, stand-in client, no timer tick; same lines on v8.17.0):
+  'visible seat: shown true, callbacks ["driver.heat (shown inside the callback: true)"], tap reaches the service: true'
+  'after state {onScreen:false}: shown true, tap reaches the service: false, renderer calls since [], callbacks 1'
+  'after state {onScreen:true}: shown true, tap reaches the service: true, callbacks 1'
+- strip.js:254 drops touches while control.onScreen === false; strip.js:371-375 returns control.visible only, under the
+  comment 'True while this control's surface is shown and takes touches.'
+- OFFSCREEN=1 node svc2.js (real service.js, real strip): after 'renderer: state {onScreen:false} for the seat surface at
+  x=864' the five-second check still gives 'service asks the other tool to switch off: driver.heat'.
+- History: git log -S onScreen on strip.js gives a11881d and 52b2f8e; the handler predates this commit. At 54ef8a6 the strip
+  had no shown() ('54ef8a6 strip has shown(): undefined') and the service went by strip status and offered seats, so it
+  did not look at this state either. The renderer client (/var/opt/mgu-render/current/mgu_render_client.js, service.js:25)
+  is not in the repository, so what the event means on the car is not shown by code here. The repository's own tests name
+  it 'the renderer takes a control off screen' (tests/overlay-strip-recovery.cjs:621) and 'an offscreen seat'
+  (tests/seat-alpha.cjs:73).
+- Fix tried (variants/strip.f2fix.js): shown() also requires control.onScreen !== false, and the state handler calls
+  onSeatShown when a visible seat turns from false to true. node f2.js strip.f2fix.js: 'after state {onScreen:false}:
+  shown false', 'after state {onScreen:true}: shown true ... callbacks 2'; OFFSCREEN=1 node svc2.js strip.f2fix.js: no
+  request at the check. python3 mut.py: 'f2fix: node tests 259, pass 259, fail 0; store-package rc 0; replay rc 0'.
+  The other way is a comment-only change: 'True while this strip has told the renderer to show this control's surface.'
+
+strip/f3 CONFIRMED, introduced by a24bd24 (its tests).
+- python3 mut.py (my own mutants, built from the clean file, all three suites each):
+  'm27 callback before the strip counts the seat as shown: node tests 259, pass 259, fail 0; store-package rc 0; replay rc 0'
+  'm25 shown() for seats only: node tests 259, pass 259, fail 0; store-package rc 0; replay rc 0'
+- node svc2.js (real service.js, real strip file): clean '1.61 s renderer: seat surface at x=864 show(true)',
+  '1.61 s service asks the other tool to switch off: driver.heat'. node svc2.js strip.m27.js: show(true) at 1.61 s and the
+  first request only at 2.91 s, when the script runs the five-second check by hand. service.js:409-410 returns when no
+  seat counts as shown, so the request on appearance is lost with m27.
+- tests/overlays-service-start.cjs:418-427 gives the service a stand-in strip that fills its own list before it calls
+  back; no test runs the real strip under the real service.
+- Assertions tried in test 94 (callback records strip.shown(key), expected [true]; shown('driver.wheel') and shown(0)
+  true after the start-up window): 'clean + f3 assertions: node tests 259, pass 259, fail 0';
+  'm27 + f3 assertions: ... pass 258, fail 1 ... not ok 94'; 'm25 + f3 assertions: ... pass 258, fail 1 ... not ok 94'.
+  m25 has no effect on the service, which asks shown() for the two seats only (service.js:409).
+
+Not run: the car, the real renderer and its client library. svc2.js does not start on v8.17.0 (the harness uses
+Module.createRequire); the strip files themselves ran on v8.17.0 through f2.js and the e2e scripts.
+mut.py restored full/ at the end ('restored: True').
+
+## review3:verify-docs-tests
+
+Skeptic pass over the eight findings of review3:docs-tests about commit a24bd24. Nothing in the repository was changed
+apart from this section. Scratch: /tmp/claude-0/s/476802446402/scratchpad/review3-verify-docs-tests (tree/ = git archive
+a24bd24, hist/<commit>/ = git archive of earlier commits, mut/<id>/ = mutants, scripts/ = what was run, out-*.txt = output).
+The reviewer's scripts were read before use; pixels-manual.cjs, real-k.cjs and destroyed-sync.js are this pass's own.
+
+Baseline on the a24bd24 copy, Node 22.23.5: node --test tests/*.cjs -> tests 259, pass 259, fail 0.
+python3 -B tests/test_store_package.py -> OK. python3 -B tools/dev/replay-regressions.py -> exit 0, 32 suite runs passed.
+
+f1 confirmed. node scripts/pixels.cjs tree/.../source tree/tools/iteriodev-overlays (the other tool's real drawButton,
+   PP's real paint(), rows 99-104):
+     4/4  3/3  PP on top      24 [0-23,32-55,64-87,96-119]
+     4/4  3/3  theirs on top  36 [0-35,42-77,84-119]
+     4/4  4/4  theirs on top  26 [0-25,32-56,63-88,95-119]
+     4/4  1/1  theirs on top  120 [0-119]
+   Same script on hist/3a02988 (0.1.25 strip): 4/4 1/1 theirs on top -> 120 [0-119] over 24 [0-23,32-55,64-87,96-119]
+   in rows 105-106, so the photographed shape does not fix the order. HANDOFF.md:22 and seat-led-bar.md:16 are new in
+   a24bd24 (git diff 54ef8a6 a24bd24). The paint covers what is beneath; a button stacked above is removed by the
+   switch-off (J1 below), so the project controls both orders, only not by the paint alone.
+f2 confirmed. node scripts/real.cjs tree/.../source tree/tools/iteriodev-overlays (real service.js and iterio-seats.js,
+   real 0.5.0 tool in demo mode; strip, climate manager and renderer client are stand-ins):
+     J1 journal: ["info PP DATA Overlays switched off IterioDev seat buttons: driver.heat"]
+     J2 (seat buttons already off, both PP seats shown, three checks) journal: []
+     J3 (tool absent) journal: []      J4 (Settings button did it) journal after PP seats appear: []
+     J5 (tool frozen, Settings pressed) journal: ["warn PP DATA IterioDev seat buttons: IterioDev Overlays did not
+        confirm seat setup"], error after 2503 ms
+     J7 (side right) stored passenger.heat "off", driver.heat "on"; journal names driver.heat
+   service.js:415 logs only if result.changed.length; service.js:490 warns on a failed press. The same two lines are at
+   54ef8a6 (414, 493); the sentences in WORKFLOW.md:212, HANDOFF.md:7 and HEATED-SEAT-DRAWING.md:34 are new.
+   node scripts/old-setup.cjs hist/4b859b3/.../source TOOL -> first request changed both, stored both "off", second [].
+f3 confirmed. git grep -l drawButton <commit> -- apps/pp_engine_preview/source: 81e5f49, 52b2f8e, 4b859b3 ->
+   tools/dev/seat-composition.cjs; 7bbf5aa, 3a02988, 0e3f2c3, 54ef8a6, a24bd24 -> none. git log --follow of that file:
+   last change 3a02988; git diff --stat 3a02988 a24bd24 on it is empty. The 81e5f49 version composes both orders
+   ([pp, external, 'PP'], [external, pp, 'Iterio']); the present one has no Canvas, blit or drawButton (grep -c -> 0).
+f4 confirmed. node scripts/their-levels.cjs TOOL (the other tool's real seats.js):
+     legacy, zone in AUTO, AUTO level (0x802b) not received, manual stage 2 -> {"have":true,"level":2,"max":3}
+       same, manual stage 00 -> {"have":true,"level":0,"max":3}
+     legacy, zone in AUTO, AUTO level 4 received -> {"have":true,"level":4,"max":4}
+     ClimateMaster, level 1, max byte 1 -> {"have":false,"level":1,"max":1}   (the only source of max 1)
+   node scripts/pixels-manual.cjs hist/3a02988/.../source TOOL, PP 4/4 on top: theirs 0/3 -> 24, 1/3 -> 56 [0-55,..],
+   2/3 -> 88 [0-87,96-119], 3/3 -> 120 [0-119]. The named path gives the 120 px band only with the manual stage at three.
+f5 confirmed. node scripts/mutate.cjs scripts/mine.json (one edit per copy, whole Node suite, then both Python checks):
+     B-s03 (1001 ms) KILLED 258/259 by: a Settings request made during a check is answered inside the four seconds ...
+     B-s02 (SEAT_CHECK_MS = 1) SURVIVED 259/259 node; store-package exit 0; replay exit 0
+   node scripts/real.cjs mut/B-s02 TOOL, J1: journal ["warn PP DATA IterioDev seat buttons: IterioDev Overlays did not
+   confirm seat setup"], stored driver.heat "on". extra-4 passes on a24bd24, fails on B-s02. Shipped value is right;
+   the gap is the missing lower bound. tests/overlays-service-start.cjs:248 also runs the real module behind the
+   service, for the Settings request only.
+f6 confirmed for the client that left, not for stopping. B-s09 (isCurrent without !client.destroyed) SURVIVED 259/259;
+   B-s10 (without !stopping) SURVIVED 259/259. node scripts/real-k.cjs <tree> TOOL, K2 (tool frozen, PP driver seat
+   shown, Settings pressed, page left, tool resumed):
+     a24bd24: stored driver.heat "on", passenger.heat "on"      B-s09: stored driver.heat "off", passenger.heat "off"
+   extra-1 passes on a24bd24, fails on B-s09. B-s10 is equivalent with real sockets: service.js:603-607 sets stopping and
+   destroys every client in the same call; node scripts/destroyed-sync.js on v22.23.5 and v8.17.0 -> 'destroyed
+   before/after destroy() in the same tick: false/true'. extra-2 fails on B-s10 only because it makes destroy() a no-op.
+f7 confirmed. B-s07 (gate removed) SURVIVED 259/259; B-s05 (some -> every) SURVIVED 259/259. real-k.cjs K1 (real tool
+   frozen, both PP seats appear, tick, Settings pressed): a24bd24 'Settings answered after 3505 ms'; B-s07 'after 5532 ms
+   (the app waits 4000)'. extra-3 fails on B-s07, extra-5 on B-s05, all five pass on a24bd24. The gate line is already at
+   54ef8a6:410 and the same edit there passes 251/251; keys.some and the one-second limit are new in a24bd24.
+f8 confirmed. B-i14 (every -> some in the confirm phase) SURVIVED 259/259; the same edit at 54ef8a6 passes 251/251.
+   node scripts/partial-confirm.cjs: a24bd24 'refused: IterioDev Overlays did not confirm seat setup | tool holds
+   {"driver.heat":"off","passenger.heat":"on"}'; B-i14 and the 54ef8a6 mutant 'answer: {"present":true,"changed":
+   ["driver.heat","passenger.heat"]}' with the same tool state. B-c01 and B-c02 SURVIVED 259/259; checker run by hand:
+   '2/3 FILE 4/4' -> Usage on a24bd24, a path TypeError on B-c01; '4/4 FILE' -> accepted on a24bd24, Usage on B-c02.
+   tests/support/check-seat-frame.cjs is unchanged by a24bd24 and is not shipped.
+Not run: the car, the real renderer and its client library; Node 24 and Node 8 runs of the suite were not repeated.
+
+## review3:verdicts (skeptics, third commit a24bd24) and what was done (claude, 2026-12-11)
+
+All 15 findings of the three lenses were confirmed by their skeptics, each with a reproduction. None is a new way
+for a red bar to appear; no claim about what is on the screen (C1, C2, C3, C5, C6) was broken.
+Before any change I re-ran guard/f1 (`v1-both.js real`: two sets, two rewrites), strip/f1 (`ACCEPT_MS=300
+e2e-readd-accept.js`: 0 of 960), docs-tests/f1 (`pixels.cjs`: other tool on top shows 36 / 26 / 120 px over the
+painted strip) and docs-tests/f4 (`their-levels.cjs`) myself and read the code for the rest.
+
+| finding | since | handled in the fourth commit |
+| --- | --- | --- |
+| guard/f1 two set requests when both seats appear in one tick | a24bd24 | fixed: calls in one tick are joined and the seats are read after the tick (`guardDue`, `await null`); one request names both seats |
+| guard/f2 journal named PP's seat, not the button switched in the other tool (side `right`) | a24bd24 | fixed: the request module answers with the other tool's button names; the journal prints them |
+| guard/f3 an exchange in flight at stop still reads the status, logs, delays the exit | before | partly: a failure is not journaled once the service is stopping. Left as is: the `get` (changes nothing) and the exit delay of up to 1 s (check) or 2.5 s (Settings request) with a frozen tool |
+| guard/f4 Settings request behind another one passes the app's 4 s | before | fixed: a Settings request gets min(2.5 s, what is left of 3.5 s from its arrival); refused without asking when nothing is left |
+| strip/f1 seat withdrawn and re-offered returns clear when the car answered meanwhile | before | fixed: a timed hold is kept per seat while it has no surface and cleared on wake. The level is not kept: a long absence must not start a new hold |
+| strip/f2 `shown()` true while the renderer reports the surface off screen | a24bd24 | code kept, comment and documents corrected: `shown()` means the strip has told the renderer to show the surface. What the renderer's off-screen report means on the car is not known (client not in the repo; neither project's other code uses it) |
+| strip/f3 no test fixed `shown()` inside the callback | a24bd24 | test added; also `shown()` for wheel and shortcut |
+| docs-tests/f1 "painted strip does not depend on the stacking order" | a24bd24 | corrected in HANDOFF, HEATED-SEAT-DRAWING and this handoff: the paint hides what is beneath; a surface stacked above is removed only by the switch-off |
+| docs-tests/f2 journal line said to appear always | a24bd24 | code and documents: the journal now says once what a check found (`IterioDev Overlays is not running`, `IterioDev seat buttons are already off`, `switched off IterioDev seat buttons: ...`); a Settings switch-off is journaled too |
+| docs-tests/f3 "from 0.1.22 on a development tool drew the real button" | a24bd24 | corrected: 0.1.22 to 0.1.24 only |
+| docs-tests/f4 AUTO-level sentence covered "three or one" | a24bd24 | corrected: three levels with the car's manual stage lit; no path found for one level while PP holds four |
+| docs-tests/f5 a 1 ms check limit passed every test | a24bd24 | test with the real request module and a tool that answers each line after 100 ms |
+| docs-tests/f6 "nobody waits" test passed without the client check | a24bd24 | test where only the client leaves and the service keeps running |
+| docs-tests/f7 gate and `keys.some` unpinned | before / a24bd24 | two tests |
+| docs-tests/f8 partial confirmation accepted by a mutant; checker CLI rules open | before | request-module test with a tool that applies one of two changes; odd argument list and `4/4` in the checker test |
+
+New in the fourth commit beyond the findings: the journal lines for "not running" and "already off" (asked for by
+docs-tests/f2: the owner could not tell an absent tool from one whose buttons were already off).
+
+## fix:fourth-commit-verification (claude, 2026-12-11)
+
+Test-first. Seen failing before the code changed: service tests "seat buttons that appear in the same strip tick
+are checked in one request" ([[driver],[driver,passenger]] instead of one request), "a check waiting its turn still
+covers the seat that stayed", "the journal says once what a check found", "a switch-off from the Settings button is
+written to the journal too", "a request ... that fails after the service was stopped writes nothing to the journal",
+"a Settings request behind another one is still answered inside the four seconds" and "the journal names the button
+switched off in the other tool" (7 of 23); strip test "a seat taken away and offered again after the car answered
+its tap returns with the strip painted" (expected 255, actual 0); request-module test for the right-hand drive
+answer. The gap tests pass on correct code by nature; each was checked by injecting the fault it is for.
+
+On the working tree that became the fourth commit:
+- `node --test --test-reporter=tap tests/*.cjs`: 274 tests, 274 pass, 0 fail on Node v22.23.5 and on Node v24.24.0.
+- `python3 -B tests/test_store_package.py`: OK. `python3 -B tools/dev/replay-regressions.py`: exit 0, 32 suite runs
+  passed, source and `pp-data-overlays@0.1.26.tgz` alike (seat-led-strip 11, seat-climate 7, seat-iterio-ownership 9,
+  overlay-strip-recovery 24, overlays-service-start 24).
+- `git diff --check`: clean.
+- Fault injection, 33 single-line faults in the changed lines of service.js, strip.js, iterio-seats.js and the
+  checker's command line: 33 caught by a test, 0 survivors (list and killing tests:
+  /tmp/claude-0/s/476802446402/scratchpad/mut6/run.py).
+- Node v8.17.0: `--check` on the 67 JavaScript files inside both built archives, 0 failures; the three changed
+  files in the archive are byte-equal to the source.
+- Real IterioDev Overlays 0.5.0 in demo mode, real service, strip and request module (the skeptics' harnesses in
+  /tmp/claude-0/s/476802446402/scratchpad/review3-verify-guard, outputs in .../scratchpad/r4):
+  - both seats at cold start: 1 connection, 1 set naming both buttons, 1 settings-file rewrite, 1 journal line
+    (was 2 / 2 / 2 / 2); same on Node 8.17.0; after a wake gate 1 set, 1 rewrite.
+  - other tool at side right, PP's 864 seat: set `passenger.heat` off, journal `switched off IterioDev seat
+    buttons: passenger.heat` (was `driver.heat`); that tool draws nothing at 864; same on Node 8.17.0.
+  - frozen tool, the app's real client class: press 50 ms into a check answered after 3454 ms; press, page left at
+    300 ms, press again at 601 ms answered after 3501 ms, connection kept (was 4000 ms, "did not respond",
+    connection dropped); second of two clients answered after 3505 ms, connection kept. Same on Node 8.17.0.
+  - stop during a check with a frozen tool: no journal line after the stop (was a warning 0.8 s later). Unchanged
+    and accepted: the process leaves 0.8 s (check) or 2.3 s (Settings request) after SIGTERM, and a hello that
+    arrives after the stop is still answered with `get`; no `set` is written.
+- Real worker logic, manager and strip in real time (harnesses in .../scratchpad/review3-verify-strip):
+  tap answered at 300 ms while the seat is away: returning surface 960 of 960 strip pixels at 507 ms (was 0 of
+  960), Node 8.17.0 the same at 533 ms; tap at 4 of 4 to Off with the seat away meanwhile: 960 of 960 at 512 ms,
+  clear at 3707 ms; answer at 900 ms (request still open at the return): 960 of 960 as before.
+- `node tools/dev/seat-composition.cjs /home/user/car-apps/tools/iteriodev-overlays`: "IterioDev Overlays 0.5.0
+  removed both heat buttons from its frame and kept the other seven images.", exit 0.
+- Nothing under `tools/iteriodev-*` or `apps/iteriodev_*` was changed.
+
+Known and left, by decision: a third Settings press queued behind an abandoned one and a check, all against a
+frozen tool, can still be answered up to one second after its 3.5 s; the renderer's off-screen report for a
+surface is not counted by the check; not run: the native renderer replay (no binary here) and anything on the car.

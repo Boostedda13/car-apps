@@ -25,8 +25,9 @@ function seatButtons(reply) {
     return { show, theirs: { [SEATS[0]]: driver, [SEATS[1]]: passenger } };
 }
 
-// Switches the other tool's button off on the spot of each seat given. The choice is stored by
-// that tool, applies to that button alone and sends nothing to the car.
+// Switches the other tool's button off on the spot of each seat given, and answers with the buttons
+// it switched off as that tool names them. The choice is stored by that tool, applies to that
+// button alone and sends nothing to the car.
 async function hideIterioSeatButtons(keys, options = {}) {
     if (!Array.isArray(keys) || !keys.length || keys.some(key => !SEATS.includes(key))) {
         throw new Error('Seat setup requires supported heated-seat buttons');
@@ -73,13 +74,13 @@ async function hideIterioSeatButtons(keys, options = {}) {
                         // Persist the choice even when Iterio's climate strip is currently disabled.
                         if (choices[theirs[key]] !== 'off' && (!options.isReady || options.isReady(key))) {
                             show[theirs[key]] = 'off';
-                            changed.push(key);
+                            changed.push(theirs[key]);
                         }
                     }
                     if (!changed.length) return finish();
                     phase = 'confirm';
                     client.write(JSON.stringify({ op: 'set', settings: { show } }) + '\n');
-                } else if (changed.every(key => choices[theirs[key]] === 'off')) {
+                } else if (changed.every(key => choices[key] === 'off')) {
                     finish();
                 }
             }

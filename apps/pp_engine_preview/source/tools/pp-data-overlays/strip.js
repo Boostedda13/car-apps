@@ -115,6 +115,8 @@ function startStrip(createClient, onGesture, onStatus, clock = Date.now, heatRev
     let appIcons = [];
     let status;
     let closed = false;
+    // A timed hold belongs to the seat. It is kept while the seat has no surface.
+    const holds = new Map();
 
     function report() {
         if (closed) return;
@@ -207,7 +209,8 @@ function startStrip(createClient, onGesture, onStatus, clock = Date.now, heatRev
         const control = { box, client, record: new Recorder(box.w, box.h), dirty: true,
             visible: false, status: initialStatus, lastFrame: -Infinity, openedAt: clock(),
             handshakeAt: null, blockedAt: null, gesture: null, frameData: null, presentedData: null,
-            cover: false, coverUntil: -Infinity, level: isSeat(box.key) && climate[box.key] ? climate[box.key].level : null,
+            cover: false, coverUntil: holds.has(box.key) ? holds.get(box.key) : -Infinity,
+            level: isSeat(box.key) && climate[box.key] ? climate[box.key].level : null,
             data: JSON.stringify(typeof box.key === 'string' ? climate[box.key] : slots[box.key]) };
         controls.set(box.key, control);
         const current = () => !closed && controls.get(box.key) === control;
@@ -294,6 +297,7 @@ function startStrip(createClient, onGesture, onStatus, clock = Date.now, heatRev
 
     function remove(key, control) {
         controls.delete(key);
+        holds.set(key, control.coverUntil);
         control.visible = false;
         cancel(control);
         control.client.claim([]);
@@ -340,6 +344,7 @@ function startStrip(createClient, onGesture, onStatus, clock = Date.now, heatRev
     function beginWake(now) {
         previousTick = now;
         bootUntil = now + 15000;
+        holds.clear();
         for (const control of controls.values()) {
             control.openedAt = now;
             control.coverUntil = -Infinity;
@@ -357,8 +362,7 @@ function startStrip(createClient, onGesture, onStatus, clock = Date.now, heatRev
             if (stalled(control, now) && !replaced) {
                 const { box } = control;
                 remove(box.key, control);
-                // A hold in progress belongs to the seat. The new surface carries it on.
-                add(box, 'unavailable').coverUntil = control.coverUntil;
+                add(box, 'unavailable');
                 replaced = true;
                 continue;
             }
@@ -368,7 +372,7 @@ function startStrip(createClient, onGesture, onStatus, clock = Date.now, heatRev
     }, 800);
 
     return {
-        // True while this control's surface is shown and takes touches.
+        // True while this strip has told the renderer to show this control's surface.
         shown(key) {
             const control = controls.get(key);
             return !!control && control.visible;

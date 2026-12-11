@@ -161,13 +161,24 @@ test('with the other tool set to a right-hand drive car, the button on the spot 
     const { socketPath, requests } = await endpoint(t, snapshot);
     const asked = [];
     const result = await hideIterioSeatButtons([DRIVER], { socketPath, isReady: key => { asked.push(key); return true; } });
-    assert.deepEqual(result, { present: true, changed: [DRIVER] }, 'the answer names the seat as it was asked for');
+    assert.deepEqual(result, { present: true, changed: [PASSENGER] }, 'the answer names the button switched off in that tool');
     assert.deepEqual(asked, [DRIVER], 'the caller is asked about its own seat');
     assert.deepEqual(requests, [{ op: 'get' }, { op: 'set', settings: { show: { [PASSENGER]: 'off' } } }]);
     assert.equal(snapshot.settings.show[DRIVER], 'auto', 'the button on the other spot stays');
 
     assert.deepEqual(await hideIterioSeatButtons([DRIVER], { socketPath }), { present: true, changed: [] });
     assert.deepEqual(requests.slice(2), [{ op: 'get' }], 'a spot already clear is left alone');
-    assert.deepEqual(await hideIterioSeatButtons([DRIVER, PASSENGER], { socketPath }), { present: true, changed: [PASSENGER] });
+    assert.deepEqual(await hideIterioSeatButtons([DRIVER, PASSENGER], { socketPath }), { present: true, changed: [DRIVER] });
     assert.deepEqual(snapshot.settings.show[DRIVER], 'off', 'both spots are clear once both seats are asked for');
+});
+
+test('a tool that applies one of two changes is not taken as confirmed', async t => {
+    const snapshot = state();
+    const { socketPath, requests } = await endpoint(t, snapshot, (message, send) => {
+        if (message.op === 'set') snapshot.settings.show[DRIVER] = message.settings.show[DRIVER];
+        send(snapshot);
+    });
+    await assert.rejects(hideIterioSeatButtons([DRIVER, PASSENGER], { socketPath, timeoutMs: 300 }), /did not confirm/);
+    assert.deepEqual(requests[1], { op: 'set', settings: { show: { [DRIVER]: 'off', [PASSENGER]: 'off' } } });
+    assert.deepEqual([snapshot.settings.show[DRIVER], snapshot.settings.show[PASSENGER]], ['off', 'on']);
 });

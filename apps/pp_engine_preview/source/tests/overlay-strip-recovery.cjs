@@ -541,9 +541,68 @@ test('a seat taken away and offered again while its heat request is open returns
     } finally { run.strip.close(); dropIcons(icons); }
 });
 
+test('a seat taken away and offered again after the car answered its tap returns with the strip painted', () => {
+    let open = false;
+    const run = fixture(true, 0, () => { open = true; return true; }, () => open);
+    const icons = makeIcons({ 'driver.heat': Buffer.alloc(SIZE * SIZE) });
+    const stripAlpha = (client) => play(client.words, new Canvas(120, 120)).d[(102 * 120 + 60) * 4 + 3];
+    try {
+        run.strip.setHeatIcons(icons);
+        run.strip.replace(0, [], { 'driver.heat': { level: 0, max: 4 } });
+        const [seat] = run.clients;
+        seat.handshake();
+        run.advance(19);
+        seat.ack();
+        seat.tap(); // Sent to the car.
+        assert.equal(stripAlpha(seat), 255);
+        seat.ack();
+        run.strip.replace(0, [], {}); // The car withdraws the seat for a moment
+        open = false; // and answers the tap meanwhile, without a change of level.
+        run.pause(400);
+        run.strip.replace(0, [], { 'driver.heat': { level: 0, max: 4 } });
+        assert.equal(run.clients.length, 2, 'the returning seat gets a new surface');
+        const again = run.clients[1];
+        again.handshake();
+        assert.equal(stripAlpha(again), 255, 'the hold from the tap belongs to the seat, so the returning seat starts painted');
+        again.ack();
+        run.advance(3);
+        assert.equal(stripAlpha(again), 255, '2.8 s after the tap');
+        again.ack();
+        run.advance(1);
+        assert.equal(stripAlpha(again), 0, 'the strip clears once the hold is over');
+    } finally { run.strip.close(); dropIcons(icons); }
+});
+
+test('the hold of a seat that is away is not carried across a backwards clock correction', () => {
+    const run = fixture(true, 0, () => true);
+    const icons = makeIcons({ 'driver.heat': Buffer.alloc(SIZE * SIZE) });
+    const stripAlpha = (client) => play(client.words, new Canvas(120, 120)).d[(102 * 120 + 60) * 4 + 3];
+    try {
+        run.strip.setHeatIcons(icons);
+        run.strip.replace(0, [], { 'driver.heat': { level: 0, max: 4 } });
+        const [seat] = run.clients;
+        seat.handshake();
+        run.advance(19);
+        seat.ack();
+        seat.tap();
+        assert.equal(stripAlpha(seat), 255);
+        seat.ack();
+        run.strip.replace(0, [], {}); // The seat is away when the clock is set back.
+        run.rewind();
+        run.strip.replace(0, [], { 'driver.heat': { level: 0, max: 4 } });
+        const again = run.clients[1];
+        again.handshake();
+        assert.ok(!again.visible, 'hidden while the head unit wakes');
+        run.advance(19);
+        assert.equal(again.visible, true);
+        assert.equal(stripAlpha(again), 0, 'a hold timed on the old clock would keep the strip painted for half a minute');
+    } finally { run.strip.close(); dropIcons(icons); }
+});
+
 test('the strip says which seat buttons are on the screen and tells when one appears', () => {
     const appeared = [];
-    const run = fixture(true, 1, undefined, undefined, (key) => appeared.push(key));
+    const counted = [];
+    const run = fixture(true, 1, undefined, undefined, (key) => { appeared.push(key); counted.push(run.strip.shown(key)); });
     const icons = makeIcons({ 'driver.heat': Buffer.alloc(SIZE * SIZE), 'driver.wheel': Buffer.alloc(SIZE * SIZE) });
     const heat = { 'driver.heat': { level: 0, max: 4 }, 'driver.wheel': { level: 0, max: 1 } };
     try {
@@ -555,11 +614,14 @@ test('the strip says which seat buttons are on the screen and tells when one app
         assert.deepEqual([wheel.placement.x, seat.placement.x], [20, 864]);
         assert.equal(run.states.at(-1), 'ready');
         assert.equal(run.strip.shown('driver.heat'), false, 'every surface stays hidden while the head unit starts');
+        assert.deepEqual([run.strip.shown('driver.wheel'), run.strip.shown(0)], [false, false]);
         assert.deepEqual(appeared, []);
         run.advance(19);
         assert.equal(seat.visible, true);
         assert.equal(run.strip.shown('driver.heat'), true);
+        assert.deepEqual([run.strip.shown('driver.wheel'), run.strip.shown(0)], [true, true], 'the wheel and a shortcut count as shown too');
         assert.deepEqual(appeared, ['driver.heat'], 'told once, and only for a seat');
+        assert.deepEqual(counted, [true], 'the seat already counts as shown when its appearance is told');
         assert.equal(run.strip.shown('passenger.heat'), false, 'a seat this strip does not draw');
 
         run.wake();

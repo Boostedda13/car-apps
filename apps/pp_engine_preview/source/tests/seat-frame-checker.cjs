@@ -49,7 +49,14 @@ test('the capture checker run by hand takes the number of heat levels the seat h
     assert.equal(run.status, 1, 'a settled Off shows the clean screen');
     assert.match(run.stderr, /changed the clear strip at screen \(864, 939\)/);
 
+    run = check('4/4', save('four-of-four.rgb', band(leds(4, 4))));
+    assert.equal(run.status, 0, run.stderr);
+
     run = check('5', plain);
     assert.equal(run.status, 1);
+    assert.match(run.stderr, /^Usage:/);
+
+    run = check('2/3', twoOfThree, '0c/3');
+    assert.equal(run.status, 1, 'every level needs its capture');
     assert.match(run.stderr, /^Usage:/);
 });
