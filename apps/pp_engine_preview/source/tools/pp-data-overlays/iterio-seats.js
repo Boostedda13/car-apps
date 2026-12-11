@@ -11,7 +11,7 @@ const SEATS = ['driver.heat', 'passenger.heat'];
 const TIMEOUT_MS = 2500;
 const active = new Set();
 
-function seatStatus(reply) {
+function seatChoices(reply) {
     const state = reply && reply.state;
     const settings = state && state.settings;
     const seats = state && state.car && state.car.seats;
@@ -22,7 +22,7 @@ function seatStatus(reply) {
         })) {
         throw new Error('Unexpected reply from IterioDev Overlays');
     }
-    return { settings, seats };
+    return settings.show;
 }
 
 // Called once from explicit seat setup. Iterio's "hide" operation affects its whole strip.
@@ -60,7 +60,7 @@ async function hideIterioSeatButtons(keys, options = {}) {
                 else resolve({ present: true, changed });
             }
             function receive(line) {
-                const { settings, seats } = seatStatus(JSON.parse(line));
+                const choices = seatChoices(JSON.parse(line));
                 if (phase === 'hello') {
                     // The tool sends an unsolicited snapshot as soon as it accepts the socket.
                     phase = 'read';
@@ -68,10 +68,9 @@ async function hideIterioSeatButtons(keys, options = {}) {
                 } else if (phase === 'read') {
                     const show = {};
                     for (const key of new Set(keys)) {
-                        const choice = settings.show[key];
-                        const have = seats[key.split('.')[0]].heat;
-                        if (settings.seats && (choice === 'on' || (choice === 'auto' && have)) &&
-                            (!options.isReady || options.isReady(key))) {
+                        // An auto seat with no current provider can return after wake.
+                        // Persist the choice even when Iterio's climate strip is currently disabled.
+                        if (choices[key] !== 'off' && (!options.isReady || options.isReady(key))) {
                             show[key] = 'off';
                         }
                     }
@@ -79,7 +78,7 @@ async function hideIterioSeatButtons(keys, options = {}) {
                     if (!changed.length) return finish();
                     phase = 'confirm';
                     client.write(JSON.stringify({ op: 'set', settings: { show } }) + '\n');
-                } else if (changed.every(key => settings.show[key] === 'off')) {
+                } else if (changed.every(key => choices[key] === 'off')) {
                     finish();
                 }
             }

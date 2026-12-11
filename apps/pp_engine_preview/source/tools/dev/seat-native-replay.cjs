@@ -8,6 +8,7 @@ const { createHash } = require('node:crypto');
 const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const os = require('node:os');
+const { checkSeatFrame } = require('../../tests/support/check-seat-frame.cjs');
 const path = require('node:path');
 
 const seats = ['driver.heat', 'passenger.heat'];
@@ -18,7 +19,7 @@ const frameBytes = sideWidth * sideWidth * 4;
 const screenWidth = 2880;
 const screenHeight = 960;
 
-function fixtureIcons(companion, iterio) {
+function fixturePlanes(iterio) {
     const { decode } = require(path.join(iterio, 'png.js'));
     const planes = {};
     const hashes = [
@@ -32,14 +33,7 @@ function fixtureIcons(companion, iterio) {
         planes[key] = Buffer.from(glyph.data.filter((_, i) => i % 4 === 3));
         assert.equal(createHash('sha256').update(planes[key]).digest('hex'), hashes[side]);
     }
-    return companion('tools/pp-data-overlays/oe-icons').makeIcons(planes);
-}
-
-// Distinct, nonuniform B, G and R values expose channel reversal, incorrect orientation,
-// and using the driver's sample for the passenger or vice versa.
-function trimPixel(side, x, y, light) {
-    const shade = light + side * 19 + (3 * x + 5 * y) % 23;
-    return [shade, shade + (x % 7) + 12, shade + (y % 11) + 31];
+    return planes;
 }
 
 function replay(renderer, wirePath) {
@@ -56,7 +50,7 @@ function replay(renderer, wirePath) {
 
 // Run the same touch/confirmation path as a parked car. The worker supplies confirmed
 // levels, and the file clients use their real encoders with simulated renderer ticks.
-async function record(companion, renderer, directory, icons, samples) {
+async function record(companion, renderer, directory, icons) {
     const { RenderClient } = require(path.join(path.dirname(renderer), 'mgu_render_client.js'));
     const kit = companion('package/renderer/kit/record');
     const requests = [], clients = [], states = [[], []], levels = [0, 0];
@@ -81,6 +75,11 @@ async function record(companion, renderer, directory, icons, samples) {
             if (name === 'ready') return emit.call(this, name, { w: screenWidth, h: screenHeight }, { touch: true });
             return emit.call(this, name, ...args);
         };
+        const place = client.place;
+        client.place = function (box) {
+            assert.deepEqual(box, { x: origins[side], y: 840, w: 120, h: 120, scale: 1 });
+            return place.call(this, box);
+        };
         const frame = client.frame;
         client.frame = function (recorder) {
             states[side].push({ level: levels[side], now });
@@ -104,31 +103,27 @@ async function record(companion, renderer, directory, icons, samples) {
         for (let i = 0; i < steps; i++) { now += 800; pulse(); acknowledge(); }
     }
     try {
-        if (samples) for (const key of seats) assert.equal(strip.setSeatTrim(key, samples[key]), true);
         strip.setHeatIcons(icons);
         climate.start();
         confirm();
         await new Promise(resolve => setImmediate(resolve));
         advance(20);
-        assert.ok(seats.every(key => strip.canSampleSeatTrim(key)));
-        if (samples) {
-            for (const level of [1, 2, 3, 4, 0]) {
-                for (const [side, key] of seats.entries()) {
-                    const before = requests.length;
-                    clients[side].emit('touch', 'down', 84, 55);
-                    clients[side].emit('touch', 'up', 84, 55);
-                    assert.equal(requests.length, before + 1);
-                    const command = requests.at(-1);
-                    assert.equal(command.expected.level, levels[side]);
-                    levels[side] = level;
-                    revisions[key]++;
-                    confirm(command.id);
-                    acknowledge();
-                }
-                advance(2);
+        for (const level of [1, 2, 3, 4, 0]) {
+            for (const [side, key] of seats.entries()) {
+                const before = requests.length;
+                clients[side].emit('touch', 'down', 84, 55);
+                clients[side].emit('touch', 'up', 84, 55);
+                assert.equal(requests.length, before + 1);
+                const command = requests.at(-1);
+                assert.equal(command.expected.level, levels[side]);
+                levels[side] = level;
+                revisions[key]++;
+                confirm(command.id);
+                acknowledge();
             }
-            advance(6);
+            advance(2);
         }
+        advance(6);
     } finally {
         strip.close();
         climate.close();
@@ -141,58 +136,82 @@ async function record(companion, renderer, directory, icons, samples) {
     });
 }
 
-function rawOffScreen(off, light) {
-    const output = Buffer.alloc(screenWidth * screenHeight * 4);
-    for (const [side, { pixels }] of off.entries()) {
-        const offFrame = pixels.subarray(-frameBytes);
-        for (let y = 0; y < 120; y++) {
-            for (let x = 0; x < 120; x++) {
-                const i = (y * 120 + x) * 4;
-                const p = ((840 + y) * screenWidth + origins[side] + x) * 4;
-                const background = trimPixel(side, x, y, light);
-                // mgu-render --raw exports premultiplied RGBA. The device capture is BGRX.
-                for (let c = 0; c < 3; c++) {
-                    output[p + 2 - c] = offFrame[i + c] + Math.round(background[c] * (255 - offFrame[i + 3]) / 255);
-                }
-                output[p + 3] = 255;
-            }
-        }
+function expectedPlane(alpha, level) {
+    const plane = Buffer.alloc(frameBytes);
+    const tint = level ? face : [255, 255, 255];
+    // The OE glyph starts at (42,13). Its right edge is clipped by the seat surface.
+    for (let y = 0; y < 84; y++) for (let x = 0; 42 + x < sideWidth; x++) {
+        const a = level ? alpha[y * 84 + x] : Math.floor(alpha[y * 84 + x] * 0.6);
+        const p = ((y + 13) * sideWidth + x + 42) * 4;
+        for (let c = 0; c < 3; c++) plane[p + c] = Math.round(tint[c] * a / 255);
+        plane[p + 3] = a;
     }
-    return output;
+    for (let y = 99; y < 107; y++) for (let i = 0; i < level; i++) {
+        const start = (y * sideWidth + i * 32) * 4;
+        plane.fill(Buffer.from([...face, 255]), start, start + 24 * 4);
+    }
+    return plane;
 }
 
-function verify(frames, light) {
-    let comparisons = 0;
+function scene(side, style) {
+    const band = Buffer.alloc(136 * 10 * 3);
+    for (let y = 0; y < 10; y++) for (let x = 0; x < 136; x++) {
+        const i = (y * 136 + x) * 3;
+        const shade = (style === 'night' ? 12 : 141) + (x * 11 + y + side * 5) % 19;
+        const rgb = style === 'gray' ? [126, 125, 130] : [shade, shade + x % 8, shade + y * 2];
+        band.set(rgb, i);
+    }
+    return band;
+}
+
+function composeBand(background, plane) {
+    const band = Buffer.from(background);
+    for (let y = 0; y < 10; y++) for (let x = 0; x < sideWidth; x++) {
+        const pos = ((y + 98) * sideWidth + x) * 4, dst = (y * 136 + x + 8) * 3;
+        const a = plane[pos + 3];
+        for (let c = 0; c < 3; c++) {
+            band[dst + c] = plane[pos + c] + Math.round(background[dst + c] * (255 - a) / 255);
+        }
+    }
+    return band;
+}
+
+function verify(frames, planes) {
+    let compositions = 0, total = 0;
     for (const [side, { states, pixels }] of frames.entries()) {
-        const firstOff = states.findIndex((s, i) => s.level === 0 && i > 0 && states[i - 1].level === 4);
-        assert.ok(firstOff > 0);
+        const name = seats[side].split('.')[0];
+        assert.ok(states.find((s, i) => s.level === 0 && i > 0 && states[i - 1].level === 4), 'missing first Off');
         for (const level of [1, 2, 3, 4]) assert.ok(states.filter(s => s.level === level).length >= 2);
-        for (const [i, state] of states.entries()) {
-            const late = i >= firstOff && state.now - states[firstOff].now < 3200;
-            const drawing = state.level > 0 || late;
-            for (const style of ['solid', 'segmented']) {
-                for (let y = 98; y <= 107; y++) {
-                    for (let x = 0; x < 120; x++) {
-                        const p = i * frameBytes + (y * 120 + x) * 4;
-                        const alpha = pixels[p + 3];
-                        assert.ok(alpha === 0 || alpha === 255);
-                        const trim = trimPixel(side, x, y, light);
-                        let under = trim;
-                        if (drawing && y >= 99 && y < 105) {
-                            under = style === 'solid' || x % 42 < 36 ? [255, 0, 0] : [1, 4, 8];
-                        }
-                        const actual = alpha ? [...pixels.subarray(p, p + 3)] : under;
-                        const lit = y >= 99 && y < 107 && x % 32 < 24 && Math.floor(x / 32) < state.level;
-                        assert.deepEqual(actual, lit ? face : trim, seats[side] + ' level ' + state.level +
-                            ', ' + style + ' underlay, frame ' + i + ', at ' + x + ',' + y);
-                        if (!drawing) assert.equal(alpha, 0);
-                    }
+        assert.deepEqual(states.slice(-2).map(s => s.level), [0, 0], 'missing settled Off');
+        const backgrounds = ['day', 'night', 'gray'].map(style => scene(side, style));
+        for (const [index, { level }] of states.entries()) {
+            const actual = pixels.subarray(index * frameBytes, (index + 1) * frameBytes);
+            const expected = expectedPlane(planes[seats[side]], level);
+            const mismatch = actual.findIndex((value, i) => value !== expected[i]);
+            assert.equal(mismatch, -1, name + ' level ' + level + ' differs at seat byte ' + mismatch);
+            total++;
+            for (const background of backgrounds) {
+                checkSeatFrame(name, level, background, composeBand(background, actual));
+                compositions++;
+            }
+            if (level === 2) {
+                // An independently drawn accent, including a tip outside PP's seat surface,
+                // remains visible through the transparent gaps. It fails the physical display contract.
+                const native = Buffer.from(backgrounds[0]);
+                for (let y = 1; y <= 6; y++) {
+                    const start = (y * 136 + 8) * 3;
+                    native.fill(Buffer.from([255, 0, 0]), start, start + 122 * 3);
                 }
-                comparisons++;
+                const stillVisible = composeBand(native, actual);
+                for (const x of [24, 119, 120, 121]) {
+                    const pos = (136 + 8 + x) * 3;
+                    assert.deepEqual([...stillVisible.subarray(pos, pos + 3)], [255, 0, 0]);
+                }
+                assert.throws(() => checkSeatFrame(name, level, backgrounds[0], stillVisible), /continuous red line/);
             }
         }
     }
-    return comparisons;
+    return { compositions, total };
 }
 
 async function main() {
@@ -201,48 +220,26 @@ async function main() {
         throw new Error('Usage: node tools/dev/seat-native-replay.cjs COMPANION.tgz ITERIO_TOOL_DIR MGU_RENDER [MGU_RENDER ...]');
     }
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'pp-seat-native-'));
-    const ram = fs.mkdtempSync('/dev/shm/pp-seat-screen-');
-    const raw = path.join(ram, 'off-screen.bgra');
     try {
         execFileSync('tar', ['-xzf', archive, '-C', directory]);
         const manifest = JSON.parse(fs.readFileSync(path.join(directory, 'component.json')));
         assert.equal(manifest.id, 'pp-data-overlays');
         const companion = name => require(path.join(directory, 'files', name));
-        const icons = fixtureIcons(companion, iterio);
-        const { captureSeatTrim } = companion('tools/pp-data-overlays/seat-trim-source');
-        const { requestSeatFrame, startGrabber } = companion('tools/pp-data-overlays/seat-trim-grabber');
-        const store = companion('tools/pp-data-overlays/seat-trim-store');
-        const grabber = path.join(directory, 'screen_grabber');
-        const staging = path.join(ram, 'service');
-        fs.mkdirSync(staging, { mode: 0o700 });
-        // The proprietary utility is the device boundary. Exercise the release adapter's
-        // argument order, regular-file sink, child exit and raw byte validation.
-        fs.writeFileSync(grabber, '#!/bin/sh\n' +
-            '[ "$#" = 4 ] && [ "$1" = "--screen=center" ] && [ "$2" = "--num-frames=1" ] && ' +
-            '[ "$3" = "--pipeline=rgb,file" ] && [ -f "$4" ] || exit 3\n' +
-            'cat "' + raw + '" > "$4"\n', { mode: 0o700 });
-        let comparisons = 0;
-        for (const renderer of renderers) {
-            const off = await record(companion, renderer, directory, icons, null);
-            for (const light of [21, 77]) {
-                fs.writeFileSync(raw, rawOffScreen(off, light), { mode: 0o600 });
-                const samples = await captureSeatTrim(seats, () => true, icons,
-                    (filename, fd, valid) => requestSeatFrame(filename, fd, valid, file => startGrabber(file, grabber, true)), staging);
-                assert.deepEqual(fs.readdirSync(staging), []);
-                const saved = path.join(directory, 'seat-background.bin');
-                await store.save(saved, samples);
-                const restored = await store.load(saved);
-                const frames = await record(companion, renderer, directory, icons, restored);
-                comparisons += verify(frames, light);
+        const planes = fixturePlanes(iterio);
+        const artwork = companion('tools/pp-data-overlays/oe-icons');
+        const icons = artwork.makeIcons(planes);
+        try {
+            let count = 0, surfaces = 0;
+            for (const renderer of renderers) {
+                const frames = await record(companion, renderer, directory, icons);
+                const { compositions, total } = verify(frames, planes);
+                count += compositions;
+                surfaces += total;
             }
-        }
-        companion('tools/pp-data-overlays/oe-icons').dropIcons(icons);
-        console.log(manifest.id + ' ' + manifest.version + ': ' + comparisons +
-            ' native composed-image comparisons passed after raw capture, persistence and reload.');
-    } finally {
-        fs.rmSync(directory, { force: true, recursive: true });
-        fs.rmSync(ram, { force: true, recursive: true });
-    }
+            console.log(manifest.id + ' ' + manifest.version + ' matched ' + surfaces + ' complete native seat surfaces and ' +
+                count + ' padded day, night and gray screen bands. A separate red underline remained visible in the negative control.');
+        } finally { artwork.dropIcons(icons); }
+    } finally { fs.rmSync(directory, { force: true, recursive: true }); }
 }
 
 main().catch(error => { console.error(error); process.exitCode = 1; });

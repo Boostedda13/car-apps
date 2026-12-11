@@ -7,13 +7,13 @@ const { makeImage, dropImage } = require('../renderer/kit/record');
 
 const SERVICE = '/run/pp-data-overlays/ctl.sock';
 const REPLY_TIMEOUT = 4000;
-const SEAT_SETUP_TIMEOUT = 15000;
 const FIRST_RETRY = 1000;
 const MAX_RETRY = 8000;
 const MAX_REPLY = 512 * 1024;
 const TARGET_PAGE = PREVIEW_LIMIT - 4;
 const SHIFT_RENDERERS = ['off', 'missing', 'connecting', 'connected', 'disconnected'];
 const SHIFT_LAYERS = ['hidden', 'waiting', 'shown', 'suspended', 'stalled', 'error', 'factory'];
+const ITERIO_SEAT_RESULTS = ['IterioDev seat buttons hidden', 'No active IterioDev seat buttons', 'IterioDev Overlays is not running'];
 const M_MODES = ['road', 'sport', 'track'];
 const M_CAPABILITIES = ['checking', 'unavailable', 'shared', 'split'];
 const M_STATUS = ['ready', 'checking', 'unavailable', 'unchanged', 'requested', 'use-factory-track', 'request-failed'];
@@ -21,13 +21,6 @@ const M_STATUS = ['ready', 'checking', 'unavailable', 'unchanged', 'requested', 
 const object = (v) => v && typeof v === 'object' && !Array.isArray(v);
 const caption = (v) => typeof v === 'string' ? v.slice(0, 120) : '';
 const previewId = (value) => typeof value === 'string' && /^[a-z0-9][a-z0-9_.-]{0,79}$/i.test(value) ? value : '';
-
-function bothSeatsOff(climate) {
-    return object(climate) && ['driver.heat', 'passenger.heat'].every((key) => {
-        const seat = climate[key];
-        return seat && Number.isInteger(seat.max) && seat.max >= 1 && seat.max <= 4 && seat.level === 0;
-    });
-}
 
 function connectStatus(error) {
     return error && (error.code === 'EACCES' || error.code === 'EPERM')
@@ -128,8 +121,7 @@ class Overlays {
 
     resetPicker() {
         this.panel = 'settings';
-        this.seatResult = '';
-        this.seatNote = '';
+        this.iterioSeatResult = '';
         this.slot = 0;
         this.page = 0;
         this.query = '';
@@ -198,7 +190,7 @@ class Overlays {
         this.pending = kind;
         this.deadline = setTimeout(() => {
             this.connectionFailed('PP DATA Overlays did not respond');
-        }, kind === 'seat-trim' ? SEAT_SETUP_TIMEOUT : REPLY_TIMEOUT);
+        }, REPLY_TIMEOUT);
     }
 
     connectionFailed(status) {
@@ -259,7 +251,6 @@ class Overlays {
                 this.connectionFailed(caption(error) || connectStatus());
                 return;
             }
-            if (this.pending === 'seat-trim') this.seatNote = caption(msg.seatNote);
             this.clearPending();
             this.error = caption(error);
             return;
@@ -279,13 +270,9 @@ class Overlays {
                 this.targets = [];
                 this.icons = null;
             }
-            if (this.pending === 'seat-trim' && update !== true) {
-                if (this.notice === 'Seat LED background saved' ||
-                    this.notice === 'Seat background saved. Turn off the seat buttons in IterioDev Overlays') {
-                    this.seatResult = this.notice;
-                } else {
-                    this.error = 'Seat LED background could not be confirmed';
-                }
+            if (this.pending === 'hide-iterio-seat-buttons' && update !== true) {
+                if (ITERIO_SEAT_RESULTS.includes(this.notice)) this.iterioSeatResult = this.notice;
+                else this.error = 'Could not confirm IterioDev seat button settings';
                 this.clearPending();
             } else if (this.pending === 'state' && update !== true) {
                 if (this.expectedCount !== null && this.expectedCount !== state.count) {
@@ -312,6 +299,7 @@ class Overlays {
         this.expectedCount = message.op === 'count' ? message.count : null;
         this.error = '';
         this.notice = '';
+        this.iterioSeatResult = '';
         this.waitFor(response);
         this.socket.write(JSON.stringify(message) + '\n');
         return true;
@@ -391,11 +379,6 @@ class Overlays {
             return;
         }
         if (id === 'overlay:all-slots') {
-            if (this.panel === 'seat-setup' && this.pending) return;
-            if (this.panel === 'seat-setup') {
-                this.seatNote = '';
-                this.error = '';
-            }
             this.panel = 'settings';
             this.targets = [];
             this.icons = null;
@@ -404,14 +387,8 @@ class Overlays {
         if (!this.current || this.pending) return;
         const [, command, a, b] = id.split(':');
         const number = Number(a);
-        if (command === 'seat-setup' && this.panel === 'settings') {
-            this.panel = 'seat-setup';
-            this.seatResult = '';
-            this.seatNote = '';
-            this.error = '';
-        } else if (command === 'seat-save' && this.panel === 'seat-setup' && !this.seatResult && bothSeatsOff(this.current.climate)) {
-            this.seatNote = '';
-            this.send({ op: 'seat-trim' }, 'seat-trim');
+        if (command === 'hide-iterio-seat-buttons' && this.panel === 'settings') {
+            this.send({ op: command }, command);
         } else if (command === 'shift' && this.panel === 'settings') {
             this.changeShift(a, b);
         } else if (command === 'm-mode' && this.panel === 'settings') {
@@ -477,12 +454,7 @@ class Overlays {
         view.navigation = state.navigation === 'ready' || state.navigation === 'unavailable' ? state.navigation : '';
         view.render = caption(state.render);
         view.notice = this.error || this.notice;
-        if (this.panel === 'seat-setup') {
-            view.seatsOff = !!bothSeatsOff(state.climate);
-            view.seatResult = this.seatResult;
-            view.seatNote = this.seatNote;
-            view.seatError = this.error;
-        }
+        view.iterioSeatResult = this.iterioSeatResult || '';
         view.slots = state.slots.map((slot) => ({
             title: caption(slot.title), icon: caption(slot.iconName),
             missing: slot.missing === true, empty: slot.empty === true,

@@ -255,59 +255,31 @@ test('Overlays overview, native focus and shortcut pickers in English and Spanis
     assert(!render().has('overlay:slot:0'));
     deliver({ state: state(4) });
     assert.strictEqual(overlays.view().busy, false);
-    const beforeSeatSetup = requests.length;
-    overlays.action('overlay:seat-save');
-    tap('seat-setup');
-    assert(!render().has('overlay:seat-save'), 'both seats must report Off before capture');
-    tap('all-slots');
-    assert.strictEqual(requests.length, beforeSeatSetup, 'opening or cancelling setup must not capture the display');
-    tap('seat-setup');
-    const seatsOff = state(4);
-    seatsOff.climate['driver.heat'].level = 0;
-    deliver({ update: true, state: seatsOff });
+    const hideAction = 'hide-iterio-seat-buttons';
+    const stateWithHeat = state(4);
+    const requestCount = requests.length;
+    deliver({ update: true, state: stateWithHeat });
+    assert.strictEqual(requests.length, requestCount, 'receiving seat state must not change another tool');
     for (const language of ['en', 'es']) {
-        const translate = translator(language);
-        const { labels, cards } = measureLayout(language, 'seat-setup-' + language);
-        const lines = labels.map(row => row.label).join(' ');
-        for (const message of [
-            'Seat LED setup', 'Both seats are off', 'Save seat background',
-            'PP DATA reads the center display once on this head unit and saves only the background below the two seat icons.',
-            'If IterioDev Overlays is installed, saving also hides its two seat-heating buttons.',
-            'Save the background again after changing the climate bar theme.',
-        ]) assert(lines.includes(translate(message)), 'missing setup text in ' + language + ': ' + message);
-        const [card] = cards;
-        for (const item of labels.filter(row => row.y >= card.y)) {
-            assert(item.left >= card.x && item.right <= card.x + card.w && item.bottom <= card.y + card.h,
-                'setup text left the detail panel: ' + item.label);
-        }
+        const name = translator(language)('Hide IterioDev seat buttons');
+        checkOverview(language, [name], []);
     }
-    selectByKnob('seat-save');
-    assert.deepStrictEqual(requests.pop(), { op: 'seat-trim' });
-    deliver({ update: true, state: seatsOff });
+    selectByKnob(hideAction);
+    assert.deepStrictEqual(requests.pop(), { op: hideAction });
+    deliver({ update: true, state: stateWithHeat });
     assert(overlays.view().busy);
-    assert(!render().has('overlay:seat-save'));
-    const captureError = 'Could not identify the climate bar on the center display';
-    const seatNote = 'Check the seat buttons in IterioDev Overlays';
-    deliver({ error: captureError, seatNote });
-    deliver({ update: true, state: seatsOff });
-    for (const language of ['en', 'es']) {
-        const { labels, cards } = measureLayout(language);
-        const translate = translator(language);
-        const lines = labels.map(item => item.label).join(' ');
-        for (const message of [captureError, seatNote]) assert(lines.includes(translate(message)));
-        for (const item of labels.filter(row => row.y >= cards[0].y)) {
-            assert(item.bottom <= cards[0].y + cards[0].h, 'setup error and retry must fit the panel');
-        }
+    assert(!render().has('overlay:' + hideAction), 'a pending operation must not be sent twice');
+    const failure = 'Could not confirm IterioDev seat button settings';
+    deliver({ error: failure });
+    deliver({ update: true, state: stateWithHeat });
+    for (const language of ['en', 'es']) checkOverview(language, [translator(language)(failure)], []);
+    for (const notice of ['IterioDev seat buttons hidden', 'No active IterioDev seat buttons', 'IterioDev Overlays is not running']) {
+        tap(hideAction);
+        assert.deepStrictEqual(requests.pop(), { op: hideAction });
+        deliver({ state: { ...stateWithHeat, notice } });
+        deliver({ update: true, state: stateWithHeat });
+        for (const language of ['en', 'es']) checkOverview(language, [translator(language)(notice)], []);
     }
-    tap('seat-save');
-    assert.strictEqual(overlays.view().seatNote, '');
-    assert.deepStrictEqual(requests.pop(), { op: 'seat-trim' });
-    deliver({ state: { ...seatsOff, notice: 'Seat LED background saved' } });
-    deliver({ update: true, state: seatsOff });
-    assert.strictEqual(overlays.view().seatResult, 'Seat LED background saved');
-    assert(!render().has('overlay:seat-save'));
-    tap('all-slots');
-    assert.strictEqual(overlays.view().panel, 'settings');
     checkOverview('en', ['Shortcuts', 'M Mode', 'Shift lights', 'Lights start at', 'All flash at', 'Head-up display',
         'Signal source', 'Cluster renderer', '4500 rpm', '6500 rpm', 'Link to M1 / M2', 'Start in SPORT',
         'M1 on', 'M2 on', 'M1 / M2 off', 'M1 active · SPORT',

@@ -145,40 +145,36 @@ test('an error before the Settings handshake can recover on the next connection'
     }
 });
 
-test('seat setup waits for its own reply and never captures again after a timeout without a new save', (t) => {
+test('an explicit IterioDev seat preference waits for its own reply and is never replayed on reconnect', (t) => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     const { overlays, sockets, deliver } = fixture();
-    const state = { count: 0, slots: [{}, {}, {}, {}],
-        climate: { 'driver.heat': { level: 0, max: 4 }, 'passenger.heat': { level: 0, max: 4 } } };
-    const start = () => {
-        overlays.action('overlay:seat-setup');
-        overlays.action('overlay:seat-save');
-        assert.deepEqual(sockets.at(-1).requests, [{ op: 'seat-trim' }]);
-    };
+    const state = { count: 0, slots: [{}, {}, {}, {}] };
+    const command = 'hide-iterio-seat-buttons';
     try {
         overlays.enter();
         deliver({ state });
-        start();
-        t.mock.timers.tick(14_999);
-        deliver({ update: true, state: { ...state, notice: 'Seat LED background saved' } });
+        assert.deepEqual(sockets[0].requests, []);
+        overlays.action('overlay:' + command);
+        assert.deepEqual(sockets[0].requests, [{ op: command }]);
+        const notice = 'IterioDev seat buttons hidden';
+        deliver({ update: true, state: { ...state, notice } });
         assert.equal(overlays.view().busy, true);
-        assert.equal(overlays.view().seatResult, '');
-        t.mock.timers.tick(1);
+        assert.equal(overlays.view().iterioSeatResult, '');
+        t.mock.timers.tick(4000);
         assert.equal(overlays.view().status, 'PP DATA Overlays did not respond');
         assert.equal(sockets[0].destroyed, true);
         t.mock.timers.tick(1000);
         overlays.resume();
         deliver({ state });
-        assert.equal(overlays.view().panel, 'settings');
         assert.deepEqual(sockets[1].requests, []);
-        start();
-        const notice = 'Seat background saved. Turn off the seat buttons in IterioDev Overlays';
+        sockets[0].emit('data', JSON.stringify({ state: { ...state, notice } }) + '\n');
+        assert.equal(overlays.view().iterioSeatResult, '');
+        overlays.action('overlay:' + command);
         deliver({ state: { ...state, notice } });
         deliver({ update: true, state });
-        assert.equal(overlays.view().seatResult, notice);
+        assert.equal(overlays.view().iterioSeatResult, notice);
         assert.equal(overlays.view().busy, false);
-        overlays.action('overlay:seat-save');
-        assert.deepEqual(sockets[1].requests, [{ op: 'seat-trim' }]);
+        assert.deepEqual(sockets[1].requests, [{ op: command }]);
     } finally {
         overlays.leave();
     }

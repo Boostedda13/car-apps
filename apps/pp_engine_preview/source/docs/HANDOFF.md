@@ -2,11 +2,11 @@
 
 ## Heated-seat release status
 
-PP DATA 0.2.46 and Overlays 0.1.24 use BMW’s stock center-screen grabber for Seat LED setup. On the reporting car, 0.2.45 displayed **Could not read clean seat trim from the display**, and the owner could see the stripe at levels two, three and four. That message means the companion had accepted both Off readings but could not acquire a usable sample. The old check combined several failure causes into one message. Its exact cause on the car is unknown.
+PP DATA 0.2.47 / Overlays 0.1.25 removes the saved-background painter. Each seat draws its firmware glyph and one red 24 × 8 px LED per confirmed level. The rest of the seat indicator has zero alpha, even during a press, renderer delay, or the first frame after switching Off. No setup or screen capture is needed. An old calibration file has no effect.
 
-With both heaters Off and the car parked, open **PP DATA → Settings → Overlays → Seat LED setup → Save seat background**. The repair is active after **Seat LED background saved**. Earlier successful samples remain usable. Repeat after a theme change. Setup also hides the two seat-heat buttons of IterioDev Overlays when present. A failure keeps the previous samples and explains which stage failed.
+The owner confirmed that saving worked in 0.2.46. At two LEDs, the dash showed a black line across the remaining positions and a red tip. A replay of the shipped 0.1.24 tool reproduced that shape when a dark sample containing two red edge pixels per row was used over light trim. That test identifies a defect in PP; the car’s saved pixel values and any separate factory contribution were unavailable.
 
-The LEDs retain the 24 × 8 px faces and 8 px gaps from 0.1.18. Test every tap against a continuous underline and against a second segmented painter, on both seats. The final image must match the original trim outside the expected red faces, including the first Off frame. Run the acquisition-to-render replay as well as the source and package suites. Confirmation on the reporting car is outstanding. [Drawing audit and release checks](HEATED-SEAT-DRAWING.md)
+In **Settings → Overlays**, **Hide IterioDev seat buttons** disables the independent IterioDev seat drawings. BMW can display its own active heat indicator. A transparent overlay leaves that underlying indicator visible. The public interfaces inspected do not expose a separate visibility setting for its underline. See the [drawing audit and test procedure](HEATED-SEAT-DRAWING.md).
 
 ## Earlier releases
 

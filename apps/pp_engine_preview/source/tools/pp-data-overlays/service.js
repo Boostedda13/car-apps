@@ -17,13 +17,10 @@ const { APP, startStrip } = require('./strip');
 const { scan: scanHeatIcons, makeIcons, dropIcons } = require('./oe-icons');
 const { loadIcon, createAppIcons } = require('./app-icons');
 const { recoverDisplaySettings } = require('./settings-recovery');
-const seatTrimStore = require('./seat-trim-store');
-const { captureSeatTrim } = require('./seat-trim-source');
 const { hideIterioSeatButtons } = require('./iterio-seats');
 
 const SOCKET = '/run/pp-data-overlays/ctl.sock';
 const SETTINGS = '/var/opt/pp-data-overlays/settings.json';
-const SEAT_TRIM_FILE = '/var/opt/pp-data-overlays/seat-background.bin';
 const SEATS = ['driver.heat', 'passenger.heat'];
 const RENDERER = '/var/opt/mgu-render/current/mgu_render_client.js';
 const chmod = promisify(fs.chmod);
@@ -34,17 +31,6 @@ const APP_START_SETTLE_MS = 2000;
 const APP_SWITCH_SETTLE_MS = 300;
 const HEAT_KEYS = ['driver.heat', 'passenger.heat', 'driver.wheel'];
 const ICON_RETRY_MS = 5000;
-const SEAT_CAPTURE_ERRORS = new Map([
-    ['SEAT_CAPTURE_IDENTITY', 'BMW screen capture account is unavailable'],
-    ['SEAT_CAPTURE_TOOL_MISSING', 'BMW screen grabber is missing'],
-    ['SEAT_CAPTURE_UNAVAILABLE', 'Center display capture is unavailable'],
-    ['SEAT_CAPTURE_TIMEOUT', 'Center display capture timed out'],
-    ['SEAT_CAPTURE_LAYOUT', 'Center display layout is unsupported'],
-    ['SEAT_CAPTURE_ICONS', 'Could not identify the climate bar on the center display'],
-    ['SEAT_CAPTURE_OBSCURED', 'Seat background is still obscured'],
-    ['SEAT_CAPTURE_STORAGE', 'Temporary display storage is unavailable'],
-    ['SEAT_CAPTURE_CHANGED', 'Seat display changed. Try setup again'],
-]);
 
 function createPreviewQueue(load, send) {
     let request = null;
@@ -347,12 +333,6 @@ function createController(initial, write, scan, hmi, changed, clock = Date.now, 
 
 async function run() {
     const initial = await load(SETTINGS);
-    let seatTrim = await seatTrimStore.load(SEAT_TRIM_FILE).catch(error => {
-        console.warn('PP DATA seat background:', error.message);
-        return null;
-    });
-    let sampling = false;
-    let heatGeneration = 0;
     const createClimate = require('./climate');
     const hmi = navigation();
     const clients = new Set();
@@ -437,10 +417,6 @@ async function run() {
     }
 
     const climate = createClimate((state) => {
-        if (SEATS.some(key => {
-            const previous = confirmedHeat[key], next = state[key];
-            return !!previous !== !!next || (next && (previous.level !== next.level || previous.max !== next.max));
-        })) heatGeneration++;
         confirmedHeat = state;
         publishHeat();
         discoverIcons();
@@ -464,58 +440,20 @@ async function run() {
             else climate.tap(key);
         }, controller.status, Date.now, climate.revision);
         strip.setHeatIcons(heatIcons);
-        if (seatTrim) SEATS.forEach(key => strip.setSeatTrim(key, seatTrim[key]));
         controller.status('connecting');
     }
 
-    async function setupSeats(client, uid) {
-        if (sampling) return { error: 'Seat LED setup is busy' };
-        const generation = heatGeneration;
-        const revisions = SEATS.map(key => climate.revision(key));
-        const authorized = () => !stopping && !client.destroyed && owner === uid;
-        const valid = () => authorized() && strip && generation === heatGeneration && SEATS.every((key, i) =>
-            heatIcons[key] && confirmedHeat[key] && confirmedHeat[key].level === 0 &&
-            Number.isSafeInteger(revisions[i]) && revisions[i] === climate.revision(key) && strip.canSampleSeatTrim(key));
-        if (!valid()) return { error: 'Turn both seat heaters off and wait for the icons to settle' };
-        sampling = true;
+    async function hideSeatButtons(isCurrent) {
         try {
-            let notice = 'Seat LED background saved';
-            let seatNote;
-            function failure(error) {
-                return seatNote ? { error, seatNote } : { error };
-            }
-            try {
-                const result = await hideIterioSeatButtons(SEATS, { isReady: valid });
-                if (result.changed.length) {
-                    seatNote = 'Iterio seat buttons hidden';
-                    // Its preference response precedes its compositor swap. Let the prior seat bitmap retire.
-                    await new Promise(resolve => setTimeout(resolve, 160));
-                }
-            } catch (error) {
-                console.warn('PP DATA seat button setup:', error.message);
-                notice = 'Seat background saved. Turn off the seat buttons in IterioDev Overlays';
-                seatNote = 'Check the seat buttons in IterioDev Overlays';
-            }
-            if (!valid()) return failure('Seat display changed. Try setup again');
-            let sample;
-            try {
-                sample = await captureSeatTrim(SEATS, valid, heatIcons);
-            } catch (error) {
-                console.warn('PP DATA seat capture:', error.message);
-                return failure(valid() ? SEAT_CAPTURE_ERRORS.get(error.code) || 'Could not read the center display' :
-                    'Seat display changed. Try setup again');
-            }
-            if (!valid()) return failure('Seat display changed. Try setup again');
-            try { await seatTrimStore.save(SEAT_TRIM_FILE, sample); }
-            catch (error) {
-                console.warn('PP DATA seat background:', error.message);
-                return failure('Could not save the seat background');
-            }
-            // The accepted scene is now durable. A heat change after capture can use it immediately.
-            seatTrim = sample;
-            if (strip && !stopping) SEATS.forEach(key => strip.setSeatTrim(key, sample[key]));
+            const result = await hideIterioSeatButtons(SEATS, { isReady: isCurrent });
+            let notice = 'IterioDev seat buttons hidden';
+            if (!result.present) notice = 'IterioDev Overlays is not running';
+            else if (!result.changed.length) notice = 'No active IterioDev seat buttons';
             return { state: Object.assign(controller.view(), { notice }) };
-        } finally { sampling = false; }
+        } catch (error) {
+            console.warn('PP DATA IterioDev seat buttons:', error.message);
+            return { error: 'Could not confirm IterioDev seat button settings' };
+        }
     }
 
     const server = net.createServer((client) => {
@@ -547,10 +485,11 @@ async function run() {
                     if (Object.keys(message).length !== 1) { send(client, { error: 'Unexpected settings recovery arguments' }); return; }
                     const settingsRecovery = await recoverDisplaySettings(authorizedUid);
                     if (!stopping && owner === authorizedUid) send(client, { settingsRecovery });
-                } else if (message && message.op === 'seat-trim') {
-                    if (Object.keys(message).length !== 1) { send(client, { error: 'Unexpected seat setup arguments' }); return; }
-                    const reply = await setupSeats(client, authorizedUid);
-                    if (!stopping && owner === authorizedUid) send(client, reply);
+                } else if (message && message.op === 'hide-iterio-seat-buttons') {
+                    if (Object.keys(message).length !== 1) { send(client, { error: 'Unexpected seat button arguments' }); return; }
+                    const isCurrent = () => !stopping && !client.destroyed && owner === authorizedUid;
+                    const reply = await hideSeatButtons(isCurrent);
+                    if (isCurrent()) send(client, reply);
                 } else send(client, await controller.command(message));
             }
             catch (error) { send(client, { error: 'Overlays request failed' }); }

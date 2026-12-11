@@ -85,16 +85,23 @@ test('one explicit setup disables both seats with one patch and leaves all other
     assert.deepEqual(requests[1], { op: 'set', settings: { show: { [DRIVER]: 'off', [PASSENGER]: 'off' } } });
 });
 
-test('inactive seats and an absent server need no preference writes', async t => {
+test('hiding both seats survives a late provider and a disabled climate strip being enabled on wake', async t => {
     const snapshot = state();
-    snapshot.car.seats.driver.heat = false;
-    snapshot.settings.show[PASSENGER] = 'off';
-    const { socketPath, requests } = await endpoint(t, snapshot);
-    assert.deepEqual(await hideIterioSeatButtons([DRIVER, PASSENGER], { socketPath }), { present: true, changed: [] });
     snapshot.settings.seats = false;
-    snapshot.settings.show[PASSENGER] = 'on';
-    assert.deepEqual(await hideIterioSeatButtons([PASSENGER], { socketPath }), { present: true, changed: [] });
-    assert.deepEqual(requests, [{ op: 'get' }, { op: 'get' }]);
+    snapshot.car.seats.driver.heat = false;
+    snapshot.car.seats.passenger.heat = false;
+    const original = structuredClone(snapshot);
+    const { socketPath, requests } = await endpoint(t, snapshot);
+    assert.deepEqual(await hideIterioSeatButtons([DRIVER, PASSENGER], { socketPath }),
+        { present: true, changed: [DRIVER, PASSENGER] });
+    const patch = { [DRIVER]: 'off', [PASSENGER]: 'off' };
+    Object.assign(original.settings.show, patch);
+    assert.deepEqual(snapshot, original, 'only the two persisted seat visibility preferences change');
+
+    snapshot.settings.seats = true;
+    snapshot.car.seats.driver.heat = snapshot.car.seats.passenger.heat = true;
+    assert.deepEqual(await hideIterioSeatButtons([DRIVER, PASSENGER], { socketPath }), { present: true, changed: [] });
+    assert.deepEqual(requests, [{ op: 'get' }, { op: 'set', settings: { show: patch } }, { op: 'get' }]);
     assert.deepEqual(await hideIterioSeatButtons([DRIVER], { socketPath: socketPath + '.absent' }),
         { present: false, changed: [] });
 });

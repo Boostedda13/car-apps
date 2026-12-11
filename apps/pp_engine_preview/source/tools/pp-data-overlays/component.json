@@ -1,7 +1,7 @@
 {
   "id": "pp-data-overlays",
   "kind": "tool",
-  "version": "0.1.24",
+  "version": "0.1.25",
   "title": "PP DATA Overlays",
   "description": "iDrive 8 shortcuts, heater buttons, shift lights, and M Mode mappings for PP DATA.",
   "mguHmi": ["ID8"],
@@ -23,9 +23,6 @@
     { "path": "tools/pp-data-overlays/navigation-worker.js", "from": "navigation-worker.js", "mode": "0644" },
     { "path": "tools/pp-data-overlays/navigation.js", "from": "navigation.js", "mode": "0644" },
     { "path": "tools/pp-data-overlays/oe-icons.js", "from": "oe-icons.js", "mode": "0644" },
-    { "path": "tools/pp-data-overlays/seat-trim-source.js", "from": "seat-trim-source.js", "mode": "0644" },
-    { "path": "tools/pp-data-overlays/seat-trim-store.js", "from": "seat-trim-store.js", "mode": "0644" },
-    { "path": "tools/pp-data-overlays/seat-trim-grabber.js", "from": "seat-trim-grabber.js", "mode": "0644" },
     { "path": "tools/pp-data-overlays/service.js", "from": "service.js", "mode": "0644" },
     { "path": "tools/pp-data-overlays/settings-recovery.js", "from": "settings-recovery.js", "mode": "0644" },
     { "path": "tools/pp-data-overlays/shift-lights.js", "from": "shift-lights.js", "mode": "0644" },

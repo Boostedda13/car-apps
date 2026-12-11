@@ -89,13 +89,17 @@ class StorePackageTest(unittest.TestCase):
                     self.assertFalse({"tests", "fixtures"}.intersection(Path(name).parts), name)
                 self.assertIn("files/tools/pp-data-overlays/strip.js", members)
                 # The vehicle workers inherit this service's identity. BMW's root SOME/IP
-                # policy expects both UID and primary GID 0; only screen capture changes identity.
+                # policy expects both UID and primary GID 0.
                 unit = archive.extractfile("units/pp-data-overlays.service").read().decode().splitlines()
                 self.assertIn("User=root", unit)
                 self.assertTrue(all(line == "Group=root" for line in unit if line.startswith("Group=")))
-                for module in ("iterio-seats.js", "seat-trim-grabber.js", "seat-trim-source.js", "seat-trim-store.js"):
-                    payload = archive.extractfile("files/tools/pp-data-overlays/" + module).read()
-                    self.assertEqual(payload, (TOOL / module).read_bytes(), module)
+                self.assertEqual(archive.extractfile("files/tools/pp-data-overlays/iterio-seats.js").read(),
+                                 (TOOL / "iterio-seats.js").read_bytes())
+                self.assertFalse(any("/seat-trim-" in name for name in members))
+                # Installed units may still have a saved background. No runtime module should load it.
+                for name in members:
+                    if name.startswith("files/") and name.endswith(".js"):
+                        self.assertNotIn(b"seat-background.bin", archive.extractfile(name).read(), name)
                 dropin = "dropins/mgu-render.service.d/pp-data-overlays.conf"
                 self.assertEqual([name for name in members if name.startswith("dropins/mgu-render.service.d/")], [dropin])
                 registration = archive.extractfile(dropin).read().decode().splitlines()

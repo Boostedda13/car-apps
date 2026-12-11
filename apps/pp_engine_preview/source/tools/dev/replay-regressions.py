@@ -14,8 +14,7 @@ SOURCE = Path(__file__).resolve().parents[2]
 SUITES = {
     "pp-data-overlays": (
         "seat-climate.cjs", "seat-fourth-tap.cjs", "seat-draw-commands.cjs",
-        "seat-trim-grabber.cjs", "seat-trim-source.cjs", "seat-trim-store.cjs", "seat-trim-render.cjs",
-        "seat-composed-repair.cjs", "seat-iterio-ownership.cjs",
+        "seat-alpha.cjs", "seat-composition.cjs", "seat-iterio-ownership.cjs",
         "overlay-strip-recovery.cjs", "overlays-service-start.cjs", "seat-climate-worker.cjs",
         "m-mode.cjs", "m-mode-worker.cjs",
     ),
