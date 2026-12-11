@@ -176,7 +176,7 @@ You can repeat the build to another temporary directory and compare both archive
 ## Publish to the personal Store
 
 1. Compare local `main` with both remote branches and confirm both push URLs are under `Boostedda13`. Incorporate remote changes without overwriting them. Review the scope, tests, and candidate. Commit the source and notes and push development `main`. The user installs from the Store's `main`, so complete the Store publish in the same task for approved runtime changes.
-2. Copy the candidate's `store-stage/` contents over the Store checkout without deleting its history, old versioned app archives, or root README. Review any payload paths deleted from the companion manifest and remove only those obsolete files from its staged source directory. The builder prepares these paths:
+2. Copy the candidate's `store-stage/` contents over the Store checkout without deleting its history or root README. Then remove the previous versioned app archive from `apps/pp_engine_preview/`, so that only the current one is on the branch. MGU Store refuses a source whose branch download is larger than 64 MiB and reports `More than expected 67108864 bytes`; the 0.2.48 release ran into this with 33 archives on the branch. Removed archives stay in the Store repository's history. Check the size with `git archive --format=tar.gz HEAD | wc -c` before pushing. Review any payload paths deleted from the companion manifest and remove only those obsolete files from its staged source directory. The builder prepares these paths:
 
    - `apps/pp_engine_preview/app.json`, `icon.png`, and `pp_engine_preview@<app-version>.tgz`
    - `native/pp-data-overlays/component.json`, its declared payload, and companion README
