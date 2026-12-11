@@ -4755,3 +4755,127 @@ The HANDOFF.md:11 part of docs-history/f10 is the same point as whole-overlay/f4
 - node tools/dev/seat-composition.cjs /home/user/car-apps/tools/iteriodev-overlays: "IterioDev Overlays 0.5.0 removed both heat buttons from its frame and kept the other seven images."
 - Mutation runs in scratch copies: guard 12/12 killed (after tightening two tests); strip/service/manager 17/17 applied mutants killed (one redundant line removed instead of tested).
 - Review verdicts acted on: strip-state f1, f3; tap-chain f2, f4, f5; tests f1, f2 (seat-led-strip only), f4, f5, f6, f7, f9, f10; docs-history f3, f4, f5, f6, f7, f8, f10; whole-overlay f1, f4. Left for the owner: docs-history f1, f2 (look), whole-overlay f3 (wheel bar), strip-state f4 / tap-chain f1 / tests f3 (periods without a painted strip). Not done: strip-state f2, f5; tests f8.
+## review:critic
+
+Role: completeness critic for commit 0e3f2c3 (parent 3a02988). Scratch: /tmp/claude-0/s/476802446402/scratchpad/review-critic
+(source/ = `git archive 0e3f2c3`, byte-exact commit tree; wt/ = copy of the working tree at 15:20 UTC; checks/ = scripts and outputs).
+Baseline in source/: node v22.23.5 `node --test tests/*.cjs` -> 233 tests, 233 pass, 0 fail. Repository untouched except this append.
+Nothing ran on the car. No stored memory was available or used. SRC = apps/pp_engine_preview/source.
+
+### C1. A heat change whose notification does not reach PP (ran; not covered by any lens)
+strip-state/f4 and tap-chain/f1 bound the clear-strip window by "the car's report latency". Nobody ran the case where the
+change notification never arrives. checks/missed-report.cjs drives the real createNativeClimate (climate-worker.js) in virtual
+time; the fake car delivers the initial value on subscribe, then changes heat without calling the listener:
+  ClimateMaster: PP showed {"level":0,"max":4}, car went 0 -> 2 silently; PP followed after 27600 ms; reads after the change: 1
+  ClimateMaster: PP showed {"level":3,"max":4}, car went 3 -> 0 silently; PP followed after 27600 ms
+  legacy, manual zone: PP showed {"level":0,"max":3}, car went 0 -> 2 silently; PP followed after 27600 ms
+  legacy, AUTO zone (statusAURAPerso, no getter): car went 0 -> 2 silently; PP followed after NEVER (10 min watched); reads: 0
+  legacy, AUTO zone: PP showed {"level":3,"max":4}, car went 3 -> 0 silently; NEVER; PP still shows {"level":3,"max":4}
+Code path: the only correction is the periodic read, REFRESH_MS = 30000 (climate-worker.js:9, :536); statusAURAPerso has
+attribute 's' only and freshField() never lets it expire (:142), so no read and no timeout exists for it.
+What the screen does meanwhile, by strip.js:63 and :69-72: PP level 0 with heat on -> strip fully clear, whatever is under the
+button shows (up to 30 s; no limit on a legacy AUTO zone); PP level 3 with heat off -> three red LEDs stay lit (same limits).
+Why a lost notification is not far-fetched: SRC/docs/HANDOFF.md:33 records that on this head unit a service "could accept a
+subscription without sending its current state", and recoverSilentAuto (climate-worker.js:455-466) exists for a subscription
+that stays silent from the start; a change lost later has no counterpart. Pre-fix audit note D6 (this log, "Legacy AUTO level
+has no re-read", code reading only) said the same for AUTO; nothing after the fix picked it up or ran it.
+Open on the car: does the seat status ever change without a notification (touch the seat button 20 times from the car's own
+climate menu with PP visible and compare).
+
+### C2. The line under the seat has never been measured on this car, and the tool that can measure it was removed
+Three numbers decide whether 0.1.26 looks right on the car and five confirmed findings hinge on them (strip-state/f3, f4,
+tap-chain/f1, f4, tests/f1): (1) the line's exact columns and rows at each seat, (2) how long it stays after Off,
+(3) how soon it appears when heat is switched on away from PP's button. None is in the repository:
+- Columns/rows come from one comment in the reference tool, /home/user/car-apps/tools/iteriodev-overlays/overlays.js:48-51:
+  "The M4's bar (screenshots 2026-11-02 / -03) ... heat 864-983 ... measured with the HMI's own icons on; passenger heat by
+  the driver's". The passenger position (2486) is derived there, not measured, and the car is the reference author's.
+  PP paints exactly x 864-983 / 2486-2605, rows 939-946 (strip.js:18, :66-67). A line one pixel wider or shifted shows
+  beside the strip. Every test models only the 120 x 120 surface (tests/seat-led-strip.cjs:47-49, :62-64: `new Canvas(120, 120)`,
+  line = fillRect(0, 99, 120, 6)), so no test can see anything outside PP's rectangle by construction.
+- Times: SRC/docs/HANDOFF.md:13 says 3 s is unconfirmed; 3200 ms is close to the reference's PENDING_MS 3000 (overlays.js:46).
+A measuring tool existed and worked on this car: commit 4b859b3 shipped tools/pp-data-overlays/seat-trim-grabber.js
+(/usr/bin/winston-grabber --screen=center --num-frames=1 --pipeline=rgb,file) and seat-trim-source.js, which read screen rows
+938-947 at x 864 and 2486 (FIRST_ROW = 938, ROWS = 10, :20) and rejected a red run of 6 px (:77). Its comment (:124) says a
+stock screenshot can lack PP's own layer, i.e. it sees the screen under PP's surface. HANDOFF.md:19: "The owner confirmed that
+saving worked in 0.2.46". Commit 3a02988 deleted all of it (`git show --stat 3a02988`: seat-trim-grabber.js -116,
+seat-trim-source.js -231, seat-trim-store.js -92 and four tests). WORKFLOW.md:75 still describes checking "existing lossless
+captures of the final screen" with check-seat-frame.cjs, but nothing in the tree can produce one now.
+Check that settles it (not runnable here): a dev-only capture on the parked car, heat on at each seat: one full frame for (1);
+a frame every 200 ms for 8 s after the fifth tap for (2); the same after switching heat on in the climate menu for (3).
+Not run: needs the head unit.
+
+### C3. Sweep of files no lens read for the owner's rule (ran)
+docs-history read SRC and seven documents. Not read by any lens: memory/handoffs/seat-led-bar.md, memory/handoffs/ACTIVE.md,
+the committed part of this log (1202 lines at 0e3f2c3), commit messages, /home/user/car-apps/README.md,
+apps/pp_engine_preview/README.md, the Spanish strings (package/data/language.js:16-20).
+grep for 40 phrases (cannot control / cannot observe / not ours / someone else / other painter / native indicator / ...):
+- memory/handoffs/seat-led-bar.md at 0e3f2c3, line 24: "Cover is timed (3.2 s, ends on the 800 ms timer) rather than tied to
+  anything under the button, which we cannot observe." Says what is under the button cannot be observed; 4b859b3 observed
+  exactly those pixels on the car (C2). Line 25: "Did not automate "Hide IterioDev seat buttons"; the painted strip makes it
+  unnecessary" (same point as whole-overlay/f4). Both lines are gone in the later rewrite at HEAD b8af7c8, whose line 23 now
+  says "anything else under the button, which cannot be checked from the repo".
+- this log, line 1046 (committed in 0e3f2c3): "our opaque pixels cannot hide its 6-row backing and segments".
+- Clean: ACTIVE.md, both README files outside SRC, the Spanish strings (they name only IterioDev's buttons), and the commit
+  messages of the last 30 PP commits (`git log --format=%B`): no sentence about who controls the seat area.
+- tests/seat-led-strip.cjs:109 "The other painter can draw its line as soon as the seat is touched" belongs to the family
+  already listed under tests/f10 (:63, :123, :153); not counted again.
+
+### C4. show(true) goes out before the frame of a new visibility period (ran)
+strip.js:184 `client.show(next)` runs before :188 `frame(control, now)`, and :137 submits no frame while one is in flight.
+The pre-fix audit noted the order in one sentence (this log, line 1027); no lens of this review tested it. Since 0e3f2c3 the
+kept picture can be a dark strip or LEDs. checks/stale-show.js: real startStrip, renderer double that keeps a hidden
+surface's last acknowledged buffer (assumption; mgu-render is not in the repository), acknowledgement 50 ms:
+  A  level 3 drawn, 60 s clock step (wake), car reports Off while hidden:
+     show(true) at 93200 ms -> on screen R24 S8 R24 S8 R24 S8 G24 (3 red LEDs, heat Off); correct picture 50 ms later
+  B  covered Off drawn, wake: show(true) -> on screen S120 (dark line at settled Off); correct picture 50 ms later
+  C  frame in flight when PP hid the seat, acknowledged 300 ms after show: old picture for 300 ms, then that older frame
+     (R24 S8 R24 S8 G24 S8 G24), then correct 50 ms later
+  D  frame in flight at hide never acknowledged: 3 red LEDs with heat Off stayed 4000 ms, until the stall replacement
+     (strip.js:328-333, FRAME_ACK_MS)
+With ACK=250 the stale time in A is 250 ms. Whether mgu-render keeps or clears a hidden surface's buffer is the open fact;
+on the car: switch a seat to level 3, let the unit sleep, switch heat off from the climate menu in the first 15 s after wake,
+watch the button when it appears. Submitting the frame before show() would make the question moot.
+
+### C5. Frame cadence against the renderer's silence rule (ran; clean here, margin stated)
+The reference states "an app silent for 3 s is hidden" (tools/iteriodev-overlays/overlays.js:826) and sends a frame every
+1000 ms. PP repeats an unchanged seat frame only when 1600 ms have passed, checked on an 800 ms timer (strip.js:146, :363).
+A Date.now() difference of 1599 ms at the second tick would push the repeat to 2400 ms. Measured with the real strip.js,
+real timers, real clock, one seat at level 2, renderer double acknowledging at once (checks/cadence.js, 260 s per process):
+  Node v8.17.0, 6 processes: 912 gaps, min 1601, max 1654 ms, none >= 1700
+  Node v22.23.5, 3 processes: 456 gaps, min 1600, max 1617 ms, none >= 1700
+So no skipped repeat on an idle machine: a seat frame leaves every 1.6 s, 1.35-1.4 s short of the 3 s rule. What is not
+measured: the longest stretch the companion's single thread is busy on the head unit (icon decoding for the picker,
+settings save, glyph scan), and whether the rule applies per connection. Since 0e3f2c3 a hidden seat surface with heat on
+is the full line again, so this margin matters more than before. Not a defect I can show.
+
+### C6. The tree has moved past the reviewed commit (ran)
+`git diff 0e3f2c3 HEAD --stat -- apps/pp_engine_preview/source` is empty, but the working tree at 15:20 UTC differs from
+0e3f2c3 in 18 files (+560 / -72): strip.js (cover now also follows a new heatPending() callback and is carried over a stall
+replacement), climate.js (pending(key)), service.js (+43), iterio-seats.js (+18) and nine test files. In the scratch copy wt/:
+`node --test tests/*.cjs` -> 251 tests, 251 pass; Node 8.17.0 --check passes for strip.js, service.js, climate.js,
+iterio-seats.js. None of the five lenses' evidence (model runs, 45 + 13 mutants, Node 8 runs, archive comparison) was taken
+on that code, and it changes exactly the lines the findings are about. I did not review it (not the commit under review).
+
+### C7. Nothing on the car records what the seat code did (ran)
+`grep -n 'console\.'`: strip.js 0 lines, climate.js 0 lines, climate-worker.js 5 warnings (subscription, initialization,
+request error, firmware unavailable x2), service.js 14 lines, none about seat heat. So the journal never shows: which
+interface and max each seat uses (ClimateMaster / legacy manual = 3 levels / legacy AUTO = 4, see tap-chain Q4), a heat
+report with its time, a seat tap accepted or refused, a manager reset, a wake, a surface shown / hidden / replaced, a
+renderer status change, or the companion's version (service.js and package/data/overlays.js contain no "version"; the
+Settings page cannot show which build is running). tools/pp-data-overlays/README.md:63 says the Store can record the package
+as installed before the new unit runs. After the parked-car check in HEATED-SEAT-DRAWING.md:36, a wrong picture cannot be
+assigned to one of the documented no-surface periods, a three-level seat, a refused tap or an old running build.
+Car-side check today: `systemctl show pp-data-overlays.service -p ActiveEnterTimestamp` and
+`grep -c SEAT_COVER_MS /var/opt/pp-data-overlays/current/tools/pp-data-overlays/strip.js` (1 = 0.1.26 code on disk).
+
+### Examined and found clean (no gap)
+- Two tools on one touch cannot double a step: climate-worker.js:552-562 recomputes the car's level before sending and throws
+  "Climate state changed before the request" if it differs from the level the tap was made on.
+- No setting removes or moves a seat surface: hitAreas (strip.js:29-39) depends only on the heat report; config.js has no
+  heat key; shortcut count 0-4 leaves the seats in place.
+- theme.js heatStrip has one consumer (strip.js:67); the exported paint() (strip.js:97-104) is used only by
+  tests/seat-draw-commands.cjs, not by deployed code.
+- component.json lists `"restart": ["pp-data-overlays.service"]` and ships its own package/renderer/theme.js, so the
+  companion does not read the app's copy of the colours.
+- Commit message of 0e3f2c3: no statement against the owner's rule.
+Not examined, no evidence either way: which side the driver sits on (driver.heat is fixed at x 864, zone 1).
