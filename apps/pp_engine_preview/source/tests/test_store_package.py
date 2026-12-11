@@ -88,6 +88,16 @@ class StorePackageTest(unittest.TestCase):
                 for name in members:
                     self.assertFalse({"tests", "fixtures"}.intersection(Path(name).parts), name)
                 self.assertIn("files/tools/pp-data-overlays/strip.js", members)
+                for module in ("iterio-seats.js", "seat-trim-source.js", "seat-trim-store.js", "seat-trim-wayland.js"):
+                    payload = archive.extractfile("files/tools/pp-data-overlays/" + module).read()
+                    self.assertEqual(payload, (TOOL / module).read_bytes(), module)
+                dropin = "dropins/mgu-render.service.d/pp-data-overlays.conf"
+                self.assertEqual([name for name in members if name.startswith("dropins/mgu-render.service.d/")], [dropin])
+                registration = archive.extractfile(dropin).read().decode().splitlines()
+                command, = (line for line in registration if line.startswith("ExecStart=/"))
+                self.assertLess(registration.index("ExecStart="), registration.index(command))
+                assignment, = (arg for arg in command.split() if arg.startswith("overlay_apps="))
+                self.assertEqual(set(assignment.split("=", 1)[1].split(",")), {"iteriodev-overlays", "pp-data-overlays"})
                 self.assertIn("files/tools/pp-data-overlays/climate-worker.js", members)
                 self.assertIn("files/tools/pp-data-overlays/navigation-worker.js", members)
                 self.assertIn("files/tools/pp-data-overlays/settings-recovery.js", members)
@@ -106,6 +116,11 @@ class StorePackageTest(unittest.TestCase):
             staged_tool = read_json(tool_dir / "component.json")
             self.assertEqual(staged_tool["version"], companion["version"])
             self.assertEqual(staged_tool["requires"], companion["requires"])
+            self.assertEqual(staged_tool["dropins"], [{"unit": "mgu-render.service", "name": "pp-data-overlays.conf",
+                                                      "from": "systemd/pp-data-overlays.conf"}])
+            self.assertEqual((tool_dir / staged_tool["dropins"][0]["from"]).read_text().splitlines(), registration)
+            for entry in tool_source["files"]:
+                self.assertEqual((tool_dir / entry["path"]).read_bytes(), (TOOL / entry["from"]).read_bytes())
             for entry in staged_tool["files"] + staged_tool["units"] + staged_tool["dropins"]:
                 self.assertGreater((tool_dir / entry["from"]).stat().st_size, 0)
 

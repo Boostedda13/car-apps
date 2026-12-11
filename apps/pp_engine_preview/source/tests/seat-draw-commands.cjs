@@ -5,7 +5,7 @@ const test = require('node:test');
 const { Recorder, makeImage, dropImage } = require('../package/renderer/kit/record');
 const { paint } = require('../tools/pp-data-overlays/strip');
 
-test('each seat frame sends only a transparent clear, the glyph and its lit red LED faces', (t) => {
+test('without a saved trim sample the seat painter sends only a transparent clear, the glyph and the lit faces', (t) => {
     const glyphs = [0, 1].map(() => makeImage(84, 84, Buffer.alloc(84 * 84 * 4)));
     t.after(() => glyphs.forEach(dropImage));
     const actual = new Recorder(120, 120);

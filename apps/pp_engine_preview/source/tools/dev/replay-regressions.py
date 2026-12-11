@@ -14,9 +14,12 @@ SOURCE = Path(__file__).resolve().parents[2]
 SUITES = {
     "pp-data-overlays": (
         "seat-climate.cjs", "seat-fourth-tap.cjs", "seat-draw-commands.cjs",
-        "overlay-strip-recovery.cjs", "seat-climate-worker.cjs", "m-mode.cjs", "m-mode-worker.cjs",
+        "seat-trim-source.cjs", "seat-trim-wayland.cjs", "seat-trim-store.cjs", "seat-trim-render.cjs",
+        "seat-composed-repair.cjs", "seat-iterio-ownership.cjs",
+        "overlay-strip-recovery.cjs", "overlays-service-start.cjs", "seat-climate-worker.cjs",
+        "m-mode.cjs", "m-mode-worker.cjs",
     ),
-    "pp_engine_preview": ("shift-point-preview.cjs", "renderd-image.cjs"),
+    "pp_engine_preview": ("overlays-connection.cjs", "shift-point-preview.cjs", "renderd-image.cjs"),
 }
 
 
@@ -61,6 +64,16 @@ def main():
                 for filename in suites:
                     if not check(runtime, filename, label):
                         failed.append(f"{label} {filename}")
+        # The settings UI test exercises the app with its separately shipped companion's icon/settings APIs.
+        # Keep both isolated test roots above intact, so a missing standalone dependency still fails.
+        paired = tmp / "paired"
+        paired.mkdir()
+        (paired / "tools").symlink_to(tmp / "pp-data-overlays/files/tools", target_is_directory=True)
+        (paired / "package").symlink_to(tmp / "pp_engine_preview/package", target_is_directory=True)
+        shutil.copytree(SOURCE / "tests", paired / "tests")
+        for runtime, label in ((SOURCE, "Source"), (paired, "Packaged app and companion")):
+            if not check(runtime, "overlays-settings.cjs", label):
+                failed.append(f"{label} overlays-settings.cjs")
     if failed:
         raise SystemExit("Release blocked by " + ", ".join(failed))
 

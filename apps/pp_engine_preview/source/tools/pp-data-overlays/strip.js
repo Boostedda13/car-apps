@@ -1,6 +1,7 @@
 'use strict';
 
-const { Recorder } = require('../../package/renderer/kit/record');
+const { Buffer } = require('buffer');
+const { Recorder, makeImage, dropImage } = require('../../package/renderer/kit/record');
 const { COLOR, OVERLAY_COLORS } = require('../../package/renderer/theme');
 const { positions } = require('../../package/data/shortcut-layout');
 const { drawShortcutIcon } = require('../../package/renderer/shortcut-icons');
@@ -20,6 +21,27 @@ const SEAT_LED_Y = 99;
 const SEAT_LED_WIDTH = 24;
 const SEAT_LED_HEIGHT = 8;
 const SEAT_LED_GAP = 8;
+const SEAT_WIDTH = 120;
+const SEAT_ACCENT_HEIGHT = 6;
+// Iterio's provisional heat level can remain visible for 3 seconds after the car reports Off.
+const SEAT_OFF_RESTORE_MS = 3200;
+
+function seatTrimParts(bytes) {
+    const parts = [];
+    const pitch = SEAT_LED_WIDTH + SEAT_LED_GAP;
+    for (let x = 0; x < SEAT_WIDTH;) {
+        const face = x % pitch === 0;
+        const width = face ? SEAT_LED_WIDTH : SEAT_LED_GAP;
+        const data = Buffer.alloc(width * SEAT_ACCENT_HEIGHT * 4);
+        for (let row = 0; row < SEAT_ACCENT_HEIGHT; row++) {
+            const start = (row * SEAT_WIDTH + x) * 4;
+            bytes.copy(data, row * width * 4, start, start + width * 4);
+        }
+        parts.push({ x, face: face ? x / pitch + 1 : 0, image: makeImage(width, SEAT_ACCENT_HEIGHT, data) });
+        x += width;
+    }
+    return parts;
+}
 
 function hitAreas(count, climate = {}) {
     const areas = positions(FULL, count).map((x, key) => ({ key, x: x + 4, y: 13, w: BUTTON_W - 8, h: HEIGHT - 26 }));
@@ -45,12 +67,18 @@ function clockJumped(now, previous) {
     return now < previous || now - previous > 10000;
 }
 
-function drawControl(record, box, slot, heat, pictures, picture, pressed) {
+function drawControl(record, box, slot, heat, pictures, picture, pressed, trim) {
     const { x, y, w } = box;
     if (typeof box.key === 'string') {
         if (!pictures || !heat) return;
         if (box.key !== 'driver.wheel') {
             record.image(pictures[heat.level > 0 ? 1 : 0], x + 84 - OEM_SIZE / 2, y + 55 - OEM_SIZE / 2, OEM_SIZE, OEM_SIZE);
+            if (trim) {
+                for (const part of trim.parts) {
+                    if (part.face && part.face <= heat.level) continue;
+                    record.image(part.image, x + part.x, y + SEAT_LED_Y, part.image.w, part.image.h);
+                }
+            }
             for (let i = 0; i < heat.level; i++) {
                 const left = x + i * (SEAT_LED_WIDTH + SEAT_LED_GAP);
                 record.fillRect(left, y + SEAT_LED_Y, SEAT_LED_WIDTH, SEAT_LED_HEIGHT, OVERLAY_COLORS.strip.heat);
@@ -89,6 +117,7 @@ function paint(record, slots, areas, pressed, climate = {}, icons = {}, appIcons
 
 function startStrip(createClient, onGesture, onStatus, clock = Date.now, heatRevision = () => undefined) {
     const controls = new Map();
+    const seatTrims = new Map();
     let bootUntil = clock() + 15000;
     let previousTick = clock();
     let slots = [];
@@ -110,19 +139,41 @@ function startStrip(createClient, onGesture, onStatus, clock = Date.now, heatRev
     function frame(control, now = clock()) {
         const { client, record, box } = control;
         if (closed || !control.visible || !client.ready || awaitingRenderer(client)) return;
+        if (control.offTrimUntil > 0 && now >= control.offTrimUntil) {
+            control.offTrimUntil = null;
+            control.dirty = true;
+        }
         if (control.dirty) {
             const key = box.key;
+            const heat = climate[key];
+            const trim = heat && (heat.level > 0 || control.offTrimUntil !== null) && seatTrims.get(key);
             record.reset().clear();
             drawControl(record, { key, x: 0, y: 0, w: box.w },
-                slots[key], climate[key], icons[key], appIcons[key], !!control.gesture);
+                slots[key], heat, icons[key], appIcons[key], !!control.gesture, trim);
+            control.recordIsCleanOff = !!(heat && heat.level === 0 && !trim);
             control.dirty = false;
         } else if (now - control.lastFrame < 1600) {
             return;
         }
-        client.frame(record);
+        // A false socket.write with a frame in flight is backpressure. No in-flight
+        // frame means the client rejected submission (for example, no placement).
+        if (client.frame(record) === false && !client.waiting) {
+            control.frameData = control.presentedData = null;
+            control.cleanOffPresented = false;
+            control.dirty = true;
+            return;
+        }
+        if (control.offTrimUntil === -1) control.offTrimUntil = now + SEAT_OFF_RESTORE_MS;
         if (typeof box.key === 'string') {
             if (client.waiting) control.frameData = control.data;
-            else control.presentedData = control.data;
+            else {
+                control.presentedData = control.data;
+                control.cleanOffPresented = control.recordIsCleanOff;
+            }
+        }
+        if (control.retiredImages) {
+            for (const image of control.retiredImages) client.dropImage(image);
+            control.retiredImages = null;
         }
         control.lastFrame = now;
         control.blockedAt = awaitingRenderer(client) ? now : null;
@@ -155,6 +206,8 @@ function startStrip(createClient, onGesture, onStatus, clock = Date.now, heatRev
             frame(control, now);
         } else {
             control.frameData = control.presentedData = null;
+            control.cleanOffPresented = false;
+            control.offTrimUntil = null;
             cancel(control);
         }
     }
@@ -170,6 +223,7 @@ function startStrip(createClient, onGesture, onStatus, clock = Date.now, heatRev
         const control = { box, client, record: new Recorder(box.w, box.h), dirty: true,
             visible: false, status: initialStatus, lastFrame: -Infinity, openedAt: clock(),
             handshakeAt: null, blockedAt: null, gesture: null, frameData: null, presentedData: null,
+            cleanOffPresented: false, offTrimUntil: null,
             data: JSON.stringify(typeof box.key === 'string' ? climate[box.key] : slots[box.key]) };
         controls.set(box.key, control);
         const current = () => !closed && controls.get(box.key) === control;
@@ -183,6 +237,7 @@ function startStrip(createClient, onGesture, onStatus, clock = Date.now, heatRev
         let fingerEvents = false;
         client.on('ready', (screen, info) => {
             if (!current()) return;
+            control.onScreen = null;
             const supported = screen.w === WIDTH && screen.h === TOP + HEIGHT && !!(info && info.touch);
             fingerEvents = supported && typeof box.key === 'number' && !!info.fingers && typeof client.fingers === 'function';
             if (fingerEvents) client.fingers(true);
@@ -196,13 +251,16 @@ function startStrip(createClient, onGesture, onStatus, clock = Date.now, heatRev
         // mgu-render sends CLOSED for a non-overlay layer on an outside touch. Wait for a configured renderer.
         client.on('closed', () => unavailable('restart-needed'));
         client.on('state', (state) => {
-            if (current() && state && state.onScreen === false) cancel(control);
+            if (!current() || !state || typeof state.onScreen !== 'boolean') return;
+            control.onScreen = state.onScreen;
+            if (!state.onScreen) cancel(control);
         });
         client.on('renderer-error', () => unavailable('unsupported'));
         client.on('tick', () => {
             if (!current()) return;
             if (control.frameData !== null) {
                 control.presentedData = control.frameData;
+                control.cleanOffPresented = control.recordIsCleanOff;
                 control.frameData = null;
             }
             control.blockedAt = null;
@@ -321,6 +379,39 @@ function startStrip(createClient, onGesture, onStatus, clock = Date.now, heatRev
     }, 800);
 
     return {
+        setSeatTrim(key, bytes) {
+            if (closed || (key !== 'driver.heat' && key !== 'passenger.heat')) return false;
+            if (bytes !== null && (!Buffer.isBuffer(bytes) || bytes.length !== SEAT_WIDTH * SEAT_ACCENT_HEIGHT * 4 ||
+                !bytes.every((value, i) => i % 4 !== 3 || value === 255))) return false;
+            const previous = seatTrims.get(key);
+            if (bytes ? previous && previous.bytes.equals(bytes) : !previous) return true;
+            const control = controls.get(key);
+            if (bytes) seatTrims.set(key, { bytes: Buffer.from(bytes), parts: seatTrimParts(bytes) });
+            else seatTrims.delete(key);
+            if (previous) {
+                for (const part of previous.parts) {
+                    dropImage(part.image);
+                    if (control && typeof control.client.dropImage === 'function') {
+                        if (!control.retiredImages) control.retiredImages = [];
+                        control.retiredImages.push(part.image);
+                    }
+                }
+            }
+            if (control) {
+                if (!bytes) control.offTrimUntil = null;
+                control.dirty = true;
+                frame(control);
+            }
+            return true;
+        },
+        canSampleSeatTrim(key) {
+            const control = controls.get(key);
+            return !!(!closed && (key === 'driver.heat' || key === 'passenger.heat') && control &&
+                control.visible && control.onScreen !== false && control.status === 'ready' && control.client.ready && climate[key] &&
+                climate[key].level === 0 && !clockJumped(clock(), Math.max(previousTick, control.shownAt)) &&
+                control.offTrimUntil === null && control.cleanOffPresented &&
+                control.presentedData === control.data && !control.dirty);
+        },
         setAppIcons(value) { appIcons = value; refreshPictures(); },
         setHeatIcons(value) { icons = value; refreshPictures(); },
         dropImage(image) {
@@ -332,6 +423,7 @@ function startStrip(createClient, onGesture, onStatus, clock = Date.now, heatRev
             const next = hitAreas(count, confirmedClimate);
             const keys = new Set(next.map(({ key }) => key));
             const oldDestinations = destinations;
+            const previousClimate = climate;
             slots = descriptions;
             destinations = nextDestinations;
             climate = confirmedClimate;
@@ -353,6 +445,9 @@ function startStrip(createClient, onGesture, onStatus, clock = Date.now, heatRev
                     control.data = data;
                     control.dirty = true;
                     if (typeof key === 'string') {
+                        // Start the grace period when the first Off frame can actually be submitted.
+                        control.offTrimUntil = previousClimate[key] && previousClimate[key].level > 0 &&
+                            climate[key].level === 0 && seatTrims.has(key) ? -1 : null;
                         control.presentedData = null;
                         cancel(control);
                     }
@@ -367,6 +462,8 @@ function startStrip(createClient, onGesture, onStatus, clock = Date.now, heatRev
             closed = true;
             clearInterval(timer);
             for (const [key, control] of controls) remove(key, control);
+            for (const trim of seatTrims.values()) for (const part of trim.parts) dropImage(part.image);
+            seatTrims.clear();
         },
     };
 }

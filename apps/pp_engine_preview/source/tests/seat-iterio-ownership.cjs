@@ -1,0 +1,126 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const net = require('node:net');
+const path = require('node:path');
+const os = require('node:os');
+const { once } = require('node:events');
+const { hideIterioSeatButtons } = require('../tools/pp-data-overlays/iterio-seats');
+
+const DRIVER = 'driver.heat', PASSENGER = 'passenger.heat';
+
+function state() {
+    return {
+        slots: [{}, {}, {}, {}],
+        settings: { seats: true, shortcuts: true, wheel: true, show: {
+            [DRIVER]: 'auto', [PASSENGER]: 'on', 'driver.wheel': 'on', 'driver.cool': 'on', 'passenger.cool': 'auto',
+        } },
+        car: { seats: { driver: { heat: true, cool: true }, passenger: { heat: true, cool: true } } },
+    };
+}
+
+async function endpoint(t, snapshot, onMessage) {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'pp-iterio-'));
+    const socketPath = path.join(directory, 'ctl.sock');
+    const requests = [];
+    const clients = new Set();
+    const server = net.createServer(client => {
+        clients.add(client);
+        const send = state => client.write(JSON.stringify({ state }) + '\n');
+        send(snapshot);
+        let buffer = '';
+        client.setEncoding('utf8');
+        client.on('error', () => {});
+        client.on('close', () => clients.delete(client));
+        client.on('data', chunk => {
+            buffer += chunk;
+            let index;
+            while ((index = buffer.indexOf('\n')) >= 0) {
+                const message = JSON.parse(buffer.slice(0, index));
+                buffer = buffer.slice(index + 1);
+                requests.push(message);
+                if (onMessage) onMessage(message, send, client);
+                else {
+                    if (message.op === 'set') Object.assign(snapshot.settings.show, message.settings.show);
+                    send(snapshot);
+                }
+            }
+        });
+    });
+    server.listen(socketPath);
+    await once(server, 'listening');
+    t.after(async () => {
+        for (const client of clients) client.destroy();
+        await new Promise(resolve => server.close(resolve));
+        await fs.rm(directory, { recursive: true, force: true });
+    });
+    return { socketPath, requests };
+}
+
+test('seat setup changes only the requested live Iterio climate button and verifies its echo', async t => {
+    const snapshot = state();
+    const before = structuredClone(snapshot);
+    const { socketPath, requests } = await endpoint(t, snapshot);
+    const result = await hideIterioSeatButtons([DRIVER, PASSENGER], { socketPath, isReady: key => key === DRIVER });
+    assert.deepEqual(result, { present: true, changed: [DRIVER] });
+    assert.deepEqual(requests, [{ op: 'get' }, { op: 'set', settings: { show: { [DRIVER]: 'off' } } }]);
+    before.settings.show[DRIVER] = 'off';
+    assert.deepEqual(snapshot, before);
+
+    const second = await hideIterioSeatButtons([DRIVER], { socketPath });
+    assert.deepEqual(second, { present: true, changed: [] });
+    assert.deepEqual(requests.slice(2), [{ op: 'get' }]);
+});
+
+test('one explicit setup disables both seats with one patch and leaves all other buttons available', async t => {
+    const snapshot = state();
+    const before = structuredClone(snapshot);
+    const { socketPath, requests } = await endpoint(t, snapshot);
+    assert.deepEqual(await hideIterioSeatButtons([DRIVER, PASSENGER], { socketPath }),
+        { present: true, changed: [DRIVER, PASSENGER] });
+    before.settings.show[DRIVER] = before.settings.show[PASSENGER] = 'off';
+    assert.deepEqual(snapshot, before);
+    assert.deepEqual(requests[1], { op: 'set', settings: { show: { [DRIVER]: 'off', [PASSENGER]: 'off' } } });
+});
+
+test('inactive seats and an absent server need no preference writes', async t => {
+    const snapshot = state();
+    snapshot.car.seats.driver.heat = false;
+    snapshot.settings.show[PASSENGER] = 'off';
+    const { socketPath, requests } = await endpoint(t, snapshot);
+    assert.deepEqual(await hideIterioSeatButtons([DRIVER, PASSENGER], { socketPath }), { present: true, changed: [] });
+    snapshot.settings.seats = false;
+    snapshot.settings.show[PASSENGER] = 'on';
+    assert.deepEqual(await hideIterioSeatButtons([PASSENGER], { socketPath }), { present: true, changed: [] });
+    assert.deepEqual(requests, [{ op: 'get' }, { op: 'get' }]);
+    assert.deepEqual(await hideIterioSeatButtons([DRIVER], { socketPath: socketPath + '.absent' }),
+        { present: false, changed: [] });
+});
+
+test('refuse the wrong socket, unverified protocol, and unrelated controls', async t => {
+    const { socketPath, requests } = await endpoint(t, { settings: {}, slots: [] });
+    await assert.rejects(hideIterioSeatButtons(['driver.wheel'], { socketPath }), /heated-seat buttons/);
+    await assert.rejects(hideIterioSeatButtons([DRIVER], { socketPath }), /Unexpected reply/);
+    const wrongFile = socketPath + '.file';
+    await fs.writeFile(wrongFile, '{}');
+    await assert.rejects(hideIterioSeatButtons([PASSENGER], { socketPath: wrongFile }), /Unexpected IterioDev control socket/);
+    assert.deepEqual(requests, []);
+});
+
+test('overlapping setup is rejected and a missing verification fails without resending changes', async t => {
+    const snapshot = state();
+    let seenSet;
+    const reading = new Promise(resolve => { seenSet = resolve; });
+    const { socketPath, requests } = await endpoint(t, snapshot, (message, send) => {
+        if (message.op === 'get') send(snapshot);
+        else { seenSet(); send(snapshot); } // Old state or an unacknowledged request.
+    });
+    const pending = hideIterioSeatButtons([DRIVER], { socketPath, timeoutMs: 1000 });
+    const failed = assert.rejects(pending, /did not confirm/);
+    await Promise.race([reading, pending]);
+    await assert.rejects(hideIterioSeatButtons([DRIVER], { socketPath }), /already in progress/);
+    await failed;
+    assert.equal(requests.filter(request => request.op === 'set').length, 1);
+});

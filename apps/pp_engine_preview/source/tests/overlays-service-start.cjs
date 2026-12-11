@@ -4,11 +4,20 @@ const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
 const { createRequire } = require('node:module');
+const net = require('node:net');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
+const { createInterface } = require('node:readline');
 const test = require('node:test');
 const vm = require('node:vm');
 const { readJson } = require('../tools/pp-data-overlays/config');
+const trimStore = require('../tools/pp-data-overlays/seat-trim-store');
+const service = path.resolve(__dirname, '../tools/pp-data-overlays/service.js');
+const load = createRequire(service);
+
+function serviceEntry(globals) {
+    return vm.runInNewContext(readFileSync(service, 'utf8') + '\nrun;', globals, { filename: service });
+}
 
 test('registry mode can allow a trusted writer group while the shared group and other users stay excluded', async () => {
     const folder = mkdtempSync(path.join(tmpdir(), 'pp-registrar-test-'));
@@ -26,8 +35,6 @@ test('registry mode can allow a trusted writer group while the shared group and 
 });
 
 test('the companion serves Settings while its renderer client is missing and replays the latest state on recovery', async () => {
-    const service = path.resolve(__dirname, '../tools/pp-data-overlays/service.js');
-    const load = createRequire(service);
     const config = load('./config');
     const server = new EventEmitter();
     const process = new EventEmitter();
@@ -70,7 +77,7 @@ test('the companion serves Settings while its renderer client is missing and rep
     server.listen = (file, ready) => { filesystem.push(['listen', file]); ready(); };
     server.close = () => { serverClosed = true; };
 
-    const start = vm.runInNewContext(readFileSync(service, 'utf8') + '\nrun;', {
+    const start = serviceEntry({
         module: { exports: {} },
         console: { info() {}, warn(line, detail) { warnings.push([line, detail]); } },
         process,
@@ -79,6 +86,7 @@ test('the companion serves Settings while its renderer client is missing and rep
         setTimeout: timer,
         clearTimeout: cancel,
         require(id) {
+            if (id === './seat-trim-store') return { load: async () => null };
             if (id === 'fs') return { chmod, chown, unlink: (_, done) => done(Object.assign(new Error('absent'), { code: 'ENOENT' })) };
             if (id === 'net') return { createServer(callback) { connect = callback; return server; } };
             if (id === './config') return Object.assign({}, config, {
@@ -130,7 +138,7 @@ test('the companion serves Settings while its renderer client is missing and rep
             }
             return load(id);
         },
-    }, { filename: service });
+    });
     await start();
     await tick();
     assert.equal(modeStarted, true);
@@ -236,4 +244,197 @@ test('the companion serves Settings while its renderer client is missing and rep
     assert.equal(serverClosed, true);
     assert.equal(modeClosed, true);
     assert.deepEqual(released, ['driver glyph', 'wheel glyph', 'passenger glyph']);
+});
+
+const seats = ['driver.heat', 'passenger.heat'];
+const off = Object.fromEntries(seats.map(key => [key, { level: 0, max: 4 }]));
+const trim = Object.fromEntries(seats.map((key, side) => {
+    const bytes = Buffer.alloc(120 * 6 * 4, side ? 19 : 26);
+    for (let i = 3; i < bytes.length; i += 4) bytes[i] = 255;
+    return [key, bytes];
+}));
+
+// Boot the companion's real command loop on a private Unix socket with real trim persistence.
+// Replace the car, renderer and display read with controllable boundaries.
+async function seatCompanion(folder, options = {}) {
+    const endpoint = path.join(folder, 'ctl.sock');
+    const file = path.join(folder, 'seat-background.bin');
+    const events = [];
+    const applied = [];
+    const proc = new EventEmitter();
+    const revisions = Object.fromEntries(seats.map(key => [key, 1]));
+    const config = load('./config');
+    const succeeded = (...args) => args.pop()();
+    let report, server;
+    const dependencies = {
+        net: { createServer(handler) {
+            server = net.createServer(handler);
+            const listen = server.listen.bind(server);
+            server.listen = (_, ready) => listen(endpoint, ready);
+            return server;
+        } },
+        fs: { chmod: succeeded, chown: succeeded, unlink: (_, callback) => require('node:fs').unlink(endpoint, callback) },
+        './config': { ...config, load: async () => config.defaults(), registryUid: async () => 12227, installedApps: async () => [] },
+        './navigation': () => ({ close() {} }),
+        './m-mode-transport': () => ({ start() {}, close() {}, request() {} }),
+        './app-icons': { createAppIcons: () => ({ replace() { return []; }, close() {} }) },
+        './oe-icons': {
+            scan: async (_, closing, keys, found) => { for (const key of keys) found(key, key); },
+            makeIcons: glyphs => glyphs, dropIcons() {},
+        },
+        './climate': changed => { report = changed; return { start() {}, close() {}, revision: key => revisions[key] }; },
+        '/var/opt/mgu-render/current/mgu_render_client.js': { RenderClient: class {} },
+        './strip': { startStrip: () => ({
+            setHeatIcons() {}, setAppIcons() {}, replace() {}, close() {},
+            canSampleSeatTrim: () => options.settled !== false,
+            setSeatTrim(key, sample) { applied.push([key, Buffer.from(sample)]); },
+        }) },
+        './iterio-seats': { hideIterioSeatButtons: async (keys, gate) => {
+            events.push('iterio');
+            assert.deepEqual(Array.from(keys), seats);
+            assert(seats.every(key => gate.isReady(key)));
+            if (options.iterioError) throw new Error('Iterio unavailable');
+            if (options.waitForIterio) await options.waitForIterio();
+            return options.iterio || { present: false, changed: [] };
+        } },
+        './seat-trim-source': { captureSeatTrim: async (keys, valid, glyphs) => {
+            events.push('capture');
+            assert.deepEqual(Array.from(keys), seats);
+            assert.deepEqual(seats.map(key => glyphs[key]), seats, 'both loaded seat glyphs verify the captured scene');
+            assert(valid());
+            return options.capture ? options.capture(valid) : trim;
+        } },
+        './seat-trim-store': {
+            load: () => trimStore.load(file),
+            async save(_, samples) {
+                events.push('save');
+                if (options.diskError) throw new Error('Read-only storage');
+                await trimStore.save(file, samples);
+            },
+        },
+    };
+    const start = serviceEntry({ process: proc, module: { exports: {} }, console,
+        setTimeout, clearTimeout, setInterval, clearInterval, require: id => dependencies[id] || load(id) });
+    await start();
+    async function openClient() {
+        const socket = net.createConnection(endpoint);
+        const lines = createInterface({ input: socket })[Symbol.asyncIterator]();
+        async function reply() {
+            for (;;) {
+                const { value, done } = await lines.next();
+                if (done) throw new Error('Companion closed its control socket');
+                const msg = JSON.parse(value);
+                if (!msg.update) return msg;
+            }
+        }
+        assert.ok((await reply()).state);
+        return (op = { op: 'seat-trim' }) => {
+            socket.write(JSON.stringify(op) + '\n');
+            return reply();
+        };
+    }
+    const command = await openClient();
+    return { applied, command, events, openClient, report, revisions, file, async stop() {
+        const ended = new Promise(resolve => server.once('close', resolve));
+        proc.emit('SIGTERM');
+        await ended;
+    } };
+}
+
+test('explicit seat setup applies both backgrounds immediately and restores them on the next start', { timeout: 10000 }, async t => {
+    const folder = mkdtempSync(path.join(tmpdir(), 'pp-seat-command-'));
+    t.after(() => rmSync(folder, { recursive: true, force: true }));
+    let companion = await seatCompanion(folder);
+    try {
+        assert.deepEqual(companion.events, []);
+        assert.deepEqual(companion.applied, []);
+        const waiting = { error: 'Turn both seat heaters off and wait for the icons to settle' };
+        assert.deepEqual(await companion.command(), waiting, 'unknown providers');
+        for (const heated of seats) {
+            companion.report({ ...off, [heated]: { level: 4, max: 4 } });
+            assert.deepEqual(await companion.command(), waiting, heated);
+        }
+        companion.report(off);
+        assert.deepEqual(await companion.command({ op: 'seat-trim', file: '/somewhere' }), { error: 'Unexpected seat setup arguments' });
+        assert.deepEqual(companion.events, [], 'startup, state updates and invalid requests never read the display');
+        assert.equal((await companion.command()).state.notice, 'Seat LED background saved');
+        assert.deepEqual(companion.events, ['iterio', 'capture', 'save']);
+        assert.deepEqual(companion.applied, Object.entries(trim));
+        assert.deepEqual(await trimStore.load(companion.file), trim);
+    } finally { await companion.stop(); }
+    companion = await seatCompanion(folder);
+    try {
+        assert.deepEqual(companion.applied, Object.entries(trim));
+        assert.deepEqual(companion.events, [], 'ignition replay never requires a new capture or Iterio write');
+    } finally { await companion.stop(); }
+});
+
+test('seat setup rejects overlapping requests and invalidates capture when either provider changes', { timeout: 10000 }, async t => {
+    const folder = mkdtempSync(path.join(tmpdir(), 'pp-seat-changes-'));
+    t.after(() => rmSync(folder, { recursive: true, force: true }));
+    const options = { settled: false };
+    const companion = await seatCompanion(folder, options);
+    try {
+        const other = await companion.openClient();
+        companion.report(off);
+        assert.deepEqual(await companion.command(), { error: 'Turn both seat heaters off and wait for the icons to settle' });
+        assert.deepEqual(companion.events, []);
+        options.settled = true;
+        for (const change of [
+            () => { companion.report({ ...off, [seats[0]]: null }); companion.report(off); },
+            () => { companion.report({ ...off, [seats[1]]: { level: 1, max: 4 } }); companion.report(off); },
+            () => { companion.revisions[seats[1]]++; },
+        ]) {
+            let finish;
+            let started;
+            const reading = new Promise(resolve => { started = resolve; });
+            options.capture = valid => new Promise(resolve => {
+                finish = () => { assert.equal(valid(), false); resolve(trim); };
+                started();
+            });
+            const result = companion.command();
+            await reading;
+            assert.deepEqual(await other(), { error: 'Seat LED setup is busy' });
+            change();
+            finish();
+            assert.deepEqual(await result, { error: 'Seat display changed. Try setup again' });
+        }
+        assert.deepEqual(companion.events, ['iterio', 'capture', 'iterio', 'capture', 'iterio', 'capture']);
+        assert.deepEqual(companion.applied, []);
+        assert.equal(await trimStore.load(companion.file), null);
+    } finally { await companion.stop(); }
+});
+
+test('seat setup reports external button changes and preserves the accepted trim on later failures', { timeout: 10000 }, async t => {
+    const folder = mkdtempSync(path.join(tmpdir(), 'pp-seat-outcomes-'));
+    t.after(() => rmSync(folder, { recursive: true, force: true }));
+    const options = { iterio: { present: true, changed: seats } };
+    const companion = await seatCompanion(folder, options);
+    try {
+        companion.report(off);
+        let begin, confirmed;
+        const checking = new Promise(resolve => { begin = resolve; });
+        options.waitForIterio = () => new Promise(resolve => { confirmed = resolve; begin(); });
+        const saved = companion.command();
+        await checking;
+        await new Promise(setImmediate);
+        assert.deepEqual(companion.events, ['iterio'], 'an outstanding Iterio write may still be drawing over the trim');
+        confirmed();
+        assert.equal((await saved).state.notice, 'Seat LED background saved');
+        delete options.waitForIterio;
+        options.capture = async () => { throw new Error('Obscured trim'); };
+        assert.deepEqual(await companion.command(), { error: 'Iterio seat buttons hidden. Try saving the seat background again' });
+        options.iterio = { present: true, changed: [] };
+        assert.deepEqual(await companion.command(), { error: 'Could not read clean seat trim from the display' });
+        options.iterioError = true;
+        assert.deepEqual(await companion.command(), { error: 'Turn off the seat buttons in IterioDev Overlays and try setup again' });
+        delete options.capture;
+        assert.equal((await companion.command()).state.notice, 'Seat background saved. Turn off the seat buttons in IterioDev Overlays');
+        assert.deepEqual(companion.applied, [...Object.entries(trim), ...Object.entries(trim)]);
+        options.diskError = true;
+        options.capture = async () => ({ [seats[0]]: trim[seats[1]], [seats[1]]: trim[seats[0]] });
+        assert.deepEqual(await companion.command(), { error: 'Could not save the seat background' });
+        assert.deepEqual(companion.applied, [...Object.entries(trim), ...Object.entries(trim)]);
+        assert.deepEqual(await trimStore.load(companion.file), trim);
+    } finally { await companion.stop(); }
 });

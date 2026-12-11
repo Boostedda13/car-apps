@@ -255,6 +255,47 @@ test('Overlays overview, native focus and shortcut pickers in English and Spanis
     assert(!render().has('overlay:slot:0'));
     deliver({ state: state(4) });
     assert.strictEqual(overlays.view().busy, false);
+    const beforeSeatSetup = requests.length;
+    overlays.action('overlay:seat-save');
+    tap('seat-setup');
+    assert(!render().has('overlay:seat-save'), 'both seats must report Off before capture');
+    tap('all-slots');
+    assert.strictEqual(requests.length, beforeSeatSetup, 'opening or cancelling setup must not capture the display');
+    tap('seat-setup');
+    const seatsOff = state(4);
+    seatsOff.climate['driver.heat'].level = 0;
+    deliver({ update: true, state: seatsOff });
+    for (const language of ['en', 'es']) {
+        const translate = translator(language);
+        const { labels, cards } = measureLayout(language, 'seat-setup-' + language);
+        const lines = labels.map(row => row.label).join(' ');
+        for (const message of [
+            'Seat LED setup', 'Both seats are off', 'Save seat background',
+            'PP DATA reads the center display once on this head unit and saves only the background below the two seat icons.',
+            'If IterioDev Overlays is installed, saving also hides its two seat-heating buttons.',
+            'Save the background again after changing the climate bar theme.',
+        ]) assert(lines.includes(translate(message)), 'missing setup text in ' + language + ': ' + message);
+        const [card] = cards;
+        for (const item of labels.filter(row => row.y >= card.y)) {
+            assert(item.left >= card.x && item.right <= card.x + card.w && item.bottom <= card.y + card.h,
+                'setup text left the detail panel: ' + item.label);
+        }
+    }
+    selectByKnob('seat-save');
+    assert.deepStrictEqual(requests.pop(), { op: 'seat-trim' });
+    deliver({ update: true, state: seatsOff });
+    assert(overlays.view().busy);
+    assert(!render().has('overlay:seat-save'));
+    deliver({ error: 'Could not read clean seat trim from the display' });
+    assert.strictEqual(overlays.view().seatError, 'Could not read clean seat trim from the display');
+    tap('seat-save');
+    assert.deepStrictEqual(requests.pop(), { op: 'seat-trim' });
+    deliver({ state: { ...seatsOff, notice: 'Seat LED background saved' } });
+    deliver({ update: true, state: seatsOff });
+    assert.strictEqual(overlays.view().seatResult, 'Seat LED background saved');
+    assert(!render().has('overlay:seat-save'));
+    tap('all-slots');
+    assert.strictEqual(overlays.view().panel, 'settings');
     checkOverview('en', ['Shortcuts', 'M Mode', 'Shift lights', 'Lights start at', 'All flash at', 'Head-up display',
         'Signal source', 'Cluster renderer', '4500 rpm', '6500 rpm', 'Link to M1 / M2', 'Start in SPORT',
         'M1 on', 'M2 on', 'M1 / M2 off', 'M1 active · SPORT',

@@ -142,6 +142,28 @@ function drawOverlays(canvas, view, targets, t) {
         return;
     }
 
+    if (panel === 'seat-setup') {
+        const width = 1620;
+        const x = LEFT + PAD;
+        const inner = width - 2 * PAD;
+        card(LEFT, TOP, width, CARD_H, SHORTCUT_COLOR);
+        section('Seat LED setup', x, TOP + 44, inner, SHORTCUT_COLOR);
+        let y = wrap('Turn both heated seats off before saving.', x, TOP + 111, inner, SIZE.label);
+        y = wrap('PP DATA reads the center display once on this head unit and saves only the background below the two seat icons.',
+            x, y + 48, inner, SIZE.compact);
+        y = wrap('If IterioDev Overlays is installed, saving also hides its two seat-heating buttons.',
+            x, y + 42, inner, SIZE.compact);
+        y = wrap('Save the background again after changing the climate bar theme.', x, y + 42, inner, SIZE.compact);
+        const status = busy ? 'Saving seat background…' : view.seatError || view.seatResult ||
+            (view.seatsOff ? 'Both seats are off' : 'Waiting for both seats to report Off');
+        const ready = status === 'Seat LED background saved' || status === 'Both seats are off';
+        y = wrap(status, x, y + 50, inner, SIZE.compact,
+            ready ? METRIC_COLORS.coolant : THRESHOLD_COLORS.warn, VALUE);
+        if (!view.seatResult) button('seat-save', 'Save seat background', x, y + 24, 420, { enabled: !busy && view.seatsOff });
+        button('all-slots', view.seatResult ? 'Close' : 'Cancel', view.seatResult ? x : x + 438, y + 24, 220, { enabled: !busy });
+        return;
+    }
+
     const status = busy ? (view.applyingCount ? 'Applying shortcut count' : 'Waiting for PP DATA Overlays') :
         view.notice || RENDER_STATUS[view.render] || (view.navigation === 'unavailable' ? 'Shortcut navigation unavailable' : '');
     const healthy = !status || status === 'Shortcut saved';
@@ -179,6 +201,7 @@ function drawOverlays(canvas, view, targets, t) {
     const slotRows = Math.max(sides[0].length, sides[1].length);
     const footer = TOP + 220 + slotRows * 62;
     if (overview) {
+        button('seat-setup', 'Seat LED setup', 630, 141, 350, { enabled: !busy });
         button('reset-ask', 'Reset shortcuts', bodyX, footer, afterLabel('Reset shortcuts', 0, SIZE.compact) + 18, { enabled: !busy });
         if (view.shortcutCount) wrap('Hold a shortcut on the strip to save the current screen.', bodyX, footer + 94, INNER_W, SIZE.compact);
         const ui = { text, button, wrap, afterLabel, labelGroup, divider, targets, canvas };
