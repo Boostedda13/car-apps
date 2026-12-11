@@ -286,9 +286,21 @@ test('Overlays overview, native focus and shortcut pickers in English and Spanis
     deliver({ update: true, state: seatsOff });
     assert(overlays.view().busy);
     assert(!render().has('overlay:seat-save'));
-    deliver({ error: 'Could not read clean seat trim from the display' });
-    assert.strictEqual(overlays.view().seatError, 'Could not read clean seat trim from the display');
+    const captureError = 'Could not identify the climate bar on the center display';
+    const seatNote = 'Check the seat buttons in IterioDev Overlays';
+    deliver({ error: captureError, seatNote });
+    deliver({ update: true, state: seatsOff });
+    for (const language of ['en', 'es']) {
+        const { labels, cards } = measureLayout(language);
+        const translate = translator(language);
+        const lines = labels.map(item => item.label).join(' ');
+        for (const message of [captureError, seatNote]) assert(lines.includes(translate(message)));
+        for (const item of labels.filter(row => row.y >= cards[0].y)) {
+            assert(item.bottom <= cards[0].y + cards[0].h, 'setup error and retry must fit the panel');
+        }
+    }
     tap('seat-save');
+    assert.strictEqual(overlays.view().seatNote, '');
     assert.deepStrictEqual(requests.pop(), { op: 'seat-trim' });
     deliver({ state: { ...seatsOff, notice: 'Seat LED background saved' } });
     deliver({ update: true, state: seatsOff });

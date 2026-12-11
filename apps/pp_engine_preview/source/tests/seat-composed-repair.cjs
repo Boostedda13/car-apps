@@ -87,7 +87,7 @@ test('a cold companion with saved trim draws the first hot frame and reoffered s
     strip.setHeatIcons(icons);
     for (const key of keys) strip.setSeatTrim(key, saved[key]);
     now = 16000;
-    const levels = [3, 4];
+    const levels = [2, 4];
     const snapshot = Object.fromEntries(keys.map((key, i) => [key, { level: levels[i], max: 4 }]));
     function firstHotFrame(client, index) {
         assert.equal(client.frames.length, 1);
@@ -106,7 +106,7 @@ test('a cold companion with saved trim draws the first hot frame and reoffered s
 
 for (const side of ['driver', 'passenger']) {
     for (const daylight of [true, false]) {
-        test(side + ' ' + (daylight ? 'day' : 'night') + ' trim survives both bridges on taps three, four and Off', (t) => {
+        test(side + ' ' + (daylight ? 'day' : 'night') + ' shows separate LEDs over both underlines on every tap', (t) => {
             t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 100000 });
             const key = side + '.heat';
             const requests = [];
@@ -162,9 +162,9 @@ for (const side of ['driver', 'passenger']) {
                 assert.equal(renderer.frames.length, before);
                 renderer.ack();
                 assert.equal(renderer.frames.length, before + 1);
-                check(next, next >= 3 || next === 0 ? underlays : [clean]);
+                check(next, underlays);
                 renderer.ack();
-                if (next === 3 || next === 4) {
+                if (next > 0) {
                     advance(2);
                     assert.equal(renderer.frames.length, before + 2, 'a settled level must be presented again');
                     check(next, underlays);

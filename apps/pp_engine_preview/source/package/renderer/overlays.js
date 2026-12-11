@@ -159,6 +159,7 @@ function drawOverlays(canvas, view, targets, t) {
         const ready = status === 'Seat LED background saved' || status === 'Both seats are off';
         y = wrap(status, x, y + 50, inner, SIZE.compact,
             ready ? METRIC_COLORS.coolant : THRESHOLD_COLORS.warn, VALUE);
+        if (view.seatNote) y = wrap(view.seatNote, x, y + 40, inner, SIZE.compact);
         if (!view.seatResult) button('seat-save', 'Save seat background', x, y + 24, 420, { enabled: !busy && view.seatsOff });
         button('all-slots', view.seatResult ? 'Close' : 'Cancel', view.seatResult ? x : x + 438, y + 24, 220, { enabled: !busy });
         return;

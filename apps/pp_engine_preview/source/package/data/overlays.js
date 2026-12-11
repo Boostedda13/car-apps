@@ -129,6 +129,7 @@ class Overlays {
     resetPicker() {
         this.panel = 'settings';
         this.seatResult = '';
+        this.seatNote = '';
         this.slot = 0;
         this.page = 0;
         this.query = '';
@@ -258,6 +259,7 @@ class Overlays {
                 this.connectionFailed(caption(error) || connectStatus());
                 return;
             }
+            if (this.pending === 'seat-trim') this.seatNote = caption(msg.seatNote);
             this.clearPending();
             this.error = caption(error);
             return;
@@ -390,6 +392,10 @@ class Overlays {
         }
         if (id === 'overlay:all-slots') {
             if (this.panel === 'seat-setup' && this.pending) return;
+            if (this.panel === 'seat-setup') {
+                this.seatNote = '';
+                this.error = '';
+            }
             this.panel = 'settings';
             this.targets = [];
             this.icons = null;
@@ -401,8 +407,10 @@ class Overlays {
         if (command === 'seat-setup' && this.panel === 'settings') {
             this.panel = 'seat-setup';
             this.seatResult = '';
+            this.seatNote = '';
             this.error = '';
         } else if (command === 'seat-save' && this.panel === 'seat-setup' && !this.seatResult && bothSeatsOff(this.current.climate)) {
+            this.seatNote = '';
             this.send({ op: 'seat-trim' }, 'seat-trim');
         } else if (command === 'shift' && this.panel === 'settings') {
             this.changeShift(a, b);
@@ -472,6 +480,7 @@ class Overlays {
         if (this.panel === 'seat-setup') {
             view.seatsOff = !!bothSeatsOff(state.climate);
             view.seatResult = this.seatResult;
+            view.seatNote = this.seatNote;
             view.seatError = this.error;
         }
         view.slots = state.slots.map((slot) => ({

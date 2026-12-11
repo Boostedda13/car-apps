@@ -70,7 +70,7 @@ function compareSeat(folder, upstream, side) {
         strip.setHeatIcons(artwork);
         assert.equal(strip.setSeatTrim(key, Buffer.from(clean.d.subarray(120 * 99 * 4, 120 * 105 * 4))), true);
         now = 16000;
-        for (const level of [3, 4, 0]) {
+        for (const level of [1, 2, 3, 4, 0]) {
             strip.replace(0, [], { [key]: { level, max: 4 } });
             assert.deepEqual(client.placement, { x: layout.buttons[key], y: layout.y, w: layout.buttonW, h: layout.h, scale: 1 });
             for (const max of [1, 2, 3, 4]) {

@@ -1,6 +1,6 @@
 # PP DATA Overlays for iDrive 8
 
-PP DATA `0.2.45` requires the PP DATA Overlays tool `0.1.23` or later. The Store installs or updates the tool as part of installing PP DATA. PP DATA supplies the settings screen and the tool draws the shortcut and heat icons through Robert's mgu-render. The tool uses the installed iDrive firmware for screen navigation and climate requests.
+PP DATA `0.2.46` requires the PP DATA Overlays tool `0.1.24` or later. The Store installs or updates the tool as part of installing PP DATA. PP DATA supplies the settings screen and the tool draws the shortcut and heat icons through Robert's mgu-render. The tool uses the installed iDrive firmware for screen navigation and climate requests.
 
 Settings → Overlays shows three equal-width cards for shortcuts, M Mode mappings, and shift lights. The lower climate bar still shows the live seat and steering-wheel heat icons. Tap a shortcut slot to open its destination and icon controls inline. The picker and assigned slots show the artwork used on the lower bar. App previews load only for visible choices and slots.
 
@@ -40,8 +40,8 @@ The builder writes these files to `--out`. Keep them together under `mgu-repo/` 
 
 | File | Purpose |
 | --- | --- |
-| `pp_engine_preview@0.2.45.tgz` | PP DATA app source package. The Store builds it on the MGU with a stock BMW SDK donor. |
-| `pp-data-overlays@0.1.23.tgz` | Overlay companion. Requires mgu-deploy `0.7.11` or later and mgu-render `0.6.10` or later. |
+| `pp_engine_preview@0.2.46.tgz` | PP DATA app source package. The Store builds it on the MGU with a stock BMW SDK donor. |
+| `pp-data-overlays@0.1.24.tgz` | Overlay companion. Requires mgu-deploy `0.7.11` or later and mgu-render `0.6.10` or later. |
 | `catalog.json` and `PP.png` | Store listing, package sizes, SHA-256 hashes, and PP DATA artwork. |
 
 ## Head-unit integration
@@ -55,7 +55,7 @@ The builder writes these files to `--out`. Keep them together under `mgu-repo/` 
 - The app launcher, Store listing, default shortcut, and picker thumbnail use the same `PP.png` with enlarged lettering and rounded corners. Its artwork is available while the installed app catalog is loading. Other installed-app shortcuts use the PNG or supported firmware glyph listed in the app's RHMI entry point. The companion checks the installed `rhmiData/resources/` directory and then the package's asset paths. Reassigning a shortcut uses the new destination's icon by default. Custom icons are still available in the picker. The strip holds textures for at most four active destinations and releases them when those slots change.
 - On release, an installed-app shortcut reads the app's live installed metadata. The companion's navigation worker waits for the HMI provider and uses the firmware's generated SOME/IP request and response schemas. It can try both supported applet addresses. If iDrive does not confirm the requested screen, the companion asks AppStart to start the app and retries after a two-second registration delay. A cancelled touch preserves the saved slot. Shortcut launches and failures appear in the `pp-data-overlays` service journal.
 - The companion handles driver-seat, passenger-seat, and steering-wheel heat through the installed BMW interfaces. It loads glyphs at runtime from the vehicle's firmware and colors them from confirmed live state. Each supported seat keeps one surface, a fixed glyph position, and its original touch area. A missing glyph or unavailable control leaves the factory HMI in charge of that button.
-- With the car parked and both seat heaters Off, open **PP DATA → Settings → Overlays → Seat LED setup → Save seat background**. Wait for **Seat LED background saved**. Repeat after changing the climate-bar theme. PP reads its center screen once and keeps two 120 × 6 px seat trim samples in the private file `/var/opt/pp-data-overlays/seat-background.bin`. Capture uses the native GENIVI screen interface and temporary RAM. Setup also turns off the overlapping Iterio seat-heating buttons when present. Those choices can be changed in IterioDev Overlays → Climate.
+- With the car parked and both seat heaters Off, open **PP DATA → Settings → Overlays → Seat LED setup → Save seat background**. Wait for **Seat LED background saved**. Repeat after changing the climate-bar theme. PP reads its center screen once and keeps two 120 × 6 px seat trim samples in the private file `/var/opt/pp-data-overlays/seat-background.bin`. Setup uses one lossless frame from the stock winston-grabber center output in temporary RAM. The app reports capture errors separately from storage and layout errors. Setup also turns off the overlapping Iterio seat-heating buttons when present. Those choices can be changed in IterioDev Overlays → Climate.
 - Once ClimateMaster identifies a seat, Overlays waits for a fresh level from that service after an interruption. A partial update for the other seat cannot substitute a different heat level.
 - Each confirmed level adds one flat red 24 × 8 px face. The calibrated painter restores the original trim between and beyond the lit faces where the external six-row accent would show through. After confirmed Off it bridges the short stale-accent interval and releases its indicator drawing, leaving just the seat glyph.
 - A press that spans a heat-provider change is discarded, even when the displayed level stays the same. [Seat rendering and verification](https://github.com/Boostedda13/car-apps/blob/main/apps/pp_engine_preview/source/docs/HEATED-SEAT-DRAWING.md)

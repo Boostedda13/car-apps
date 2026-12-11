@@ -88,7 +88,12 @@ class StorePackageTest(unittest.TestCase):
                 for name in members:
                     self.assertFalse({"tests", "fixtures"}.intersection(Path(name).parts), name)
                 self.assertIn("files/tools/pp-data-overlays/strip.js", members)
-                for module in ("iterio-seats.js", "seat-trim-source.js", "seat-trim-store.js", "seat-trim-wayland.js"):
+                # The vehicle workers inherit this service's identity. BMW's root SOME/IP
+                # policy expects both UID and primary GID 0; only screen capture changes identity.
+                unit = archive.extractfile("units/pp-data-overlays.service").read().decode().splitlines()
+                self.assertIn("User=root", unit)
+                self.assertTrue(all(line == "Group=root" for line in unit if line.startswith("Group=")))
+                for module in ("iterio-seats.js", "seat-trim-grabber.js", "seat-trim-source.js", "seat-trim-store.js"):
                     payload = archive.extractfile("files/tools/pp-data-overlays/" + module).read()
                     self.assertEqual(payload, (TOOL / module).read_bytes(), module)
                 dropin = "dropins/mgu-render.service.d/pp-data-overlays.conf"

@@ -34,6 +34,17 @@ const APP_START_SETTLE_MS = 2000;
 const APP_SWITCH_SETTLE_MS = 300;
 const HEAT_KEYS = ['driver.heat', 'passenger.heat', 'driver.wheel'];
 const ICON_RETRY_MS = 5000;
+const SEAT_CAPTURE_ERRORS = new Map([
+    ['SEAT_CAPTURE_IDENTITY', 'BMW screen capture account is unavailable'],
+    ['SEAT_CAPTURE_TOOL_MISSING', 'BMW screen grabber is missing'],
+    ['SEAT_CAPTURE_UNAVAILABLE', 'Center display capture is unavailable'],
+    ['SEAT_CAPTURE_TIMEOUT', 'Center display capture timed out'],
+    ['SEAT_CAPTURE_LAYOUT', 'Center display layout is unsupported'],
+    ['SEAT_CAPTURE_ICONS', 'Could not identify the climate bar on the center display'],
+    ['SEAT_CAPTURE_OBSCURED', 'Seat background is still obscured'],
+    ['SEAT_CAPTURE_STORAGE', 'Temporary display storage is unavailable'],
+    ['SEAT_CAPTURE_CHANGED', 'Seat display changed. Try setup again'],
+]);
 
 function createPreviewQueue(load, send) {
     let request = null;
@@ -469,32 +480,36 @@ async function run() {
         sampling = true;
         try {
             let notice = 'Seat LED background saved';
-            let captureFailure = 'Could not read clean seat trim from the display';
+            let seatNote;
+            function failure(error) {
+                return seatNote ? { error, seatNote } : { error };
+            }
             try {
                 const result = await hideIterioSeatButtons(SEATS, { isReady: valid });
                 if (result.changed.length) {
-                    captureFailure = 'Iterio seat buttons hidden. Try saving the seat background again';
+                    seatNote = 'Iterio seat buttons hidden';
                     // Its preference response precedes its compositor swap. Let the prior seat bitmap retire.
                     await new Promise(resolve => setTimeout(resolve, 160));
                 }
             } catch (error) {
                 console.warn('PP DATA seat button setup:', error.message);
                 notice = 'Seat background saved. Turn off the seat buttons in IterioDev Overlays';
-                captureFailure = 'Turn off the seat buttons in IterioDev Overlays and try setup again';
+                seatNote = 'Check the seat buttons in IterioDev Overlays';
             }
-            if (!valid()) return { error: 'Seat display changed. Try setup again' };
+            if (!valid()) return failure('Seat display changed. Try setup again');
             let sample;
             try {
                 sample = await captureSeatTrim(SEATS, valid, heatIcons);
             } catch (error) {
                 console.warn('PP DATA seat capture:', error.message);
-                return { error: valid() ? captureFailure : 'Seat display changed. Try setup again' };
+                return failure(valid() ? SEAT_CAPTURE_ERRORS.get(error.code) || 'Could not read the center display' :
+                    'Seat display changed. Try setup again');
             }
-            if (!valid()) return { error: 'Seat display changed. Try setup again' };
+            if (!valid()) return failure('Seat display changed. Try setup again');
             try { await seatTrimStore.save(SEAT_TRIM_FILE, sample); }
             catch (error) {
                 console.warn('PP DATA seat background:', error.message);
-                return { error: 'Could not save the seat background' };
+                return failure('Could not save the seat background');
             }
             // The accepted scene is now durable. A heat change after capture can use it immediately.
             seatTrim = sample;

@@ -422,19 +422,49 @@ test('seat setup reports external button changes and preserves the accepted trim
         confirmed();
         assert.equal((await saved).state.notice, 'Seat LED background saved');
         delete options.waitForIterio;
-        options.capture = async () => { throw new Error('Obscured trim'); };
-        assert.deepEqual(await companion.command(), { error: 'Iterio seat buttons hidden. Try saving the seat background again' });
+        options.capture = async () => { throw Object.assign(new Error('Obscured trim'), { code: 'SEAT_CAPTURE_OBSCURED' }); };
+        assert.deepEqual(await companion.command(), { error: 'Seat background is still obscured', seatNote: 'Iterio seat buttons hidden' });
         options.iterio = { present: true, changed: [] };
-        assert.deepEqual(await companion.command(), { error: 'Could not read clean seat trim from the display' });
+        assert.deepEqual(await companion.command(), { error: 'Seat background is still obscured' });
         options.iterioError = true;
-        assert.deepEqual(await companion.command(), { error: 'Turn off the seat buttons in IterioDev Overlays and try setup again' });
+        assert.deepEqual(await companion.command(), {
+            error: 'Seat background is still obscured', seatNote: 'Check the seat buttons in IterioDev Overlays',
+        });
         delete options.capture;
         assert.equal((await companion.command()).state.notice, 'Seat background saved. Turn off the seat buttons in IterioDev Overlays');
         assert.deepEqual(companion.applied, [...Object.entries(trim), ...Object.entries(trim)]);
         options.diskError = true;
         options.capture = async () => ({ [seats[0]]: trim[seats[1]], [seats[1]]: trim[seats[0]] });
-        assert.deepEqual(await companion.command(), { error: 'Could not save the seat background' });
+        assert.deepEqual(await companion.command(), { error: 'Could not save the seat background', seatNote: 'Check the seat buttons in IterioDev Overlays' });
         assert.deepEqual(companion.applied, [...Object.entries(trim), ...Object.entries(trim)]);
+        assert.deepEqual(await trimStore.load(companion.file), trim);
+    } finally { await companion.stop(); }
+});
+
+test('seat setup reports the failing acquisition stage on the app socket and keeps the last good sample', async t => {
+    const folder = mkdtempSync(path.join(tmpdir(), 'pp-seat-acquisition-'));
+    t.after(() => rmSync(folder, { recursive: true, force: true }));
+    const options = {};
+    const companion = await seatCompanion(folder, options);
+    try {
+        companion.report(off);
+        assert.equal((await companion.command()).state.notice, 'Seat LED background saved');
+        for (const [code, label] of [
+            ['SEAT_CAPTURE_IDENTITY', 'BMW screen capture account is unavailable'],
+            ['SEAT_CAPTURE_TOOL_MISSING', 'BMW screen grabber is missing'],
+            ['SEAT_CAPTURE_UNAVAILABLE', 'Center display capture is unavailable'],
+            ['SEAT_CAPTURE_TIMEOUT', 'Center display capture timed out'],
+            ['SEAT_CAPTURE_LAYOUT', 'Center display layout is unsupported'],
+            ['SEAT_CAPTURE_ICONS', 'Could not identify the climate bar on the center display'],
+            ['SEAT_CAPTURE_OBSCURED', 'Seat background is still obscured'],
+            ['SEAT_CAPTURE_STORAGE', 'Temporary display storage is unavailable'],
+            ['SEAT_CAPTURE_CHANGED', 'Seat display changed. Try setup again'],
+            [undefined, 'Could not read the center display'],
+        ]) {
+            options.capture = async () => { throw Object.assign(new Error('internal acquisition detail'), { code }); };
+            assert.deepEqual(await companion.command(), { error: label });
+        }
+        assert.deepEqual(companion.applied, Object.entries(trim));
         assert.deepEqual(await trimStore.load(companion.file), trim);
     } finally { await companion.stop(); }
 });

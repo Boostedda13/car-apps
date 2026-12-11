@@ -2,15 +2,15 @@
 
 ## Heated-seat release status
 
-**PP DATA 0.2.45 / Overlays 0.1.23 repairs the visible bridge on taps three and four after setup.** With the car parked and both seat heaters Off, open **PP DATA → Settings → Overlays → Seat LED setup → Save seat background**. Wait for **Seat LED background saved**. Repeat after changing the climate-bar theme.
+PP DATA 0.2.46 and Overlays 0.1.24 use BMW’s stock center-screen grabber for Seat LED setup. On the reporting car, 0.2.45 displayed **Could not read clean seat trim from the display**, and the owner could see the stripe at levels two, three and four. That message means the companion had accepted both Off readings but could not acquire a usable sample. The old check combined several failure causes into one message. Its exact cause on the car is unknown.
 
-The photo and driver report describe four LED tips under one upper band, with the line now visible at level three as well. The prior builds drew transparent gaps over BMW's six-row accent or a second seat painter. The calibrated build preserves the 24 × 8 px faces and restores the exact local trim in the parts of the accent that should be clear. Startup uses saved trim even when a seat is already hot. Off uses the sample briefly while an earlier external heat frame can still be visible, then releases all indicator pixels. Setup turns off only the external Iterio driver and passenger seat-heating buttons, if present. [Drawing and evidence](HEATED-SEAT-DRAWING.md)
+With both heaters Off and the car parked, open **PP DATA → Settings → Overlays → Seat LED setup → Save seat background**. The repair is active after **Seat LED background saved**. Earlier successful samples remain usable. Repeat after a theme change. Setup also hides the two seat-heat buttons of IterioDev Overlays when present. A failure keeps the previous samples and explains which stage failed.
 
-The vehicle owner initiates the local read. Only two 120 × 6 samples are saved. A failed calibration keeps the previous valid samples. A new installation needs one successful calibration on its current theme. Unavailable captures and conflicting external seat settings produce a message in Settings. The systemd drop-in now registers both tools on the stock renderer. A custom renderer configuration can override it.
-
-**Verification.** The old package reproduced the bridge at three and four on the same compositor test. The replacement passed first and settled level-three/four frames plus the first Off frame on both seats with textured trim. The replay used the packaged seat code and native mgu-render 0.6.10 and 0.6.33. The actual head unit still needs confirmation of the one-time capture and the final appearance after setup. [Normal touch-path and cold-start regression](../tests/seat-composed-repair.cjs)
+The LEDs retain the 24 × 8 px faces and 8 px gaps from 0.1.18. Test every tap against a continuous underline and against a second segmented painter, on both seats. The final image must match the original trim outside the expected red faces, including the first Off frame. Run the acquisition-to-render replay as well as the source and package suites. Confirmation on the reporting car is outstanding. [Drawing audit and release checks](HEATED-SEAT-DRAWING.md)
 
 ## Earlier releases
+
+PP DATA 0.2.45 / Overlays 0.1.23 introduced local seat-background setup through a direct Wayland screenshot request. Its published renderer replay supplied the background samples directly and did not catch the acquisition failure shown on the dash.
 
 PP DATA 0.2.44 / Overlays 0.1.22 rejected a held press across a change of heat provider. That release still allowed a red band from another painter to show through the seat gaps.
 

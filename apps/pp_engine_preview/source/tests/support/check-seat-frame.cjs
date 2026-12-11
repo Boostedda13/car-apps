@@ -56,19 +56,18 @@ function checkSeatFrame(side, level, clean, frame) {
 module.exports = { checkSeatFrame };
 
 if (require.main === module) {
-    const [side, cleanPath, fullPath, offPath, ...extra] = process.argv.slice(2);
+    const [side, cleanPath, ...frames] = process.argv.slice(2);
     try {
-        if (!fullPath || extra.length) throw new Error(
-            'Usage: node tests/support/check-seat-frame.cjs driver|passenger CLEAN FULL [FIRST_OFF]\n' +
+        if (!frames.length || frames.length % 2 || frames.some((value, i) => i % 2 === 0 && !/^[0-4]$/.test(value))) throw new Error(
+            'Usage: node tests/support/check-seat-frame.cjs driver|passenger CLEAN LEVEL FRAME [LEVEL FRAME ...]\n' +
             'Use native, aligned, top-down, tightly packed RGB(A) final compositions. CLEAN must be independently ' +
             'known clean in the same display state. Supply full panels, seat crops, or 120×10 bands starting at screen row 938.');
         const clean = readFileSync(cleanPath);
-        const captures = [[4, fullPath]];
-        if (offPath) captures.push([0, offPath]);
-        for (const [level, path] of captures) {
+        for (let i = 0; i < frames.length; i += 2) {
+            const level = Number(frames[i]), path = frames[i + 1];
             try {
                 checkSeatFrame(side, level, clean, readFileSync(path));
-                console.log(side + (level ? ' full heat: four separate LEDs' : ' first Off: unchanged trim'));
+                console.log(side + ' level ' + level + ' matches the clean trim and expected LEDs in ' + path);
             } catch (error) {
                 console.error(error.message);
                 process.exitCode = 1;

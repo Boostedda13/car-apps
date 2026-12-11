@@ -26,136 +26,175 @@ async function ramDir(t) {
     return dir;
 }
 
-function bitmap(channels, topDown, change) {
-    const width = 2880, height = 960;
-    const bytes = 54 + width * height * channels;
-    const bmp = Buffer.alloc(bytes);
-    bmp.write('BM');
-    bmp.writeUInt32LE(bytes, 2);
-    bmp.writeUInt32LE(54, 10);
-    bmp.writeUInt32LE(40, 14);
-    bmp.writeInt32LE(width, 18);
-    bmp.writeInt32LE(topDown ? -height : height, 22);
-    bmp.writeUInt16LE(1, 26);
-    bmp.writeUInt16LE(channels * 8, 28);
-    bmp.writeUInt32LE(bytes - 54, 34);
+const frameBytes = 2880 * 960 * 4;
+
+// winston-grabber's rgb,file output on ID8 is one tightly packed, top-down BGRA frame.
+function screenFrame(change) {
+    const bytes = Buffer.alloc(frameBytes);
     const patches = {};
     for (const [side, key] of seats.entries()) {
         const glyph = offGlyphs[key][0].data;
         for (let y = 0; y < 84; y++) {
             for (let x = 0; x < 78; x++) {
-                const p = 54 + ((topDown ? 853 + y : height - 1 - 853 - y) * width + lefts[side] + 42 + x) * channels;
-                bmp.fill(glyph[(y * 84 + x) * 4 + 3], p, p + 3);
+                const pos = ((853 + y) * 2880 + lefts[side] + 42 + x) * 4;
+                bytes.fill(glyph[(y * 84 + x) * 4 + 3], pos, pos + 3);
             }
         }
         const patch = patches[key] = Buffer.alloc(120 * 6 * 4);
         for (let y = 938; y <= 947; y++) {
             for (let x = 0; x < 120; x++) {
-                // Pattern differs per side and in both axes, including slanted texture.
                 const shade = 25 + 30 * side + (x % 13) * 3 + y - 938;
                 let rgb = [shade, shade + 6, shade + 18];
                 if (change) rgb = change(side, x, y, rgb);
-                const p = 54 + ((topDown ? y : height - 1 - y) * width + x + lefts[side]) * channels;
-                bmp[p] = rgb[2];
-                bmp[p + 1] = rgb[1];
-                bmp[p + 2] = rgb[0];
-                if (channels === 4) bmp[p + 3] = 0; // native BI_RGB ignores the placeholder alpha
+                const pos = (y * 2880 + lefts[side] + x) * 4;
+                // Distinct channels in both patches detect any accidental R/B swap. Ignore source alpha.
+                bytes.set([rgb[2], rgb[1], rgb[0], 31], pos);
                 if (y >= 939 && y <= 944) patch.set([...rgb, 255], ((y - 939) * 120 + x) * 4);
             }
         }
     }
-    return { bmp, patches };
+    return { bytes, patches };
 }
 
-for (const [channels, topDown] of [[4, false], [3, true]]) {
-    test('off-seat capture crops each exact ROI from ' + (channels * 8) + '-bit native BMP', async t => {
-        const dir = await ramDir(t);
-        const { bmp, patches } = bitmap(channels, topDown);
-        const reads = [];
-        const read = fs.read;
-        t.mock.method(fs, 'read', function (fd, buffer, offset, size, position, done) {
-            reads.push([size, position]);
-            return read(fd, buffer, offset, size, position, done);
-        });
-        let write;
-        const samples = await captureSeatTrim(seats, () => true, offGlyphs, async file => {
-            assert.equal((await fs.promises.stat(file)).mode & 0o777, 0o622);
-            assert.equal((await fs.promises.stat(path.dirname(file))).mode & 0o777, 0o711);
-            // Matching the native API, the Wayland request completes before the saved frame is available.
-            const output = await fs.promises.open(file, 'w');
-            await output.write(bmp.subarray(0, 54));
-            write = new Promise(resolve => setTimeout(resolve, 80)).then(async () => {
-                try { await output.writeFile(bmp.subarray(54)); } finally { await output.close(); }
-            });
-        }, dir);
-        await write;
-        assert.deepEqual(samples, patches);
-        const pixelReads = reads.filter(([size, pos]) => pos >= 54 && size === 120 * channels);
-        assert.equal(pixelReads.length, 20);
-        for (const [size, pos] of pixelReads) {
-            const pixel = (pos - 54) / channels;
-            assert.ok(lefts.includes(pixel % 2880));
-            const row = Math.floor(pixel / 2880);
-            const y = topDown ? row : 959 - row;
-            assert.ok(y >= 938 && y <= 947);
-            assert.equal(size, 120 * channels);
-        }
-        assert.deepEqual(await fs.promises.readdir(dir), []);
+test('stock raw capture uses a private RAM file, reads only seat rows and returns both exact RGB samples', async t => {
+    const dir = await ramDir(t);
+    const { bytes, patches } = screenFrame();
+    const reads = [];
+    const read = fs.read;
+    t.mock.method(fs, 'read', function (fd, buffer, offset, size, position, done) {
+        assert.equal(fs.existsSync(capturePath), false); // pathname gone before the first pixel read
+        reads.push([size, position]);
+        return read(fd, buffer, offset, size, position, done);
     });
-}
+    let captureFd, capturePath;
+    const samples = await captureSeatTrim(seats, () => true, offGlyphs, async (file, fd) => {
+        captureFd = fd;
+        capturePath = file;
+        assert.equal((await fs.promises.stat(path.dirname(file))).mode & 0o777, 0o700);
+        assert.equal((await fs.promises.stat(file)).ino, fs.fstatSync(fd).ino);
+        assert.equal(fs.fstatSync(fd).mode & 0o777, 0o600);
+        await fs.promises.writeFile(file, bytes);
+    }, dir);
+    assert.deepEqual(samples, patches);
+    const trimReads = reads.filter(([size]) => size === 120 * 4);
+    assert.equal(trimReads.length, 20);
+    for (const [size, position] of reads) {
+        const x = (position / 4) % 2880, y = Math.floor(position / 4 / 2880);
+        if (size === 120 * 4) {
+            assert.ok(lefts.includes(x) && y >= 938 && y <= 947);
+        } else {
+            assert.ok(size <= 9 * 4 && lefts.some(left => x >= left + 42 && x + size / 4 <= left + 120));
+            assert.ok(y >= 853 && y < 937);
+        }
+    }
+    assert.throws(() => fs.fstatSync(captureFd), { code: 'EBADF' });
+    assert.deepEqual(await fs.promises.readdir(dir), []);
+});
 
-test('capture rejects an entire pair when one seat still shows colored or shaded indicator ink', async t => {
+test('capture rejects the entire pair when a seat still shows red, black or gray indicator ink', async t => {
     const dir = await ramDir(t);
     for (const color of [[255, 48, 59], [1, 4, 8], [80, 86, 94], [0, 0, 0]]) {
-        const { bmp } = bitmap(4, false, (side, x, y, rgb) =>
+        const { bytes } = screenFrame((side, x, y, rgb) =>
             side === 1 && y >= 939 && y <= 944 && x >= 70 && x < 94 ? color : rgb);
-        await assert.rejects(captureSeatTrim(seats, () => true, offGlyphs, file => fs.promises.writeFile(file, bmp), dir), /obscured/);
-        assert.deepEqual(await fs.promises.readdir(dir), []);
+        await assert.rejects(captureSeatTrim(seats, () => true, offGlyphs, file => fs.promises.writeFile(file, bytes), dir),
+            { code: 'SEAT_CAPTURE_OBSCURED' });
     }
+    assert.deepEqual(await fs.promises.readdir(dir), []);
 });
 
-test('seat trim capture invalidation, request errors and invalid headers release all RAM staging', async t => {
+test('cancelled, missing, short and oversized captures close the fd and keep distinct failure reasons', async t => {
     const dir = await ramDir(t);
-    let valid = true, latePath;
-    await assert.rejects(captureSeatTrim(seats, () => valid, offGlyphs, file => {
-        latePath = file;
+    const capture = (valid, request) => captureSeatTrim(seats, valid, offGlyphs, request, dir);
+    let valid = true, captureFd;
+    await assert.rejects(capture(() => valid, (file, fd) => {
+        captureFd = fd;
         valid = false;
-    }, dir), /cancelled/);
-    await assert.rejects(fs.promises.writeFile(latePath, 'late writer'), { code: 'ENOENT' });
-    await assert.rejects(captureSeatTrim(seats, () => true, offGlyphs, () => Promise.reject(new Error('no compositor')), dir),
-        /no compositor/);
-    await assert.rejects(captureSeatTrim(seats, () => true, offGlyphs, file => fs.promises.writeFile(file, Buffer.alloc(54)), dir),
-        /Unsupported/);
+    }), { code: 'SEAT_CAPTURE_CHANGED' });
+    assert.throws(() => fs.fstatSync(captureFd), { code: 'EBADF' });
+    const missing = Object.assign(new Error('grabber unavailable'), { code: 'SEAT_CAPTURE_UNAVAILABLE' });
+    await assert.rejects(capture(() => true, () => Promise.reject(missing)), err => err === missing);
+    for (const size of [0, frameBytes - 4, frameBytes + 4]) {
+        await assert.rejects(capture(() => true, (file, fd) => fs.ftruncateSync(fd, size)), { code: 'SEAT_CAPTURE_LAYOUT' });
+    }
+    // A successful helper that replaces the directory entry never supplies the held inode.
+    await assert.rejects(capture(() => true, async file => {
+        await fs.promises.unlink(file);
+        await fs.promises.writeFile(file, Buffer.from('replaced'));
+    }), { code: 'SEAT_CAPTURE_STORAGE' });
+    await assert.rejects(captureSeatTrim(seats, () => true, offGlyphs, () => assert.fail('requested on missing runtime'),
+        path.join(dir, 'missing')), { code: 'SEAT_CAPTURE_STORAGE' });
     assert.deepEqual(await fs.promises.readdir(dir), []);
 });
 
-test('both off-seat glyphs must be present on the right rows, including on a dark trim panel', async t => {
+test('real black trim with both visible Off glyphs passes and blank, reversed or single-seat frames fail', async t => {
     const dir = await ramDir(t);
-    const capture = bmp => captureSeatTrim(seats, () => true, offGlyphs, file => fs.promises.writeFile(file, bmp), dir);
-    for (const color of [0, 255]) {
-        const { bmp } = bitmap(4, false);
-        bmp.fill(color, 54);
-        await assert.rejects(capture(bmp), /glyph is not visible/);
+    const capture = bytes => captureSeatTrim(seats, () => true, offGlyphs, file => fs.promises.writeFile(file, bytes), dir);
+    for (const value of [0, 255]) {
+        await assert.rejects(capture(Buffer.alloc(frameBytes, value)), { code: 'SEAT_CAPTURE_ICONS' });
     }
-    const normal = bitmap(4, false, () => [0, 0, 0]);
-    assert.deepEqual(await capture(normal.bmp), normal.patches);
-    normal.bmp.writeInt32LE(-960, 22); // right bytes, upside-down interpretation
-    await assert.rejects(capture(normal.bmp), /glyph is not visible/);
-    const onlyDriver = bitmap(4, true);
+    const black = screenFrame(() => [0, 0, 0]);
+    assert.deepEqual(await capture(black.bytes), black.patches);
+    const reversed = Buffer.alloc(frameBytes);
+    const stride = 2880 * 4;
+    for (let y = 0; y < 960; y++) black.bytes.copy(reversed, (959 - y) * stride, y * stride, (y + 1) * stride);
+    await assert.rejects(capture(reversed), { code: 'SEAT_CAPTURE_ICONS' });
     for (let y = 853; y <= 936; y++) {
-        const pos = 54 + (2880 * y + lefts[1]) * 4;
-        onlyDriver.bmp.fill(0, pos, pos + 120 * 4);
+        const pos = (2880 * y + lefts[1]) * 4;
+        black.bytes.fill(0, pos, pos + 120 * 4);
     }
-    await assert.rejects(capture(onlyDriver.bmp), /glyph is not visible/);
+    await assert.rejects(capture(black.bytes), { code: 'SEAT_CAPTURE_ICONS' });
     assert.deepEqual(await fs.promises.readdir(dir), []);
 });
 
-test('blue woven trim remains eligible as the glyphs confirm the visible seat positions', async t => {
+test('blue woven trim remains eligible with matching seat glyphs', async t => {
     const dir = await ramDir(t);
-    const { bmp, patches } = bitmap(4, false, (side, x, y) => [
+    const { bytes, patches } = screenFrame((side, x, y) => [
         36 + ((Math.floor(x / 7) + 959 - y) % 10),
         43 + ((Math.floor(x / 5) + 959 - y) % 11),
         60 + ((Math.floor(x / 9) + 959 - y) % 17),
     ]);
-    assert.deepEqual(await captureSeatTrim(seats, () => true, offGlyphs, file => fs.promises.writeFile(file, bmp), dir), patches);
+    assert.deepEqual(await captureSeatTrim(seats, () => true, offGlyphs, file => fs.promises.writeFile(file, bytes), dir), patches);
+});
+
+function factoryFooter({ rails = [365, 1987], rows = [939, 944], reversed = false, dirty = false } = {}) {
+    const result = screenFrame((side, x, y, rgb) =>
+        dirty && side === 1 && y >= 939 && y <= 944 && x >= 40 && x < 65 ? [224, 34, 44] : rgb);
+    const bytes = result.bytes;
+    for (const left of lefts) {
+        for (let y = 853; y <= 936; y++) bytes.fill(0, (2880 * y + left) * 4, (2880 * y + left + 120) * 4);
+    }
+    for (const left of rails) {
+        for (let y = rows[0]; y <= rows[1]; y++) {
+            for (let x = 0; x < 479; x++) {
+                const mix = reversed ? (478 - x) / 478 : x / 478;
+                const red = Math.round(15 + 215 * mix), blue = Math.round(230 - 209 * mix);
+                bytes.set([blue, 37, red, 255], (2880 * y + left + x) * 4);
+            }
+        }
+    }
+    return result;
+}
+
+test('the paired factory temperature rails identify clean seat trim when PP glyph layers are omitted', async t => {
+    const dir = await ramDir(t);
+    const capture = bytes => captureSeatTrim(seats, () => true, offGlyphs, file => fs.promises.writeFile(file, bytes), dir);
+    for (const rows of [[939, 944], [933, 938]]) {
+        const footer = factoryFooter({ rows });
+        assert.deepEqual(await capture(footer.bytes), footer.patches);
+    }
+    for (const wrong of [
+        { rails: [365] }, { rails: [1987] }, { rails: [375, 1997] }, { reversed: true },
+        { rows: [910, 959] }, { rows: [70, 75] }, { rows: [939, 939] },
+    ]) {
+        await assert.rejects(capture(factoryFooter(wrong).bytes), { code: 'SEAT_CAPTURE_ICONS' });
+    }
+    const split = factoryFooter();
+    for (let y = 939; y <= 944; y++) {
+        const start = (y * 2880 + 1987) * 4;
+        split.bytes.copy(split.bytes, start - 16 * 2880 * 4, start, start + 479 * 4);
+        split.bytes.fill(0, start, start + 479 * 4);
+    }
+    await assert.rejects(capture(split.bytes), { code: 'SEAT_CAPTURE_ICONS' });
+    await assert.rejects(capture(factoryFooter({ dirty: true }).bytes), { code: 'SEAT_CAPTURE_OBSCURED' });
+    assert.deepEqual(await fs.promises.readdir(dir), []);
 });
