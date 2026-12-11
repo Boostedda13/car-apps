@@ -115,7 +115,7 @@ for (const side of ['driver', 'passenger']) {
         function checkTransparent() {
             const frame = renderer.frames.at(-1);
             for (let i = 98 * 120 * 4 + 3; i < 108 * 120 * 4; i += 4) {
-                assert.equal(frame.d[i], 0, 'a settled Off must hand the strip back');
+                assert.equal(frame.d[i], 0, 'a settled Off draws nothing in the strip');
             }
         }
 

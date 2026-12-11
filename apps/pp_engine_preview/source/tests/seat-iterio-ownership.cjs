@@ -131,3 +131,21 @@ test('overlapping setup is rejected and a missing verification fails without res
     await failed;
     assert.equal(requests.filter(request => request.op === 'set').length, 1);
 });
+
+test('another version of the other tool is handled as long as it reports its per-button choices', async t => {
+    // A seat button is switched off through settings.show alone. The rest of the status differs between versions.
+    const snapshot = { version: '0.7.9', settings: { climate: true, show: { [PASSENGER]: 'off', 'driver.wheel': 'on' } } };
+    const { socketPath, requests } = await endpoint(t, snapshot);
+    assert.deepEqual(await hideIterioSeatButtons([DRIVER, PASSENGER], { socketPath }), { present: true, changed: [DRIVER] },
+        'a seat with no stored choice is shown by that tool whenever the car has the heater');
+    assert.deepEqual(requests, [{ op: 'get' }, { op: 'set', settings: { show: { [DRIVER]: 'off' } } }]);
+    assert.deepEqual(snapshot.settings.show, { [DRIVER]: 'off', [PASSENGER]: 'off', 'driver.wheel': 'on' });
+});
+
+test('a status without per-button choices changes nothing', async t => {
+    for (const settings of [{ seats: true }, { seats: true, show: null }, { seats: true, show: ['off'] }, { seats: true, show: 'off' }]) {
+        const { socketPath, requests } = await endpoint(t, { settings });
+        await assert.rejects(hideIterioSeatButtons([DRIVER], { socketPath }), /Unexpected reply/);
+        assert.deepEqual(requests, [], 'nothing is sent to a tool whose seat buttons cannot be told apart');
+    }
+});

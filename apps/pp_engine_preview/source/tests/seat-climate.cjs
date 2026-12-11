@@ -102,7 +102,7 @@ function assertSeatFrame(client, level, background, max = 4, painted = level > 0
     assert.deepEqual(rgb(layered, SEAT_WIDTH + 1, 103), rgb(background, SEAT_WIDTH + 1, 103));
 }
 
-test('each confirmed tap lights one more 24 px block on the seat strip, and a settled Off hands the strip back', () => {
+test('each confirmed tap lights one more 24 px block on the seat strip, and a settled Off draws nothing in it', () => {
     const worker = new EventEmitter();
     const requests = [];
     worker.connected = true;
@@ -320,4 +320,34 @@ test('climate retries a failed worker launch and cancels retry on shutdown', (t)
     manager.close();
     t.mock.timers.tick(5000);
     assert.equal(launches, 2);
+});
+
+test('the manager says which seat has a heat request with the car, until the car answers or seven seconds pass', (t) => {
+    t.mock.timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'], now: 100000 });
+    const worker = Object.assign(new EventEmitter(), { connected: true, requests: [], kill() {},
+        send(request, done) { this.requests.push(request); done(); } });
+    const manager = createClimate(() => {}, () => worker);
+    t.after(() => manager.close());
+    manager.start();
+    const driver = 'driver.heat', passenger = 'passenger.heat';
+    const snapshot = { [driver]: { level: 0, max: 4 }, [passenger]: { level: 0, max: 4 } };
+    worker.emit('message', { snapshot, revisions: { [driver]: 1, [passenger]: 1 } });
+    assert.deepEqual([manager.pending(driver), manager.pending(passenger)], [false, false]);
+
+    assert.equal(manager.tap(driver), true);
+    assert.deepEqual([manager.pending(driver), manager.pending(passenger)], [true, false], 'only the seat that asked is waiting');
+    assert.equal(manager.tap(passenger), false, 'one request at a time for the whole car');
+    assert.deepEqual([manager.pending(driver), manager.pending(passenger)], [true, false]);
+    worker.emit('message', { done: worker.requests[0].id });
+    assert.equal(manager.pending(driver), false, 'the car has answered');
+
+    assert.equal(manager.tap(passenger), true);
+    for (let elapsed = 0; elapsed < 6400; elapsed += 800) {
+        t.mock.timers.tick(800);
+        worker.emit('message', { pulse: true }); // The worker is alive. Only the car is silent.
+    }
+    t.mock.timers.tick(500);
+    assert.equal(manager.pending(passenger), true, '6.9 s after the tap');
+    t.mock.timers.tick(100);
+    assert.equal(manager.pending(passenger), false, 'an unanswered request is given up after seven seconds');
 });

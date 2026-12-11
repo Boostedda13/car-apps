@@ -306,7 +306,7 @@ test('the Settings socket hides only the two IterioDev seat buttons on an explic
     reportHeat(Object.fromEntries(keys.map(key => [key, { level: 2, max: 4 }])));
     await new Promise(setImmediate);
     assert.deepEqual(inputs, ['/var/opt/pp-data-overlays/settings.json']);
-    assert.deepEqual(calls, [], 'starting the service, connecting and changing heat leave Iterio preferences alone');
+    assert.deepEqual(calls, [], 'the other tool keeps its seat buttons while this one has none on screen');
     assert.deepEqual(await command({ key: 'driver.wheel' }), { error: 'Unexpected seat button arguments' });
     assert.deepEqual(calls, []);
     assert.equal((await command()).state.notice, 'IterioDev Overlays is not running');
@@ -345,31 +345,217 @@ test('the service tells the strip whether a seat tap was sent to the car', async
     const server = Object.assign(new EventEmitter(), { listen(_, ready) { ready(); }, close() {} });
     const succeeded = (...args) => args.pop()();
     const asked = [];
+    const screens = [];
     let sent = true;
-    let seatGesture;
+    let open = 'driver.heat';
+    let gesture, requestOpen;
     const dependencies = {
         net: { createServer: () => server },
+        fs: { chmod: succeeded, chown: succeeded, unlink: (_, done) => done(Object.assign(new Error('absent'), { code: 'ENOENT' })) },
+        './config': { ...config, load: async () => config.defaults(), registryUid: async () => 12227, installedApps: async () => [] },
+        './navigation': () => ({ close() {}, current: async () => { screens.push('current screen'); throw new Error('No screen in this test'); } }),
+        './m-mode-transport': () => ({ start() {}, close() {}, request() {} }),
+        './app-icons': { createAppIcons: () => ({ replace() { return []; }, close() {} }) },
+        './oe-icons': { scan: async () => {}, makeIcons: glyphs => glyphs, dropIcons() {} },
+        './climate': () => ({ start() {}, close() {}, revision() {}, tap(key) { asked.push(key); return sent; },
+            pending: key => key === open }),
+        '/var/opt/mgu-render/current/mgu_render_client.js': { RenderClient: class {} },
+        './strip': { startStrip: (createClient, onGesture, onStatus, clock, heatRevision, heatPending) => {
+            gesture = onGesture;
+            requestOpen = heatPending;
+            return { setHeatIcons() {}, setAppIcons() {}, replace() {}, close() {} };
+        } },
+    };
+    const start = serviceEntry({ process: proc, module: { exports: {} }, console: { info() {}, warn() {} }, setTimeout, clearTimeout,
+        setInterval, clearInterval, require: id => dependencies[id] || load(id) });
+    await start();
+    try {
+        // The strip paints over a seat's LED strip the moment this answer is true.
+        assert.equal(gesture('driver.heat', false), true);
+        sent = false; // Another request is still open, or the car is not ready.
+        assert.equal(gesture('passenger.heat', false), false);
+        assert.deepEqual(asked, ['driver.heat', 'passenger.heat']);
+
+        // The strip stays painted for as long as the manager has that seat's request with the car.
+        assert.deepEqual([requestOpen('driver.heat'), requestOpen('passenger.heat')], [true, false]);
+        open = '';
+        assert.equal(requestOpen('driver.heat'), false);
+
+        // A shortcut is not a heat request. Holding the first shortcut saves the screen now showing.
+        sent = true;
+        assert.equal(gesture(0, true), false);
+        await new Promise(setImmediate);
+        assert.deepEqual(screens, ['current screen'], 'a shortcut press reaches the shortcut controller');
+        assert.deepEqual(asked, ['driver.heat', 'passenger.heat'], 'a shortcut press asks nothing of the heaters');
+    } finally { proc.emit('SIGTERM'); }
+});
+
+function guardedService(answer) {
+    const config = load('./config');
+    const proc = new EventEmitter();
+    const server = Object.assign(new EventEmitter(), { listen(_, ready) { ready(); }, close() {} });
+    const succeeded = (...args) => args.pop()();
+    const intervals = [];
+    const asked = [];
+    const notes = [];
+    const run = { asked, notes, running: 0, most: 0 };
+    const dependencies = {
+        net: { createServer(handler) { run.connect = handler; return server; } },
         fs: { chmod: succeeded, chown: succeeded, unlink: (_, done) => done(Object.assign(new Error('absent'), { code: 'ENOENT' })) },
         './config': { ...config, load: async () => config.defaults(), registryUid: async () => 12227, installedApps: async () => [] },
         './navigation': () => ({ close() {} }),
         './m-mode-transport': () => ({ start() {}, close() {}, request() {} }),
         './app-icons': { createAppIcons: () => ({ replace() { return []; }, close() {} }) },
-        './oe-icons': { scan: async () => {}, makeIcons: glyphs => glyphs, dropIcons() {} },
-        './climate': () => ({ start() {}, close() {}, revision() {}, tap(key) { asked.push(key); return sent; } }),
+        './oe-icons': { scan: async (_, closing, offered, found) => { for (const key of offered) found(key, key); },
+            makeIcons: glyphs => glyphs, dropIcons() {} },
+        './climate': changed => { run.reportHeat = changed; return { start() {}, close() {}, revision() {}, tap() { return false; } }; },
         '/var/opt/mgu-render/current/mgu_render_client.js': { RenderClient: class {} },
-        './strip': { startStrip: (createClient, onGesture) => {
-            seatGesture = onGesture;
+        './strip': { startStrip: (createClient, onGesture, onStatus) => {
+            run.stripStatus = onStatus;
             return { setHeatIcons() {}, setAppIcons() {}, replace() {}, close() {} };
         } },
+        './iterio-seats': { hideIterioSeatButtons: async (keys, options) => {
+            asked.push(Array.from(keys));
+            run.most = Math.max(run.most, ++run.running);
+            try { return await answer(Array.from(keys), options); } finally { run.running--; }
+        } },
     };
-    const start = serviceEntry({ process: proc, module: { exports: {} }, console, setTimeout, clearTimeout,
-        setInterval, clearInterval, require: id => dependencies[id] || load(id) });
-    await start();
+    const start = serviceEntry({ process: proc, module: { exports: {} },
+        console: { info: (...line) => notes.push('info ' + line.join(' ')), warn: (...line) => notes.push('warn ' + line.join(' ')) },
+        setTimeout, clearTimeout, clearInterval() {},
+        setInterval(callback, delay) { intervals.push({ callback, delay }); return intervals.length; },
+        require: id => dependencies[id] || load(id) });
+    run.settle = async () => { for (let i = 0; i < 5; i++) await new Promise(setImmediate); };
+    run.fiveSeconds = async () => {
+        for (const { callback, delay } of intervals) if (delay === 5000) callback();
+        await run.settle();
+    };
+    run.stop = () => proc.emit('SIGTERM');
+    run.start = start;
+    return run;
+}
+
+test('the service keeps the other overlay tool off every seat button it shows itself', async () => {
+    const driver = 'driver.heat', passenger = 'passenger.heat';
+    let result = { present: true, changed: [] };
+    const service = guardedService(async () => result);
+    await service.start();
     try {
-        // The strip paints over a seat's LED strip the moment this answer is true.
-        assert.equal(seatGesture('driver.heat', false), true);
-        sent = false; // Another request is still open, or the car is not ready.
-        assert.equal(seatGesture('passenger.heat', false), false);
-        assert.deepEqual(asked, ['driver.heat', 'passenger.heat']);
-    } finally { proc.emit('SIGTERM'); }
+        service.reportHeat({ [driver]: { level: 0, max: 4 } });
+        await service.fiveSeconds();
+        assert.deepEqual(service.asked, [], 'the other tool keeps its seat buttons until this one has its own on screen');
+
+        result = { present: true, changed: [driver] };
+        service.stripStatus('ready');
+        await service.settle();
+        assert.deepEqual(service.asked, [[driver]], 'only the seat shown here is switched off there');
+        assert.deepEqual(service.notes.filter(note => note.includes('IterioDev')),
+            ['info PP DATA Overlays switched off IterioDev seat buttons: driver.heat']);
+
+        result = { present: true, changed: [] };
+        service.reportHeat({ [driver]: { level: 1, max: 4 }, [passenger]: { level: 0, max: 4 } });
+        await service.settle();
+        assert.deepEqual(service.asked.at(-1), [driver, passenger], 'a seat that appears later is handled at once');
+        const before = service.asked.length;
+
+        // The other tool can be restarted, reset or switched back on at any time.
+        await service.fiveSeconds();
+        assert.deepEqual(service.asked.slice(before), [[driver, passenger]], 'the check repeats every five seconds');
+
+        service.reportHeat({ [driver]: null, [passenger]: { level: 0, max: 4 } });
+        await service.fiveSeconds();
+        assert.deepEqual(service.asked.at(-1), [passenger], 'a seat this tool no longer shows is left to the other tool');
+
+        service.stripStatus('restart-needed');
+        const idle = service.asked.length;
+        await service.fiveSeconds();
+        assert.equal(service.asked.length, idle, 'nothing is switched off while this tool cannot show its own buttons');
+        assert.equal(service.notes.filter(note => note.includes('IterioDev')).length, 1, 'an unchanged result is not logged again');
+
+        service.stripStatus('ready');
+        await service.settle();
+        assert.equal(service.asked.length, idle + 1, 'the check resumes with the buttons');
+    } finally { service.stop(); }
+    const stopped = service.asked.length;
+    await service.fiveSeconds();
+    assert.equal(service.asked.length, stopped, 'a stopped service asks nothing');
+});
+
+test('a seat that goes away during a check is not switched off in the other tool', async () => {
+    const driver = 'driver.heat', passenger = 'passenger.heat';
+    let allowed;
+    const service = guardedService(async (keys, options) => {
+        allowed = options.isReady;
+        return { present: true, changed: [] };
+    });
+    await service.start();
+    try {
+        service.reportHeat({ [driver]: { level: 1, max: 4 }, [passenger]: { level: 0, max: 4 } });
+        service.stripStatus('ready');
+        await service.settle();
+        // The other tool is asked for its choices first. Each seat is confirmed again before it is switched off.
+        assert.deepEqual([allowed(driver), allowed(passenger)], [true, true]);
+        service.reportHeat({ [driver]: { level: 1, max: 4 }, [passenger]: null });
+        assert.deepEqual([allowed(driver), allowed(passenger)], [true, false]);
+    } finally { service.stop(); }
+    assert.deepEqual([allowed(driver), allowed(passenger)], [false, false], 'a stopping service changes nothing');
+});
+
+test('a failing seat button check is reported once and tried again', async () => {
+    const driver = 'driver.heat';
+    let fail = 'Unexpected reply from IterioDev Overlays';
+    const service = guardedService(async () => {
+        if (fail) throw new Error(fail);
+        return { present: false, changed: [] };
+    });
+    await service.start();
+    try {
+        service.reportHeat({ [driver]: { level: 2, max: 4 } });
+        service.stripStatus('ready');
+        await service.settle();
+        await service.fiveSeconds();
+        await service.fiveSeconds();
+        assert.equal(service.asked.length, 3, 'the check keeps running after a failure');
+        assert.deepEqual(service.notes.filter(note => note.includes('IterioDev')),
+            ['warn PP DATA IterioDev seat buttons: Unexpected reply from IterioDev Overlays'], 'the same failure is logged once');
+        fail = '';
+        await service.fiveSeconds();
+        fail = 'Unexpected reply from IterioDev Overlays';
+        await service.fiveSeconds();
+        assert.equal(service.notes.filter(note => note.includes('Unexpected reply')).length, 2, 'a failure after a good check is news again');
+    } finally { service.stop(); }
+});
+
+test('the Settings button waits for a running seat button check instead of failing', async () => {
+    const driver = 'driver.heat';
+    let release;
+    let held = new Promise(resolve => { release = resolve; });
+    const service = guardedService(async () => {
+        await held;
+        return { present: true, changed: [] };
+    });
+    await service.start();
+    await service.settle();
+    const replies = [];
+    const client = Object.assign(new EventEmitter(), {
+        setEncoding() {},
+        write(line) { replies.push(JSON.parse(line)); },
+        destroy() { this.destroyed = true; this.emit('close'); },
+    });
+    try {
+        service.connect(client);
+        assert.ok(!client.destroyed);
+        service.reportHeat({ [driver]: { level: 1, max: 4 } });
+        service.stripStatus('ready');
+        await service.settle();
+        assert.equal(service.asked.length, 1, 'the automatic check is under way');
+        client.emit('data', '{"op":"hide-iterio-seat-buttons"}\n');
+        await service.settle();
+        assert.equal(service.asked.length, 1, 'the request from Settings waits its turn');
+        release();
+        await service.settle();
+        assert.equal(service.most, 1, 'the other tool is never asked twice at once');
+        assert.deepEqual(service.asked, [[driver], [driver, 'passenger.heat']]);
+        assert.equal(replies.at(-1).state.notice, 'No active IterioDev seat buttons');
+    } finally { service.stop(); }
 });

@@ -378,13 +378,46 @@ async function run() {
         clients.forEach((client) => send(client, { update: true, state: view }));
     }, Date.now, registeredApp, mModeTransport.request);
     let confirmedHeat = {};
+    let shownSeats = [];
     function publishHeat() {
         if (stopping) return;
         const supported = {};
         for (const key of HEAT_KEYS) {
             supported[key] = heatIcons[key] ? confirmedHeat[key] || null : null;
         }
+        const added = SEATS.some((key) => supported[key] && !shownSeats.includes(key));
+        shownSeats = SEATS.filter((key) => supported[key]);
         controller.climate(supported);
+        if (added) guardSeatButtons();
+    }
+
+    // One request at a time reaches the other overlay tool.
+    let seatWork = Promise.resolve();
+    function hideSeats(keys, isReady) {
+        const work = seatWork.then(() => hideIterioSeatButtons(keys, { isReady }));
+        seatWork = work.catch(() => {});
+        return work;
+    }
+
+    // This service draws its own seat buttons. A second tool drawing the same seats puts its
+    // level line under or over these LEDs, so its buttons for the seats shown here stay off.
+    let stripStatus = '';
+    let guarding = false;
+    let guardAgain = false;
+    let guardNote = '';
+    async function guardSeatButtons() {
+        if (stopping || stripStatus !== 'ready' || !shownSeats.length) return;
+        if (guarding) { guardAgain = true; return; }
+        guarding = true;
+        try {
+            const result = await hideSeats(shownSeats, (key) => !stopping && shownSeats.includes(key));
+            if (result.changed.length) console.info('PP DATA Overlays switched off IterioDev seat buttons: ' + result.changed.join(', '));
+            guardNote = '';
+        } catch (error) {
+            if (error.message !== guardNote) console.warn('PP DATA IterioDev seat buttons:', error.message);
+            guardNote = error.message;
+        } finally { guarding = false; }
+        if (guardAgain) { guardAgain = false; guardSeatButtons(); }
     }
 
     async function discoverIcons() {
@@ -440,14 +473,18 @@ async function run() {
             if (typeof key !== 'number') return climate.tap(key);
             controller.gesture(key, held);
             return false;
-        }, controller.status, Date.now, climate.revision);
+        }, (status) => {
+            stripStatus = status;
+            controller.status(status);
+            guardSeatButtons();
+        }, Date.now, climate.revision, climate.pending);
         strip.setHeatIcons(heatIcons);
         controller.status('connecting');
     }
 
     async function hideSeatButtons(isCurrent) {
         try {
-            const result = await hideIterioSeatButtons(SEATS, { isReady: isCurrent });
+            const result = await hideSeats(SEATS, isCurrent);
             let notice = 'IterioDev seat buttons hidden';
             if (!result.present) notice = 'IterioDev Overlays is not running';
             else if (!result.changed.length) notice = 'No active IterioDev seat buttons';
@@ -561,7 +598,7 @@ async function run() {
     climate.start();
     mModeTransport.start();
     // Leave the strip independent of the app. The socket remains root-only until PP DATA is installed.
-    const owners = setInterval(updateOwner, 5000);
+    const owners = setInterval(() => { updateOwner(); guardSeatButtons(); }, 5000);
     updateOwner().then(() => controller.catalog()).catch(() => {});
 
     function stop() {

@@ -15,22 +15,40 @@ Each supported seat has a 120 × 120 px surface on the 2880 × 960 center screen
 | Seat state | What the strip shows |
 | --- | --- |
 | Heat on | Every pixel is opaque. A `#010408` strip lies under one 24 × 8 px face per level the seat has, with left edges at x0, 32, 64 and 96. Confirmed levels are red `#ff303b`. The remaining levels are `#363636`. A three-level seat leaves the fourth position as plain strip. |
-| Off, within about three seconds of a seat tap or a change of level | The plain `#010408` strip with no face. It is up from the moment a heat request leaves until Off has settled. The 3.2 second hold ends on the strip’s 800 ms timer. |
+| Off, while that seat’s heat request is with the car, and for 3.2 to 4.0 seconds after an accepted seat tap or a confirmed change of level | The plain `#010408` strip with no face. It goes up with the first frame the display accepts after the tap or the report. A request stays open until the car answers or seven seconds pass. The timed hold ends on the strip’s 800 ms timer. |
 | Off, settled | Nothing. All 960 strip pixels have zero alpha. |
 
-Taps one through four add one red face each. The fifth tap removes them all once the car confirms Off. Heat changed from the climate menu follows the same states. A wake discards a pending hold.
+Taps one through four add one red face each on a four-level seat. The fifth tap removes them all once the car confirms Off. A seat with three levels has three faces and switches Off on the fourth tap. Heat changed from the climate menu follows the same states from the moment its report is drawn. A wake discards a timed hold. A surface replaced after a silent renderer carries its hold on.
 
-| Painter | What can reach this region |
+## Who can draw at a seat
+
+Two teams read every file that handles touches, heated-seat state or drawing near the seats, and ran the real drawing code for every state. Comments and notes counted as claims.
+
+| Code | What it can put in a seat’s region |
 | --- | --- |
-| Foreground PP DATA | The app surface ends at row 839, above the seat controls. Shift images, Settings cards and gauge drawings stay in the app area. |
-| PP DATA Overlays | Each seat draws its glyph and its strip. The wheel and shortcuts have separate surfaces at least 75 px from a seat. The steering-wheel button is the one place where PP draws a single long red bar: a one-level wheel shows one 117 px bar at screen x20–139. |
-| IterioDev Overlays | Optional and separate. Its heat buttons can occupy the same two positions with a six-row backing and segments. **Settings → Overlays → Hide IterioDev seat buttons** switches those two buttons off in its service. |
-| Anything else on the screen under the seat | PP does not need to identify or control it. A painted strip is opaque, so nothing under it can show. Overlays 0.1.16 through 0.1.18 hid a red line there wherever they painted. Overlays 0.1.20 through 0.1.25 showed it wherever they left zero alpha, as six rows of line with the bottom two rows of the LEDs below it. |
+| Foreground PP DATA | Nothing. The app surface is screen rows 76–839. Every page, state and setting was drawn and scanned: no pixel at row 840 or below. |
+| PP DATA Overlays | The seat glyph and the strip described above. The longest red run at a seat is 24 px for every level, maximum and setting, in 0.1.25 and 0.1.26. The wheel and shortcuts have separate surfaces at least 75 px from a seat. The steering-wheel button is the one place where PP draws a single long red bar: a one-level wheel shows one 117 px bar at screen x21–138, rows 939–944. |
+| IterioDev Overlays, if installed | With its seat buttons on, which is its default, it draws its own button at the same two positions and takes touches there. Its level line is an opaque six-row backing on local rows 99–104 with one segment per level it holds for the seat: three 36 px segments, four of 25 or 26 px, or one 120 px line when it holds a maximum of one. Drawn under a strip that is see-through between the LEDs, its three lit segments and PP’s LEDs join into one 120 px band at three and four LEDs, with the bottom two rows of PP’s LEDs below. Nothing in that tool yields to another overlay. |
+| Anything else | No other code in this repository draws there. What the head unit shows at these rows with both tools’ seat buttons off and seat heat on has not been checked on the car. A painted strip is opaque, so nothing under it can show. |
 
-PP shows no seat surface during the first 15 seconds after the companion starts or the head unit wakes, until a seat’s firmware glyph has been found, and while the car gives no valid heat report for that seat. One example is a tap the car has not answered after seven seconds. In those periods the screen under the button is what shows. [Reference painter with the same line geometry](https://github.com/IterioDev/car-apps/blob/ffc5569c7306a6e218fe1eedf6ae58d9bdc5bdd6/tools/iteriodev-overlays/overlays.js#L457-L474) · [PP’s Iterio preference request](../tools/pp-data-overlays/iterio-seats.js)
+While PP shows a seat, the companion keeps the other tool’s button for that seat switched off. It asks through that tool’s control socket once its own seat buttons are up, when a seat appears, and every five seconds. The choice is stored by that tool and sends nothing to the car. That tool’s Climate page can turn a button back on, and PP switches it off again at the next check. A failed check is written to the service journal once and tried again. The renderer and its client library are not in this repository, so the order in which it stacks two tools’ surfaces and which tool receives a touch both claim are unknown; with one tool per seat button neither matters. [PP’s request to the other tool](../tools/pp-data-overlays/iterio-seats.js) · [The other tool’s seat drawing](../../../../tools/iteriodev-overlays/overlays.js)
+
+## When PP has no seat button on the screen
+
+In these periods PP draws nothing at a seat:
+
+- The first 15 seconds after the companion starts, and after every wake of the head unit. A clock that steps back, or forward by more than ten seconds, counts as a wake.
+- Until the seat’s firmware glyph has been found. A miss is retried after 5 seconds, doubling up to 300 seconds.
+- While there is no valid heat report for the seat: before the worker’s first report, when a report is out of range, and after the manager gives up on the worker. The manager gives up after a tap unanswered for seven seconds or 6.5 seconds without a message from the worker. That removes both seats and the wheel until a new worker reports, five seconds or more later.
+- While the renderer is not ready: its client library cannot be loaded, the connection is not established or was closed, it reported another screen size or an error, or it closed the surface. A surface whose frame is not acknowledged for four seconds is replaced.
+- While the service is stopped.
+
+A seat button that is on the screen has a clear strip at settled Off. Heat switched on away from the seat button is drawn when its report arrives, not before.
 
 ## Verification
 
-Compose every frame over a full-length red line under the seat, on light, dark and patterned backgrounds. Cover the first frame for each confirmed level, a repeated frame, the frame after a tap the car has not answered, the first confirmed Off frame and the settled Off. A painted frame must show separate faces and no other red. The settled Off must have zero alpha across the strip. A test over a clean background alone passes a see-through strip. [Tap sequence over a red line](../tests/seat-led-strip.cjs) · [Exact surface bytes](../tests/seat-alpha.cjs) · [Native package replay](../tools/dev/seat-native-replay.cjs) · [Release procedure](WORKFLOW.md#replay-reported-regressions-before-release)
+Compose every frame over a full-length red line under the seat, on light, dark and patterned backgrounds. Cover the first frame for each confirmed level, a repeated frame, the frame after a tap the car has not answered, a tap answered late, the first confirmed Off frame and the settled Off. A painted frame must show separate faces and no other red. The settled Off must have zero alpha across the strip. A test over a clean background alone passes a see-through strip. The service tests cover the other tool: its button is switched off for each seat PP shows, again after it returns, and never for a seat PP does not show. [Tap sequence over a red line](../tests/seat-led-strip.cjs) · [Exact surface bytes](../tests/seat-alpha.cjs) · [One tool per seat button](../tests/overlays-service-start.cjs) · [Request to the other tool](../tests/seat-iterio-ownership.cjs) · [Native package replay](../tools/dev/seat-native-replay.cjs) · [Release procedure](WORKFLOW.md#replay-reported-regressions-before-release)
 
-On the parked vehicle, cycle each side through all five taps on bright and dark screens. Check that no red shows between or beside the LEDs at any level, on the fifth tap, or in the seconds after it. Note how the dark strip looks against the dash and whether anything appears once the plain strip clears. The native-renderer replay uses simulated vehicle status and cannot show what the head unit composes on this particular car.
+`node tools/dev/seat-composition.cjs ITERIO_TOOL_DIR` runs the real IterioDev Overlays service in its demo mode and checks that PP’s request removes its two seat buttons and nothing else.
+
+On the parked vehicle, first read the service journal for `switched off IterioDev seat buttons`, or open **Settings → Overlays → Hide IterioDev seat buttons** and note its answer. Then cycle each side through all five taps on bright and dark screens. Check that no red shows between or beside the LEDs at any level, on the fifth tap, or in the seconds after it. Note how the dark strip looks against the dash and whether anything appears once the plain strip clears. The native-renderer replay uses simulated vehicle status and cannot show what the head unit composes on this particular car.

@@ -103,7 +103,8 @@ function paint(record, slots, areas, pressed, climate = {}, icons = {}, appIcons
     return record;
 }
 
-function startStrip(createClient, onGesture, onStatus, clock = Date.now, heatRevision = () => undefined) {
+function startStrip(createClient, onGesture, onStatus, clock = Date.now, heatRevision = () => undefined,
+    heatPending = () => false) {
     const controls = new Map();
     let bootUntil = clock() + 15000;
     let previousTick = clock();
@@ -123,10 +124,12 @@ function startStrip(createClient, onGesture, onStatus, clock = Date.now, heatRev
         if (value !== status) { status = value; onStatus(value); }
     }
 
-    // At Off the seat's strip is painted only while a tap or the Off report settles.
+    // At Off the seat's strip is painted while its heat request is with the car, and while a
+    // tap or the Off report settles.
     function coverShown(control, now) {
         const heat = climate[control.box.key];
-        return !!heat && !(heat.level > 0) && now < control.coverUntil;
+        if (control.asked && !heatPending(control.box.key)) control.asked = false;
+        return !!heat && !(heat.level > 0) && (control.asked || now < control.coverUntil);
     }
 
     function frame(control, now = clock()) {
@@ -203,7 +206,7 @@ function startStrip(createClient, onGesture, onStatus, clock = Date.now, heatRev
         const control = { box, client, record: new Recorder(box.w, box.h), dirty: true,
             visible: false, status: initialStatus, lastFrame: -Infinity, openedAt: clock(),
             handshakeAt: null, blockedAt: null, gesture: null, frameData: null, presentedData: null,
-            cover: false, coverUntil: -Infinity, level: isSeat(box.key) && climate[box.key] ? climate[box.key].level : null,
+            cover: false, coverUntil: -Infinity, asked: false, level: isSeat(box.key) && climate[box.key] ? climate[box.key].level : null,
             data: JSON.stringify(typeof box.key === 'string' ? climate[box.key] : slots[box.key]) };
         controls.set(box.key, control);
         const current = () => !closed && controls.get(box.key) === control;
@@ -276,6 +279,7 @@ function startStrip(createClient, onGesture, onStatus, clock = Date.now, heatRev
                 if (phase === 'up' && inside && press.revision === heatRevision(box.key)) {
                     // A heat request is on its way. Cover the strip before its result can show underneath.
                     if (onGesture(box.key, press.held) === true && isSeat(box.key)) {
+                        control.asked = true;
                         control.coverUntil = now + SEAT_COVER_MS;
                         frame(control, now);
                     }
@@ -353,7 +357,8 @@ function startStrip(createClient, onGesture, onStatus, clock = Date.now, heatRev
             if (stalled(control, now) && !replaced) {
                 const { box } = control;
                 remove(box.key, control);
-                add(box, 'unavailable');
+                // A hold in progress belongs to the seat. The new surface carries it on.
+                Object.assign(add(box, 'unavailable'), { coverUntil: control.coverUntil, asked: control.asked });
                 replaced = true;
                 continue;
             }

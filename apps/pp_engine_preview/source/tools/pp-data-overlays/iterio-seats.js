@@ -12,21 +12,17 @@ const TIMEOUT_MS = 2500;
 const active = new Set();
 
 function seatChoices(reply) {
-    const state = reply && reply.state;
-    const settings = state && state.settings;
-    const seats = state && state.car && state.car.seats;
-    if (!settings || typeof settings.seats !== 'boolean' || !settings.show || !seats ||
-        !Array.isArray(state.slots) || state.slots.length !== 4 || !SEATS.every(key => {
-            const seat = seats[key.split('.')[0]];
-            return seat && typeof seat.heat === 'boolean' && ['auto', 'on', 'off'].includes(settings.show[key]);
-        })) {
+    const settings = reply && reply.state && reply.state.settings;
+    const show = settings && settings.show;
+    // Only the per-button choices are needed. The rest of the status differs between versions of the tool.
+    if (!show || typeof show !== 'object' || Array.isArray(show)) {
         throw new Error('Unexpected reply from IterioDev Overlays');
     }
-    return settings.show;
+    return show;
 }
 
-// Called once from explicit seat setup. Iterio's "hide" operation affects its whole strip.
-// Its per-seat preference update is persistent and shares no vehicle-command endpoint.
+// Switches the other tool's own button off for each seat given. The choice is stored by that
+// tool, applies to that seat alone and sends nothing to the car.
 async function hideIterioSeatButtons(keys, options = {}) {
     if (!Array.isArray(keys) || !keys.length || keys.some(key => !SEATS.includes(key))) {
         throw new Error('Seat setup requires supported heated-seat buttons');

@@ -10,14 +10,16 @@ const { SIZE, makeIcons, dropIcons } = require('../tools/pp-data-overlays/oe-ico
 const { startStrip } = require('../tools/pp-data-overlays/strip');
 const { checkSeatFrame } = require('./support/check-seat-frame.cjs');
 
-// Keeps every surface the strip submits. The newest one is what the display shows.
+// Keeps every surface the strip submits. The newest one is what the display shows, while the surface is shown.
 class Display extends EventEmitter {
     frames = [];
+    shown = false;
+    closed = false;
     connect() { this.ready = true; this.emit('ready', { w: 2880, h: 960 }, { touch: true }); }
     place(box) { this.box = box; }
     claim() {}
-    show() {}
-    close() {}
+    show(visible) { this.shown = visible; }
+    close() { this.closed = true; this.shown = false; }
     frame(record) {
         this.waiting = true;
         this.frames.push(play(record.words(), new Canvas(record.w, record.h)));
@@ -33,14 +35,14 @@ class Display extends EventEmitter {
 
 // The real strip and climate manager with a car that answers when the test says so.
 function parkedCar(t, side, max = 4) {
-    t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 100000 });
+    t.mock.timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'], now: 100000 });
     const key = side + '.heat';
     const worker = Object.assign(new EventEmitter(), { connected: true, kill() {} });
     const requests = [];
     worker.send = (request, done) => { requests.push(request); done(); };
     const display = new Display();
     const climate = createClimate(snapshot => strip.replace(0, [], snapshot), () => worker);
-    const strip = startStrip(() => display, pressed => climate.tap(pressed), () => {}, Date.now, climate.revision);
+    const strip = startStrip(() => display, pressed => climate.tap(pressed), () => {}, Date.now, climate.revision, climate.pending);
     const icons = makeIcons({ [key]: Buffer.alloc(SIZE * SIZE, 255) });
     t.after(() => { climate.close(); strip.close(); dropIcons(icons); });
     const backgrounds = [
@@ -60,7 +62,7 @@ function parkedCar(t, side, max = 4) {
     function matches(surface, view) {
         for (const background of backgrounds) {
             const screen = new Canvas(120, 120).blit(background, 0, 0);
-            // A second painter in the same spot: one full-length red line under the seat.
+            // A second tool drawing in the same spot: one full-length red line under the seat.
             if (view.line) screen.fillRect(0, 99, 120, 6, '#ff3031');
             checkSeatFrame(side, view.level, background.d, screen.blit(surface, 0, 0).d, { max, covered: view.covered });
         }
@@ -74,10 +76,14 @@ function parkedCar(t, side, max = 4) {
         report(level, id) {
             worker.emit('message', { done: id, snapshot: { [key]: { level, max } }, revisions: { [key]: ++revision } });
         },
+        // The car finishes the request without changing the level.
+        refuse(id) { worker.emit('message', { done: id }); },
+        pending: () => climate.pending(key),
         // Every surface submitted since the last look shows the previous view or this one, and the newest shows this one.
         see(when, level, covered, line) {
             const view = { level, covered, line };
             display.settle();
+            assert.ok(display.shown && !display.closed, when + ': the seat surface is hidden, so nothing of it is on the screen');
             assert.ok(display.frames.length > 0, when + ': the seat has been drawn');
             for (; checked < display.frames.length; checked++) {
                 const newest = checked === display.frames.length - 1;
@@ -106,7 +112,7 @@ for (const [side, origin] of [['driver', 864], ['passenger', 2486]]) {
             display.tap();
             assert.equal(requests.length, level, 'tap ' + level + ' reaches the car');
             assert.deepEqual(requests.at(-1).expected, { level: level - 1, max: 4 });
-            // The other painter can draw its line as soon as the seat is touched.
+            // A second tool's line can be there as soon as the seat is touched.
             car.see('tap ' + level + ' before the car answers', level - 1, true, true);
             car.report(level, requests.at(-1).id);
             car.see('tap ' + level + ' confirmed', level, true, true);
@@ -120,7 +126,7 @@ for (const [side, origin] of [['driver', 864], ['passenger', 2486]]) {
         car.see('fifth tap before the car answers', 4, true, true);
         car.report(0, requests.at(-1).id);
         car.see('fifth tap confirmed', 0, true, true);
-        car.wait(2400); // The other painter lets go late.
+        car.wait(2400); // The line under the seat is still there.
         car.see('Off with the line still underneath', 0, true, true);
         car.wait(2400);
         car.see('Off settled', 0, false, false);
@@ -150,7 +156,7 @@ test('a seat with three heat levels has three LEDs and the fourth position stays
     car.see('fourth tap switches a three-level seat Off', 0, true, true);
 });
 
-test('a tap the car never answers covers the strip and then lets it go', t => {
+test('a tap the car never answers keeps the strip painted until the request is given up', t => {
     const car = parkedCar(t, 'passenger');
     car.report(0);
     car.see('Off', 0, false, false);
@@ -160,7 +166,47 @@ test('a tap the car never answers covers the strip and then lets it go', t => {
     car.wait(2400);
     car.see('still waiting for the car', 0, true, true);
     car.wait(2400);
-    car.see('no answer', 0, false, false);
+    assert.equal(car.pending(), true);
+    car.see('4.8 s and the request is still open', 0, true, true);
+    car.wait(2400);
+    assert.equal(car.pending(), false, 'the manager gives a request seven seconds');
+    assert.equal(car.display.closed, true, 'a seat whose state is unknown is taken off the screen');
+    assert.throws(() => car.see('after the time limit', 0, false, false), /the seat surface is hidden/);
+});
+
+test('a tap the car answers late stays painted until the answer is drawn', t => {
+    const car = parkedCar(t, 'driver');
+    car.report(0);
+    car.see('Off', 0, false, false);
+    car.display.tap();
+    car.see('tap sent', 0, true, true);
+    car.wait(4800); // Slow car: the first LED arrives after the three-second hold.
+    car.see('4.8 s after the tap', 0, true, true);
+    car.report(1, car.requests.at(-1).id);
+    car.see('one LED at last', 1, true, true);
+});
+
+test('a tap the car refuses lets the strip go after the hold', t => {
+    const car = parkedCar(t, 'driver');
+    car.report(0);
+    car.see('Off', 0, false, false);
+    car.display.tap();
+    car.see('tap sent', 0, true, true);
+    car.refuse(car.requests.at(-1).id);
+    assert.equal(car.pending(), false);
+    car.wait(2400);
+    car.see('2.4 s after the tap', 0, true, true);
+    car.wait(1600);
+    car.see('nothing came of the tap', 0, false, false);
+});
+
+test('a seat hidden for a wake is not counted as drawn', t => {
+    const car = parkedCar(t, 'driver');
+    car.report(2);
+    car.see('two', 2, true, true);
+    t.mock.timers.tick(60000); // The head unit slept. Every surface is hidden while it starts again.
+    assert.equal(car.display.shown, false);
+    assert.throws(() => car.see('during the wake', 2, true, true), /the seat surface is hidden/);
 });
 
 test('a tap made while a frame is in flight covers the strip as soon as that frame is acknowledged', t => {
@@ -190,4 +236,30 @@ test('heat changed away from the seat button is covered through Off as well', t 
     car.wait(2400);
     car.see('Off settled', 0, false, false);
     assert.equal(car.requests.length, 0, 'drawing never sends a heat request');
+});
+
+test('the strip stays painted for at least 3.2 s after the Off report', t => {
+    const car = parkedCar(t, 'driver');
+    car.report(2);
+    car.see('two', 2, true, true);
+    car.report(0);
+    car.see('Off reported', 0, true, true);
+    t.mock.timers.tick(700); // The 800 ms timer now looks 1.5, 2.3, 3.1 and 3.9 s after the report.
+    car.wait(2400);
+    car.see('3.1 s after the Off report', 0, true, true);
+    car.wait(800);
+    car.see('3.9 s after the Off report', 0, false, false);
+});
+
+test('after the hold a settled Off draws nothing, so a line that is still underneath would show', t => {
+    const car = parkedCar(t, 'driver');
+    car.report(1);
+    car.see('one', 1, true, true);
+    car.report(0);
+    car.see('Off reported', 0, true, true);
+    car.wait(2400);
+    car.see('held', 0, true, true);
+    car.wait(2400);
+    // This is the limit of the hold. Nothing else may draw in the seat's strip at settled Off.
+    assert.throws(() => car.see('a line outlasting the hold', 0, false, true), /Off has a continuous red line at screen row 939/);
 });

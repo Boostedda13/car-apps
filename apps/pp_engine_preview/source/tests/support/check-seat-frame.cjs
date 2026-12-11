@@ -90,16 +90,18 @@ module.exports = { checkSeatFrame };
 if (require.main === module) {
     const [side, cleanPath, ...frames] = process.argv.slice(2);
     try {
-        if (!frames.length || frames.length % 2 || frames.some((value, i) => i % 2 === 0 && !/^([0-4]|0c)$/.test(value))) throw new Error(
+        if (!frames.length || frames.length % 2 || frames.some((value, i) => i % 2 === 0 && !/^([0-4]|0c)(\/[1-4])?$/.test(value))) throw new Error(
             'Usage: node tests/support/check-seat-frame.cjs driver|passenger CLEAN LEVEL FRAME [LEVEL FRAME ...]\n' +
             'LEVEL is 0 to 4, or 0c for the covered strip shown for a few seconds after a tap or the Off report.\n' +
+            'Add /3, /2 or /1 for a seat with fewer than four levels, for example 2/3 or 0c/3.\n' +
             'Use native, aligned, top-down, tightly packed RGB(A) final compositions. CLEAN must be independently ' +
             'known clean in the same display state. Supply full panels, seat crops, or 120×10 / 136×10 bands at row 938 (136 includes eight pixels on either side).');
         const clean = readFileSync(cleanPath);
         for (let i = 0; i < frames.length; i += 2) {
-            const level = Number(frames[i][0]), path = frames[i + 1];
+            const [state, levels] = frames[i].split('/');
+            const level = Number(state[0]), path = frames[i + 1];
             try {
-                checkSeatFrame(side, level, clean, readFileSync(path), { covered: frames[i].length > 1 || level > 0 });
+                checkSeatFrame(side, level, clean, readFileSync(path), { covered: state.length > 1 || level > 0, max: levels ? Number(levels) : 4 });
                 console.log(side + ' level ' + frames[i] + ' shows the expected LED strip in ' + path);
             } catch (error) {
                 console.error(error.message);

@@ -38,7 +38,7 @@ class Renderer extends EventEmitter {
     tap() { this.emit('touch', 'down', 10, 20); this.emit('touch', 'up', 10, 20); }
 }
 
-function fixture(connected = true, count = 1, onGesture) {
+function fixture(connected = true, count = 1, onGesture, requestOpen) {
     const filename = path.resolve(__dirname, '../tools/pp-data-overlays/strip.js');
     const clients = [];
     const states = [];
@@ -59,7 +59,7 @@ function fixture(connected = true, count = 1, onGesture) {
         taps.push(args);
         // The service hands back whether the heat request was sent.
         return onGesture ? onGesture(...args) : undefined;
-    }, (state) => states.push(state), () => now);
+    }, (state) => states.push(state), () => now, undefined, requestOpen);
     strip.replace(count, Array.from({ length: count }, () => ({ empty: true })));
     return {
         strip, clients, states, taps,
@@ -397,6 +397,112 @@ test('a strip left painted by a tap is not carried across a backwards clock corr
         run.advance(19);
         assert.equal(seat.visible, true);
         assert.equal(stripAlpha(), 0, 'the seat returns from the wake with a clear strip');
+    } finally { run.strip.close(); dropIcons(icons); }
+});
+
+for (const [answer, meaning] of [[false, 'is refused'], [undefined, 'gets no answer'], [1, 'gets an answer other than true']]) {
+    test('a seat tap that ' + meaning + ' leaves the strip clear', () => {
+        const run = fixture(true, 0, () => answer);
+        const icons = makeIcons({ 'driver.heat': Buffer.alloc(SIZE * SIZE) });
+        try {
+            run.strip.setHeatIcons(icons);
+            run.strip.replace(0, [], { 'driver.heat': { level: 0, max: 4 } });
+            const [seat] = run.clients;
+            seat.handshake();
+            run.advance(19);
+            seat.ack();
+            seat.tap();
+            assert.deepEqual(run.taps, [['driver.heat', false]]);
+            seat.ack();
+            run.advance(1);
+            const surface = play(seat.words, new Canvas(120, 120));
+            for (let x = 0; x < 120; x++) assert.equal(surface.d[(102 * 120 + x) * 4 + 3], 0, 'no request left, so nothing is painted at column ' + x);
+        } finally { run.strip.close(); dropIcons(icons); }
+    });
+}
+
+test('the steering wheel button shrinks while pressed and an accepted tap paints nothing more', () => {
+    const run = fixture(true, 0, () => true);
+    const icons = makeIcons({ 'driver.wheel': Buffer.alloc(SIZE * SIZE, 255) });
+    const alphaAt = (client, x, y) => play(client.words, new Canvas(120, 94)).d[(y * 120 + x) * 4 + 3];
+    try {
+        run.strip.setHeatIcons(icons);
+        run.strip.replace(0, [], { 'driver.wheel': { level: 0, max: 1 } });
+        const [wheel] = run.clients;
+        wheel.handshake();
+        run.advance(19);
+        wheel.ack();
+        assert.equal(alphaAt(wheel, 37, 42), 153, 'the Off glyph is 84 px wide at rest, at 60 % opacity');
+        wheel.emit('touch', 'down', 60, 40);
+        assert.equal(alphaAt(wheel, 37, 42), 0, 'a pressed wheel button draws the 78 px glyph');
+        wheel.ack();
+        wheel.emit('touch', 'up', 60, 40);
+        assert.deepEqual(run.taps, [['driver.wheel', false]]);
+        assert.equal(alphaAt(wheel, 37, 42), 153, 'the release restores it');
+        wheel.ack();
+        run.advance(1);
+        for (let y = 85; y < 94; y++) {
+            for (let x = 0; x < 120; x++) assert.equal(alphaAt(wheel, x, y), 0, 'an Off wheel has nothing under its glyph at (' + x + ', ' + y + ')');
+        }
+    } finally { run.strip.close(); dropIcons(icons); }
+});
+
+test('a seat surface replaced after a silent renderer keeps the strip painted through Off', () => {
+    const run = fixture(true, 0);
+    const icons = makeIcons({ 'driver.heat': Buffer.alloc(SIZE * SIZE) });
+    const stripAlpha = (client) => play(client.words, new Canvas(120, 120)).d[(102 * 120 + 60) * 4 + 3];
+    try {
+        run.strip.setHeatIcons(icons);
+        run.strip.replace(0, [], { 'driver.heat': { level: 2, max: 4 } });
+        const [seat] = run.clients;
+        seat.handshake();
+        run.advance(19);
+        seat.ack();
+        run.strip.replace(0, [], { 'driver.heat': { level: 3, max: 4 } });
+        assert.equal(seat.waiting, true, 'the renderer never acknowledges this frame');
+        run.advance(4);
+        run.pause(400);
+        run.strip.replace(0, [], { 'driver.heat': { level: 0, max: 4 } }); // Off is confirmed 400 ms before the replacement.
+        run.pause(400);
+        run.advance(0);
+        assert.equal(run.clients.length, 1);
+        run.advance(1);
+        assert.equal(run.clients.length, 2, 'four seconds without an acknowledgement replace the surface');
+        const replacement = run.clients[1];
+        replacement.handshake();
+        assert.equal(stripAlpha(replacement), 255, 'the new surface starts with the strip still painted');
+        replacement.ack();
+        run.advance(3);
+        assert.equal(stripAlpha(replacement), 255, '2.8 s after Off');
+        replacement.ack();
+        run.advance(1);
+        assert.equal(stripAlpha(replacement), 0, 'the strip clears once Off has settled');
+    } finally { run.strip.close(); dropIcons(icons); }
+});
+
+test('a seat surface replaced while its heat request is open starts with the strip painted', () => {
+    let open = false;
+    const run = fixture(true, 0, () => { open = true; return true; }, () => open);
+    const icons = makeIcons({ 'driver.heat': Buffer.alloc(SIZE * SIZE) });
+    const stripAlpha = (client) => play(client.words, new Canvas(120, 120)).d[(102 * 120 + 60) * 4 + 3];
+    try {
+        run.strip.setHeatIcons(icons);
+        run.strip.replace(0, [], { 'driver.heat': { level: 0, max: 4 } });
+        const [seat] = run.clients;
+        seat.handshake();
+        run.advance(19);
+        seat.ack();
+        seat.tap(); // Sent to the car. The renderer never acknowledges the frame that follows.
+        assert.equal(stripAlpha(seat), 255);
+        run.advance(5);
+        assert.equal(run.clients.length, 2, 'four seconds without an acknowledgement replace the surface');
+        const replacement = run.clients[1];
+        replacement.handshake();
+        assert.equal(stripAlpha(replacement), 255, 'the car has not answered, so the strip is still painted 4 s after the tap');
+        open = false; // The car answers without a change of level.
+        replacement.ack();
+        run.advance(1);
+        assert.equal(stripAlpha(replacement), 0);
     } finally { run.strip.close(); dropIcons(icons); }
 });
 

@@ -53,7 +53,8 @@ for (const [key, origin] of [['driver.heat', 864], ['passenger.heat', 2486]]) {
         const surface = new SeatSurface();
         const taps = [];
         let now = 0;
-        const strip = startStrip(() => surface, side => taps.push(side), () => {}, () => now);
+        // No heat request leaves in this test, so a tap by itself paints nothing.
+        const strip = startStrip(() => surface, (side) => { taps.push(side); return false; }, () => {}, () => now);
         t.after(() => { strip.close(); dropIcons(icons); });
         strip.setHeatIcons(icons);
         const confirm = level => strip.replace(0, [], { [key]: { level, max: 4 } });
@@ -93,7 +94,7 @@ for (const [key, origin] of [['driver.heat', 864], ['passenger.heat', 2486]]) {
         confirm(0);
         check(0, true);
         surface.ack();
-        now += 1600; // 3.2 s after the Off report the strip is handed back.
+        now += 1600; // 3.2 s after the Off report nothing is drawn in the strip.
         confirm(0);
         check(0, false);
     });
