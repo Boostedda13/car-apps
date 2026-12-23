@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { gunzipSync } = require('node:zlib');
+const { gzipSync, gunzipSync } = require('node:zlib');
 const { Features } = require('../package/data/features');
 const { Telemetry, readings } = require('../src/telemetry');
 const { APP, SCREEN, EngineDashboard, MetricGrid } = require('../package/renderer/dashboard');
@@ -246,9 +246,15 @@ function assignedArtwork() {
     return art;
 }
 
+function shiftCommands(grid) {
+    const words = grid.recording.words();
+    return (grid.recording.imageAt || []).filter((command) => imageById.get(words[command + 6])?.w === 384);
+}
+
 function assertPicture(grid, pixels) {
-    assert.equal((grid.recording.imageAt || []).length, 1);
-    const command = grid.recording.imageAt[0];
+    const commands = shiftCommands(grid);
+    assert.equal(commands.length, 1);
+    const [command] = commands;
     const words = grid.recording.words();
     const picture = imageById.get(words[command + 6]);
     assert(picture && Buffer.from(picture.data).equals(pixels), 'renderer submitted the assigned bundled picture');
@@ -278,8 +284,12 @@ async function checkMeasuredRpm(t, withMhd, spanish) {
         return frame;
     }
 
-    sample(5999);
-    assert.equal((grid.recording.imageAt || []).length, 0);
+    const below = sample(5999);
+    if (grid.titleArtwork) {
+        await grid.titleArtwork.load(0);
+        grid.update(below.engine, below.pages, below.language);
+    }
+    assert.equal(shiftCommands(grid).length, 0);
     preview('engine-live-below-band' + suffix, rasterize(grid));
     const layout = grid.cards;
     const targets = grid.targets.slice();
@@ -294,11 +304,16 @@ async function checkMeasuredRpm(t, withMhd, spanish) {
         assert.strictEqual(grid.cards, layout);
         assert.deepEqual(grid.targets, targets);
         if (name) {
-            const at = grid.recording.imageAt[0];
+            const [at] = shiftCommands(grid);
             const words = grid.recording.words();
             const coords = new Float32Array(words.buffer, words.byteOffset, words.length);
             assert.deepEqual(Array.from(coords.subarray(at + 1, at + 5)), [box.x, box.y, box.w, box.h]);
-            plain.update({ ...frame.engine, shiftEncouragement: null }, frame.pages, frame.language);
+            const plainEngine = { ...frame.engine, shiftEncouragement: null };
+            plain.update(plainEngine, frame.pages, frame.language);
+            if (plain.titleArtwork) {
+                await plain.titleArtwork.load(0);
+                plain.update(plainEngine, frame.pages, frame.language);
+            }
             const canvas = rasterize(grid);
             checkSurroundings(rasterize(plain), canvas, box);
             preview('engine-live-' + name + suffix, canvas);
@@ -314,9 +329,9 @@ async function checkMeasuredRpm(t, withMhd, spanish) {
     await check(6900, withMhd ? 4 : 5, 60000); // A fresh sample of the same RPM stays in the same band.
     await check(alarm + 100, art.length - 1, 100);
     sample(alarm, 100, null);
-    assert.equal((grid.recording.imageAt || []).length, 0, 'no fresh measurement clears a previously displayed picture');
+    assert.equal(shiftCommands(grid).length, 0, 'no fresh measurement clears a previously displayed picture');
     sample(5999);
-    assert.equal((grid.recording.imageAt || []).length, 0);
+    assert.equal(shiftCommands(grid).length, 0);
 }
 
 for (const withMhd of [false, true]) {
@@ -462,7 +477,7 @@ test('in-app Simulate loops over live Engine readings, clears outside Engine, an
     features.select('engine');
     paint(since + 500, true);
     assert.equal(dashboard.frame.engine.simulating, undefined);
-    assert.equal((grid.recording.imageAt || []).length, 0);
+    assert.equal(shiftCommands(grid).length, 0);
 });
 
 test('a missing simulation image shows a localized notice and the next bundled image restores playback', async (t) => {
@@ -493,19 +508,19 @@ test('a missing simulation image shows a localized notice and the next bundled i
         paint(START, base);
         await grid.shiftArtwork.load(0);
         paint(START, base);
-        assert.equal((grid.recording.imageAt || []).length, 0);
+        assert.equal(shiftCommands(grid).length, 0);
         assert(text.mock.calls.some((call) => call.arguments[0] === notice));
         paint(START + 500, base);
         await grid.shiftArtwork.load(1);
         paint(START + 500, base);
-        assert.equal(grid.recording.imageAt.length, 1);
+        assert.equal(shiftCommands(grid).length, 1);
         assert(!text.mock.calls.some((call) => call.arguments[0] === notice));
         features.select('settings');
         features.action(SIMULATE);
         features.action(TOGGLE);
         features.select('engine');
         paint(START + 1000, { ...base, rpm: 6000 * 4, speed: 64 * 64, stage: 'D' });
-        assert.equal((grid.recording.imageAt || []).length, 0);
+        assert.equal(shiftCommands(grid).length, 0);
         assert(!text.mock.calls.some((call) => call.arguments[0] === notice), 'normal measured-RPM artwork stays silent');
         features.select('settings');
         paint(START + 1100, base);
@@ -527,6 +542,72 @@ function wireError(client, message) {
     text.copy(packet, 8);
     client._data(packet);
 }
+
+test('the Spanish title uploads its optional thumbnail once and recovers from image refusal', async (t) => {
+    const frame = RenderClient.prototype.frame;
+    const dashboard = openDashboard(t);
+    const { client, grid } = dashboard;
+    const uploads = [];
+    const drops = [];
+    t.mock.method(client, 'frame', frame);
+    t.mock.method(client, '_write', (packet) => {
+        if (packet.readUInt32LE(0) === 10) uploads.push(packet.readUInt32LE(8));
+        if (packet.readUInt32LE(0) === 11) drops.push(packet.readUInt32LE(8));
+        return true;
+    });
+    t.mock.method(console, 'warn', () => {});
+    const pixels = Buffer.alloc(224 * 104 * 4);
+    pixels.set([17, 90, 52, 255], 4);
+    const compressed = gzipSync(pixels);
+    const readFile = fs.readFile;
+    const thumbnailReads = [];
+    t.mock.method(fs, 'readFile', function (file, callback) {
+        if (path.basename(file) === 'jomars-g80.rgba.gz') thumbnailReads.push(callback);
+        else readFile.call(this, file, callback);
+    });
+    const english = engineArtworkView(0);
+    const spanish = { ...english, language: 'es' };
+    const registrySize = imageById.size;
+    client.version = 2;
+    dashboard.update(spanish);
+    assert.equal(thumbnailReads.length, 0, 'a renderer without image support does not load a picture');
+    client.version = 3;
+    dashboard.update(english);
+    const shift = grid.shiftArtwork.load(0);
+    dashboard.update(spanish);
+    dashboard.update(spanish);
+    const title = grid.titleArtwork.load(0);
+    const targets = grid.targets.slice();
+    assert.equal(thumbnailReads.length, 1);
+    thumbnailReads[0](null, compressed);
+    await Promise.all([title, shift]);
+    dashboard.update(spanish);
+    dashboard.update(spanish);
+    const picture = grid.titleArtwork.picture(0);
+    assert.deepEqual(picture.data, pixels);
+    assert.equal(uploads.filter((id) => id === picture.imageId).length, 1);
+    assert.equal(shiftCommands(grid).length, 1);
+    assert.deepEqual(grid.targets, targets);
+
+    wireError(client, 'image ' + picture.imageId + ': no room on the GPU');
+    assert.equal(dashboard.client, client);
+    assert.equal(dashboard.failed, false);
+    assert.equal(shiftCommands(grid).length, 1, 'the named title refusal leaves shift artwork visible');
+    assert.equal(imageById.has(picture.imageId), false);
+    assert(drops.includes(picture.imageId));
+    dashboard.update(spanish);
+    assert.equal(thumbnailReads.length, 1, 'a refusal is not retried within the same visit');
+
+    dashboard.update(english);
+    dashboard.update(spanish);
+    assert.equal(thumbnailReads.length, 2);
+    const late = grid.titleArtwork.load(0);
+    dashboard.update({ page: 'settings', pages: [], content: {} });
+    thumbnailReads[1](null, compressed);
+    await late;
+    assert.equal(grid.titleArtwork, null);
+    assert.equal(imageById.size, registrySize, 'a retired thumbnail cannot be uploaded');
+});
 
 test('Simulate keeps rendering fresh Engine readings after the GPU refuses its first picture', { timeout: 5000 }, async (t) => {
     const features = fixture(t);

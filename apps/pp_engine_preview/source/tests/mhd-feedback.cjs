@@ -198,13 +198,16 @@ test('DME statuses fit between Exhaust and Max Cooling in both languages without
         assert.equal(display.language, language);
         const canvas = new Recorder(SCREEN.w, SCREEN.h);
         const drawn = new Map();
+        const picture = { imageId: 42 };
+        const images = [];
+        canvas.image = (...args) => images.push(args);
         const text = canvas.text.bind(canvas);
         canvas.text = (label, x, y, size, tint, opts) => {
             if (!drawn.has(label)) drawn.set(label, { x, y, size, tint, width: canvas.textWidth(label, size, opts) });
             return text(label, x, y, size, tint, opts);
         };
         const targets = [];
-        drawEngineStrip(canvas, mhd.view(), targets, display.language);
+        drawEngineStrip(canvas, mhd.view(), targets, display.language, picture);
         assert.equal(targets.length, 9);
         const exhaust = targets.find(({ id }) => id === 'mhd:2:2');
         const cooling = drawn.get(language === 'es' ? 'Enfriamiento máx.' : 'Max Cooling');
@@ -221,8 +224,16 @@ test('DME statuses fit between Exhaust and Max Cooling in both languages without
             const lastMap = targets.find(({ id }) => id === 'mhd:1:3');
             const exhaustLabel = drawn.get('Escape');
             assert.equal(title.tint, COLOR.engineTitle);
-            assert(title.x - title.width / 2 > lastMap.x + lastMap.w);
-            assert(title.x + title.width / 2 < exhaustLabel.x);
+            assert(title.x > lastMap.x + lastMap.w);
+            assert.equal(images.length, 1);
+            const [[source, x, y, w, h]] = images;
+            assert.equal(source, picture);
+            assert.equal(x, title.x + title.width + 18);
+            assert.deepEqual([w, h], [112, 52]);
+            assert(x + w < exhaustLabel.x);
+            assert(y > APP.y + 58 && y + h < APP.y + 126);
+        } else {
+            assert.equal(images.length, 0);
         }
         assert.equal(display.action('settings:spanish'), true);
     }

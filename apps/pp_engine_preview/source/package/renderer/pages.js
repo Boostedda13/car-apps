@@ -164,7 +164,7 @@ const MHD_STATUS = {
     uncertain: ['Unconfirmed', THRESHOLD_COLORS.warn],
 };
 
-function drawEngineStrip(canvas, mhd, targets, language) {
+function drawEngineStrip(canvas, mhd, targets, language, titlePicture) {
     if (!mhd && language !== 'es') return;
     const t = translator(language);
     const y = APP.y + 60;
@@ -204,7 +204,13 @@ function drawEngineStrip(canvas, mhd, targets, language) {
         });
     });
     if (language === 'es') {
-        canvas.text("Jomar's", nameCenter, y + 39, SIZE.section, COLOR.engineTitle, { align: 'center' });
+        const title = "Jomar's";
+        const titleWidth = canvas.textWidth(title, labelSize);
+        const pictureWidth = titlePicture ? 112 : 0;
+        const gap = titlePicture ? 18 : 0;
+        const left = nameCenter - (titleWidth + gap + pictureWidth) / 2;
+        canvas.text(title, left, y + 39, labelSize, COLOR.engineTitle);
+        if (titlePicture) canvas.image(titlePicture, left + titleWidth + gap, y + 5, pictureWidth, 52);
     }
     if (mhd) mhd.groups.forEach(({ status }, index) => {
         const [message, tint] = MHD_STATUS[status.state];
