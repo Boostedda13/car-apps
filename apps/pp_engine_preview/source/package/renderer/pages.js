@@ -150,6 +150,20 @@ function drawControllerFocus(canvas, targets, focus, editing) {
     }
 }
 
+const MHD_STATUS_SIZE = 21;
+const MHD_STATUS = {
+    unknown: ['Unknown', WHITE],
+    checking: ['Checking DME', THRESHOLD_COLORS.warn],
+    pending: ['Waiting for DME', THRESHOLD_COLORS.warn],
+    read: ['DME read', FAULT_TONES.ready.text],
+    accepted: ['DME accepted', FAULT_TONES.ready.text],
+    rejected: ['DME rejected', THRESHOLD_COLORS.alarm],
+    transportRefused: ['TASU refused', THRESHOLD_COLORS.alarm],
+    noReply: ['No DME reply', THRESHOLD_COLORS.warn],
+    notSent: ['Not sent', THRESHOLD_COLORS.warn],
+    uncertain: ['Unconfirmed', THRESHOLD_COLORS.warn],
+};
+
 function drawEngineStrip(canvas, mhd, targets, language) {
     if (!mhd && language !== 'es') return;
     const t = translator(language);
@@ -164,6 +178,8 @@ function drawEngineStrip(canvas, mhd, targets, language) {
     ];
     let nameCenter = SCREEN.w / 2;
     let mapRight;
+    let statusLeft;
+    let statusRight;
     (mhd ? mhd.groups : []).forEach(({ name, controls }, index) => {
         const { width: minWidth, color, selectedColor } = columns[index];
         const groupLabel = t(name);
@@ -173,7 +189,11 @@ function drawEngineStrip(canvas, mhd, targets, language) {
         const labelX = [GRID.x, (SCREEN.w - groupWidth) / 2, GRID.x + GRID.w - groupWidth][index];
         const controlX = labelX + labelWidth + labelGap;
         if (index === 0) mapRight = labelX + groupWidth;
-        if (index === 1) nameCenter = (mapRight + labelX) / 2;
+        if (index === 1) {
+            nameCenter = (mapRight + labelX) / 2;
+            statusLeft = labelX + groupWidth + 28;
+        }
+        if (index === 2) statusRight = labelX - 28;
         canvas.text(groupLabel, labelX, y + 39, labelSize, color);
         controls.forEach(({ id, label, active, pending, enabled }, column) => {
             const box = { x: controlX + (width + buttonGap) * column, y: y + 4, w: width, h: 46 };
@@ -186,6 +206,16 @@ function drawEngineStrip(canvas, mhd, targets, language) {
     if (language === 'es') {
         canvas.text("Jomar's G80", nameCenter, y + 39, SIZE.section, PAGE_COLORS.details, { align: 'center' });
     }
+    if (mhd) mhd.groups.forEach(({ status }, index) => {
+        const [message, tint] = MHD_STATUS[status.state];
+        const choice = t(status.name) + (status.label === undefined ? '' : ' ' + t(status.label));
+        const code = status.nrc === undefined ? '' : ' 0x' + status.nrc.toString(16).toUpperCase().padStart(2, '0');
+        const baseline = y + 20 + index * 20;
+        const size = MHD_STATUS_SIZE;
+        const left = statusLeft + canvas.textWidth(choice + '  ', size);
+        canvas.text(choice, statusLeft, baseline, size, columns[index].color);
+        canvas.text(fit(canvas, t(message) + code, statusRight - left, size), left, baseline, size, tint);
+    });
 }
 
 function drawCard(canvas, box, card, pageColor, t) {

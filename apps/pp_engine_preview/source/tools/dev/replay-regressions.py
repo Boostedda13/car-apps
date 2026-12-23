@@ -1,4 +1,4 @@
-"""Run current seat, M Mode and shift regressions against source and freshly built packages."""
+"""Run current app and companion regressions against source and freshly built packages."""
 
 import argparse
 import json
@@ -19,7 +19,7 @@ SUITES = {
         "m-mode.cjs", "m-mode-worker.cjs",
     ),
     "pp_engine_preview": (
-        "overlays-connection.cjs", "shift-point-preview.cjs", "renderd-image.cjs", "fault-descriptions.cjs",
+        "overlays-connection.cjs", "shift-point-preview.cjs", "renderd-image.cjs", "fault-descriptions.cjs", "mhd-feedback.cjs",
     ),
 }
 

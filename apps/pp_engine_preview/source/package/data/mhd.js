@@ -1,37 +1,82 @@
 'use strict';
 
+const { TasuRefusal } = require('./kit/diag');
+
 const GROUPS = [
     { name: 'Map', selector: 1, labels: ['1', '2', '3', '4'] },
     { name: 'Exhaust', selector: 2, labels: ['OEM', 'Open', 'Closed'] },
-    { name: 'Max Cooling', selector: 3, labels: ['Off', 'On'] },
+    { name: 'Max Cooling', statusName: 'Cooling', selector: 3, labels: ['Off', 'On'] },
 ];
 class Mhd {
     constructor(diagnostics, canAdjust) {
         this.diagnostics = diagnostics;
         this.canAdjust = canAdjust;
-        this.accepted = [];
+        this.selection = [];
+        this.outcomes = [];
         this.unsupported = new Set();
-        this.cancel();
+        this.pending = null;
+        this.checking = null;
+        this.checked = false;
     }
 
     cancel() {
+        if (this.pending) this.record(this.pending, this.pending.dispatched ? 'uncertain' : 'notSent');
         this.pending = null;
+        if (this.checking) this.checked = false;
+        this.checking = null;
+    }
+
+    leave() {
+        this.cancel();
+        this.selection.length = 0;
+        this.outcomes.length = 0;
+        this.checked = false;
+    }
+
+    async checkMap() {
+        if (this.checked || this.outcomes[1] || this.pending || !this.canAdjust(false) ||
+            Date.now() < this.diagnostics.mhdMapReadyAt) return;
+        this.checked = true;
+        const check = {};
+        this.checking = check;
+        try {
+            const value = await this.diagnostics.readMhdMap(() => {
+                if (this.checking !== check || this.pending || !this.canAdjust(false)) throw new Error('Map read cancelled before dispatch');
+            });
+            if (this.checking === check && !this.outcomes[1] && !(this.pending && this.pending.selector === 1) &&
+                Number.isInteger(value) && value >= 0 && value < GROUPS[0].labels.length) {
+                this.record({ selector: 1, value }, 'read');
+            }
+        } catch (error) {
+            if (this.checking === check && !this.pending && this.canAdjust(false)) console.warn('PP DATA MHD map:', error.message);
+        } finally {
+            if (this.checking === check) this.checking = null;
+        }
     }
 
     view() {
-        const coolingReady = this.canAdjust(true);
+        const canAdjust = this.canAdjust(false);
+        const coolingReady = canAdjust && this.canAdjust(true);
         const action = this.pending;
-        const ready = !action && Date.now() >= this.diagnostics.mhdReadyAt;
-        const groups = GROUPS.map(({ name, selector, labels }) => ({
-            name,
-            controls: labels.map((label, value) => ({
-                id: 'mhd:' + selector + ':' + value,
-                label,
-                active: this.accepted[selector] === value,
-                pending: !!action && action.selector === selector && action.value === value,
-                enabled: ready && !this.unsupported.has(selector + ':' + value) && (selector !== 3 || value !== 1 || coolingReady),
-            })),
-        }));
+        const ready = canAdjust && !action && Date.now() >= this.diagnostics.mhdReadyAt;
+        const groups = GROUPS.map(({ name, statusName, selector, labels }) => {
+            const outcome = action && action.selector === selector ? { state: 'pending', value: action.value } :
+                this.outcomes[selector] || { state: selector === 1 && this.checking ? 'checking' : 'unknown' };
+            return {
+                name,
+                status: { name: statusName || name, state: outcome.state, label: labels[outcome.value], nrc: outcome.nrc },
+                controls: labels.map((label, value) => {
+                    const allowed = selector !== 3 || value !== 1 || coolingReady;
+                    return {
+                        id: 'mhd:' + selector + ':' + value,
+                        label,
+                        active: allowed && this.selection[selector] === value,
+                        pending: outcome.state === 'pending' && outcome.value === value,
+                        enabled: ready && allowed && !this.unsupported.has(selector + ':' + value),
+                    };
+                }),
+            };
+        });
         return { groups };
     }
 
@@ -44,7 +89,19 @@ class Mhd {
         const { labels } = GROUPS[selector - 1];
         if (value >= labels.length || this.unsupported.has(selector + ':' + value)) return;
         if (!this.canAdjust(selector === 3 && value === 1)) return;
-        this.send({ selector, value });
+        if (this.checking) {
+            this.checking = null;
+            this.checked = false;
+        }
+        if (selector === 1) this.checked = true;
+        return this.send({ selector, value, dispatched: false });
+    }
+
+    record({ selector, value }, state, nrc) {
+        this.outcomes[selector] = { state, value, nrc };
+        if (state === 'accepted' || state === 'read') this.selection[selector] = value;
+        // A request that may have reached the DME can make the previous selection stale.
+        if (state === 'uncertain' || state === 'noReply') this.selection[selector] = undefined;
     }
 
     async send(action) {
@@ -54,15 +111,24 @@ class Mhd {
         try {
             const reply = await this.diagnostics.adjustMhd(selector, value, () => {
                 if (this.pending !== action || !this.canAdjust(coolingOn)) throw new Error('Adjustment cancelled before dispatch');
+                action.dispatched = true;
             });
-            if (this.pending !== action || !reply) return;
-            if (reply[0] === 0x6f) {
-                this.accepted[selector] = value;
-            } else if (reply[2] === 0x11 || reply[2] === 0x31) {
-                this.unsupported.add(selector + ':' + value);
+            if (this.pending !== action) return;
+            if (reply && reply[0] === 0x6f && reply[1] === selector && reply[2] === value) {
+                this.record(action, 'accepted');
+            } else if (reply && reply[0] === 0x7f && reply[1] === 0x2f &&
+                Number.isInteger(reply[2]) && reply[2] >= 0 && reply[2] <= 0xff && reply[2] !== 0x78) {
+                const nrc = reply[2];
+                this.record(action, 'rejected', nrc);
+                if (nrc === 0x11 || nrc === 0x31) this.unsupported.add(selector + ':' + value);
+            } else {
+                this.record(action, action.dispatched ? (reply === null ? 'noReply' : 'uncertain') : 'notSent');
             }
         } catch (error) {
-            if (this.pending === action) console.warn('PP DATA MHD:', error.message);
+            if (this.pending === action) {
+                this.record(action, error instanceof TasuRefusal ? 'transportRefused' : action.dispatched ? 'uncertain' : 'notSent');
+                console.warn('PP DATA MHD:', error.message);
+            }
         } finally {
             if (this.pending === action) this.pending = null;
         }

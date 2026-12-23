@@ -14,6 +14,7 @@
  * The general request API rejects writes, including clearing faults (14). The dedicated
  * clearFaults() path sends only 14 FF FF FF to one ECU after running the caller's safety check.
  * adjustMhd() only permits the named MHD selector and value pairs at the DME.
+ * readMhdMap() is a fixed one-byte read after a matching software ID. The general API rejects 23.
  * Other rejected services include sessions (10), resets (11), security access (27), communication control (28), dynamic identifiers (2C),
  * writes (2E), I/O control (2F), routines (31), downloads (34-37), tester present (3E), DTC
  * settings (85), other functional requests, and a physical request to 0xDF.
@@ -45,6 +46,9 @@ const FAULT_SCAN_WINDOW_MS = 25000;
 const FAULT_GAP_MS = 500;
 const MHD_MAX_VALUE = [undefined, 3, 2, 1];
 const MHD_REPLY_WINDOW_MS = 13000;
+const MHD_SOFTWARE_DID = Object.freeze([0xF1, 0x01]);
+const MHD_MAP_ROM = Object.freeze([0x08, 0, 0, 0x5D, 0x55]);
+const MHD_MAP_READ = Object.freeze([0x24, 0xB0, 0, 0x60, 0xFD, 0, 1]);
 const LINKS = new WeakMap();          // ReadOnlyDiag -> its Diag, out of reach of the app
 
 const byte = (b) => Number.isInteger(b) && b >= 0 && b <= 0xFF;
@@ -70,6 +74,16 @@ function check(target, sid, data, functional) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+function supportsMhdMap(reply) {
+    if (!reply || reply[0] !== 0x62 || reply[1] !== 0xF1 || reply[2] !== 0x01) return false;
+    // The software list contains eight-byte entries from byte 20. Match the
+    // program class and ID at an entry boundary, never a substring in other data.
+    for (let at = 20; at + 8 <= reply.length; at += 8) {
+        if (MHD_MAP_ROM.every((value, index) => reply[at + index] === value)) return true;
+    }
+    return false;
+}
+
 class ReadOnlyDiag {
     constructor(signals, log, opts) {
         const diag = new Diag(signals, log);
@@ -91,6 +105,8 @@ class ReadOnlyDiag {
         this.faultScanReadyAt = 0;
         this.mhdActive = null;
         this.mhdReadyAt = 0;
+        this.mhdMapActive = null;
+        this.mhdMapReadyAt = 0;
     }
 
     async init() { await LINKS.get(this).init(); return this; }
@@ -106,6 +122,7 @@ class ReadOnlyDiag {
 
     cancel() {
         this.gen++;
+        if (this.mhdMapActive) this.mhdMapActive.emit('cancel');
         if (this.mhdActive) {
             const { signal, replyDeadline } = this.mhdActive;
             this.mhdReadyAt = Math.max(this.mhdReadyAt, replyDeadline);
@@ -170,6 +187,39 @@ class ReadOnlyDiag {
                 this.mhdActive = null;
                 // A late 2F reply can match a later tap. Reserve the old reply window for 2F alone.
                 if (!reply) this.mhdReadyAt = Math.max(this.mhdReadyAt, transaction.replyDeadline);
+            }
+        });
+    }
+
+    readMhdMap(beforeSend) {
+        if (typeof beforeSend !== 'function') return this.blocked(new Error('MHD map read requires foreground confirmation'));
+        return this.queue(async () => {
+            if (Date.now() < this.mhdMapReadyAt) return undefined;
+            const gen = this.gen;
+            const diag = LINKS.get(this);
+            const signal = new EventEmitter();
+            const opts = { signal, sendDeadlineMs: 1500, hardTimeoutMs: 2000, maxRetries: 0, beforeSend };
+            this.mhdMapActive = signal;
+            try {
+                const software = await diag.physical(0x12, 0x22, MHD_SOFTWARE_DID, 1200,
+                    (u) => u[0] === 0x62 && u[1] === 0xF1 && u[2] === 0x01, opts);
+                if (gen !== this.gen || !supportsMhdMap(software)) return undefined;
+                await sleep(this.gapMs);
+                if (gen !== this.gen) return undefined;
+                // A 63 reply has no address echo. Use a fixed address and reserve
+                // the reply window after dispatch, including on timeout or cancellation.
+                const reply = await diag.physical(0x12, 0x23, MHD_MAP_READ, 1200,
+                    (u) => (u[0] === 0x63 && u.length === 2) || (u[0] === 0x7F && u[1] === 0x23),
+                    Object.assign({}, opts, { beforeSend: () => {
+                        beforeSend();
+                        this.mhdMapReadyAt = Date.now() + MHD_REPLY_WINDOW_MS;
+                    } }));
+                if (reply && reply[0] === 0x63 && byte(reply[1]) && reply[1] <= MHD_MAX_VALUE[1]) {
+                    this.mhdMapReadyAt = 0;
+                    return reply[1];
+                }
+            } finally {
+                this.mhdMapActive = null;
             }
         });
     }

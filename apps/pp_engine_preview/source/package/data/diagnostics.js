@@ -67,6 +67,8 @@ class Diagnostics {
 
     get mhdReadyAt() { return this.link ? this.link.mhdReadyAt : 0; }
 
+    get mhdMapReadyAt() { return this.link ? this.link.mhdMapReadyAt : 0; }
+
     scanFaults(beforeSend) { return this.operation((link) => link.scanFaults(beforeSend)); }
 
     identifyFaultUnits(beforeSend) { return this.operation((link) => link.identifyFaultUnits(beforeSend)); }
@@ -76,6 +78,8 @@ class Diagnostics {
     adjustMhd(selector, value, beforeSend) {
         return this.operation((link) => link.adjustMhd(selector, value, beforeSend));
     }
+
+    readMhdMap(beforeSend) { return this.operation((link) => link.readMhdMap(beforeSend)); }
 
     async operation(request) {
         const generation = this.generation;

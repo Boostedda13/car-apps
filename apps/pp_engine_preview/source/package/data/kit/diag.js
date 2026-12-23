@@ -35,6 +35,12 @@ const NRC = {
     0x72: 'programming failure', 0x78: 'pending', 0x7E: 'not supported in session', 0x7F: 'not supported in session',
 };
 
+class TasuRefusal extends Error {
+    constructor(verdict) {
+        super('transport refused: ' + verdict);
+    }
+}
+
 class Diag extends EventEmitter {
     constructor(signals, log) {
         super();
@@ -97,7 +103,7 @@ class Diag extends EventEmitter {
     }
 
     _check(verdict) {
-        if (verdict !== 'NO_ERROR' && verdict !== 'REQUEST_PENDING' && verdict !== '0' && verdict !== '1') throw new Error('transport refused: ' + verdict);
+        if (verdict !== 'NO_ERROR' && verdict !== 'REQUEST_PENDING' && verdict !== '0' && verdict !== '1') throw new TasuRefusal(verdict);
     }
 
     /**
@@ -232,4 +238,4 @@ function statusInfo(b) {
     return { label: 'HISTORY', sev: 'dim' };
 }
 
-module.exports = { Diag, parseDtcReply, statusInfo, toBytes, hex, NRC, ALL, replyTo };
+module.exports = { Diag, TasuRefusal, parseDtcReply, statusInfo, toBytes, hex, NRC, ALL, replyTo };

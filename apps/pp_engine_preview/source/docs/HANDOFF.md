@@ -1,5 +1,13 @@
 # PP DATA handoff
 
+## MHD map readback and command feedback
+
+PP DATA 0.2.50 shows the MHD command outcome in the gap between Exhaust and Max Cooling. The existing Español switch translates the controls and status text. A matching DME echo turns the requested choice into the selection. DME refusals retain their negative response code. TASU refusal, missing DME reply, and interruption after dispatch have distinct outcomes. If a command may have reached the DME without confirmation, its group's previous highlight is cleared. Exhaust and Max Cooling start unknown. Max Cooling On still requires an engine RPM sample above 500 rpm.
+
+With the MHD strip enabled, Engine checks the map once on entry. PP DATA first matches the DME software program `00005D55` in the `F101` software list and then uses one fixed, read-only MHD slot query. Exact one-byte values 0–3 select Maps 1–4. Unsupported software, a refused read, or an invalid value leave it unknown. The Engine visit owns the request and display. Reopening Engine reads again, and changes through PP DATA update the selection on an acknowledgment. Changes made through the MHD steering-wheel menu while Engine remains open require reopening the tab to refresh. The general diagnostic allowlist still blocks arbitrary memory reads.
+
+The upstream vehicle evidence is Map 1 on one parked MHD MG1 running `00005D55`. The source names another program, `00005C64`, which was not included because no vehicle result for it was published. PP DATA's transport, UI, and cancellation are tested offline. Verify startup readback on the target head unit with a known alternate slot before relying on it. [Upstream vehicle evidence](https://github.com/cauliflowermossgrape/idrive7-apps/pull/358)
+
 ## PP DATA 0.2.49
 
 Shift Encouragement uses the original eight frames from 0.2.36. The current

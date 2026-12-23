@@ -95,7 +95,7 @@ class Features {
         this.flushSettings();
         this.overlays.leave();
         this.faults.cancel();
-        this.mhd.cancel();
+        this.mhd.leave();
         this.page = page;
         this.shiftEncouragement.reset();
         this.offset = 0;
@@ -114,7 +114,7 @@ class Features {
         else this.flushSettings();
         if (!(keepDialEdit && this.dialEdit && this.dialEdit.shift)) this.overlays.suspend();
         this.faults.cancel();
-        this.mhd.cancel();
+        this.mhd.leave();
         this.diagnostics.reset();
         this.peaks = {};
         this.liveBoostSeen = false;
@@ -184,7 +184,7 @@ class Features {
     }
 
     cancelMhdOperation() {
-        if (!this.mhd.pending) return;
+        if (!this.mhd.pending && !this.mhd.checking) return;
         this.mhd.cancel();
         this.diagnostics.reset();
     }
@@ -479,7 +479,10 @@ class Features {
         const frame = { page: this.page, pages: PAGES, language: this.display.language };
         if (this.page === 'engine') {
             frame.engine = this.enginePage(values, raw, now, motion);
-            if (this.display.mhdStrip) frame.engine.mhd = this.mhd.view();
+            if (this.display.mhdStrip) {
+                if (this.diagnostics.hasRequested(ENGINE_READS[1])) this.mhd.checkMap();
+                frame.engine.mhd = this.mhd.view();
+            }
             if (this.simulate && shiftState) frame.engine.simulating = true;
             const sweep = this.shiftArtwork(shiftState, useMeasuredRpm);
             if (sweep) frame.engine.shiftEncouragement = sweep;
