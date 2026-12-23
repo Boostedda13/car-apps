@@ -384,7 +384,8 @@ function busyScanner(t, verdicts) {
         }
         await new Promise(setImmediate);
     }
-    return { faults, requests, diagnostics, advance };
+    const lateReply = () => receive({ udsResponse: Buffer.from('0000000000001800005902ffabcdef08', 'hex') });
+    return { faults, requests, diagnostics, advance, lateReply };
 }
 
 test('a temporary refusal after discovery retries just the read and keeps one confirmed code', async (t) => {
@@ -445,5 +446,76 @@ test('persistent transport contention stops after four retries and leaves Scan e
     assert.equal(content.subtitle, 'Diagnostic service busy · try again');
     assert.equal(content.faults.canScan, true);
     assert.equal(requests.length, 6);
+    assert.equal(faults.lastScan, null);
+});
+
+// Check a reused renderer through state changes, including its actual hit targets.
+function headerCheck(t, faults) {
+    const { ContentGrid } = require('../package/renderer/pages');
+    const { FAULT_TONES } = require('../package/renderer/theme');
+    const { translator } = require('../package/data/language');
+    const grid = new ContentGrid(1);
+    const draw = t.mock.method(grid.recording, 'text');
+    return (expected, tone, enabled) => {
+        const content = faults.update(Date.now());
+        for (const language of ['en', 'es']) {
+            draw.mock.resetCalls();
+            grid.update({ page: 'faults', pages: [], language, content });
+            const heading = draw.mock.calls.map((call) => call.arguments)
+                .filter(([, x, y]) => y === 166 && x < 1440);
+            const label = translator(language)(expected);
+            if (language === 'es') assert.notEqual(label, expected, 'untranslated status ' + expected);
+            assert.deepEqual(heading.map(([text,,,, color]) => [text, color]), [[label, FAULT_TONES[tone].text]]);
+            assert.equal(grid.targets.some(({ id }) => id === 'scan'), enabled, expected);
+            assert.equal(content.faults.canScan, enabled);
+        }
+    };
+}
+
+test('one localized header and the Scan target agree through busy discovery, failure and recovery', async (t) => {
+    const { faults, requests, advance } = busyScanner(t, ['BUSY', null, 'APP_REQUEST_NOT_ALLOWED', null, null]);
+    const check = headerCheck(t, faults);
+    check('Ready to scan', 'ready', true);
+    const scan = faults.start();
+    check('Detecting control units...', 'info', false);
+    await advance(1);
+    check('Diagnostic service busy · retrying', 'warning', false);
+    faults.action('scan');
+    await advance(998);
+    assert.equal(requests.length, 1);
+    await advance(1);
+    check('Detecting control units...', 'info', false);
+    await advance(4001, 501);
+    await scan;
+    check('Diagnostic request refused · try again', 'error', true);
+    const retry = faults.start();
+    await advance(501, 4001, 501);
+    check('Reading fault memory...', 'info', false);
+    await advance(4001);
+    await retry;
+    assert.match(faults.status.text, /^1 fault · 1 modules? read$/);
+    check(faults.status.text, 'ready', true);
+    faults.action('clear-unit');
+    check('Clear awaiting confirmation', 'warning', false);
+    faults.action('clear-cancel');
+    check(faults.status.text, 'ready', true);
+    assert.deepEqual(requests.map(([sid]) => sid), [34, 34, 25, 34, 25]);
+});
+
+test('the read retry schedule stops immediately on tab exit and cannot consume a late frame', async (t) => {
+    const { faults, requests, diagnostics, advance, lateReply } = busyScanner(t, [null, 'BUSY']);
+    const check = headerCheck(t, faults);
+    const done = faults.start();
+    await advance(4001, 501);
+    check('Diagnostic service busy · retrying', 'warning', false);
+    faults.cancel();
+    diagnostics.reset();
+    await done;
+    check('Previous diagnostic request still settling', 'warning', false);
+    lateReply();
+    assert.deepEqual(faults.result.units.map((unit) => unit.address), [0x12]);
+    await advance(25001);
+    check('Scan stopped', 'error', true);
+    assert.equal(requests.length, 2);
     assert.equal(faults.lastScan, null);
 });

@@ -31,9 +31,6 @@ The commands below start in `car-apps/apps/pp_engine_preview/source` unless spec
 ## Tests and local screen preview
 
 ```sh
-node --test tests/*.cjs
-python3 -B tests/test_store_package.py
-python3 -B tests/test_prepare_fault_catalog.py
 python3 -B tools/dev/replay-regressions.py
 git diff --check
 ```
@@ -55,7 +52,9 @@ Node 24 runs the tests, including the mock-timer API. Use the same page actions 
 
 ### Replay reported regressions before release
 
-Run `python3 -B tools/dev/replay-regressions.py` from the development source. It builds the current packages and runs the release checks against both the working code and the packaged runtime. Both must pass. [Heated-seat release status](HANDOFF.md#heated-seat-release-status)
+Run `python3 -B tools/dev/replay-regressions.py` from the development source. It discovers the Python packaging checks and runs every top-level JavaScript suite from source. It then runs the runtime cases against freshly extracted app and companion archives. Each runtime case must match its source filename, test name and occurrence count. Missing assignments, duplicates, empty JS suites, failures, skipped cases and TODOs block release.
+
+Assign each new `tests/*.cjs` file once in `tools/dev/replay-regressions.py`. Use the standalone app or companion group where possible. Use `PAIRED` for tests requiring both archives and `DEVELOPER` for tests of development tools. Run the linked-launch and full catalog checks separately for a release. [Heated-seat release status](HANDOFF.md#heated-seat-release-status)
 
 | Scenario | Observable result |
 | --- | --- |
@@ -318,7 +317,7 @@ You can repeat the build to another temporary directory and compare both archive
 
 ## Verify iDrive launch
 
-Run the linked launcher on each deploy checkout before publishing. Supply the Store-built archive with the offline catalog and the path to a Node 8 executable. The test uses an isolated installation, a simulated SDK donor, the upstream linker and the ID8 repack. It executes the installed runner and checks Engine drawing, cold and warm tile requests, deferred setup, expired entries, and cancellations.
+Run the linked launcher on each deploy checkout before publishing. Supply the Store-built archive with the offline catalog and the path to a Node 8 executable. The test uses an isolated installation, a simulated SDK donor, the upstream linker and the ID8 repack. It executes the installed runner and checks Engine drawing, cold and warm tile requests, deferred setup, expired entries, and cancellations. The fault-retry case also enters Fault Codes, simulates a temporary read refusal and checks the rendered status, retry count, filtered code, description, and clear eligibility on Node 8. Allow time for the normal diagnostic timers.
 
 ```sh
 node tools/dev/verify-id8-launch.cjs "$pp_release_dir/deploy-min" "$pp_store_archive" "$pp_node8"

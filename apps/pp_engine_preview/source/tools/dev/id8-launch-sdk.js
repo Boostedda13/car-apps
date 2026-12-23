@@ -80,7 +80,7 @@ class OnlineApp extends EventEmitter {
 
 async function exercise(app) {
     const tap = () => app.emit('entryPointExecute', uuid);
-    if (scenario === 'early-tap' || scenario === 'slow-editor') tap();
+    if (scenario === 'early-tap' || scenario === 'slow-editor' || scenario === 'fault-retry') tap();
     if (scenario === 'foreign-entry') {
         app.lastUuid = 'foreign-uuid';
         app.emit('entryPointExecute', app.lastUuid);
@@ -114,7 +114,7 @@ async function exercise(app) {
     } else if (scenario === 'foreign-entry') app.emit('entryPointExecute', app.lastUuid);
     await turn();
     const expected = {
-        'slow-editor': [1, ['entry']], 'duplicate-tap': [1, ['entry']],
+        'fault-retry': [1, ['entry']], 'slow-editor': [1, ['entry']], 'duplicate-tap': [1, ['entry']],
         'early-tap': [1, ['entry']], 'late-uuid': [1, ['entry']], foreground: [1, ['entry']],
         'visibility-reason': [1, ['entry']], 'warm-taps': [2, ['entry', 'entry']],
         background: [0, []], 'foreign-entry': [0, []],
@@ -135,7 +135,54 @@ async function exercise(app) {
         const grid = new MetricGrid(1);
         assert(grid.update(frame.engine, frame.pages, frame.language, null, { images: false }));
         assert(grid.recording.words().length > 0, 'installed Engine renderer did not draw a frame');
+        if (scenario === 'fault-retry') await scanAfterLaunch(app);
     }
+}
+
+// The installed runner uses the real request queue and its actual timers.
+// Only the transport, screen and telemetry sources are supplied here.
+async function scanAfterLaunch(app) {
+    const requests = [];
+    let receive;
+    app.features.diagnostics.connect = async () => ({
+        sendTasuResponse: { subscribe(handler) { receive = handler; } },
+        sendTasuRequest(request) {
+            requests.push([request.targetAddress, request.serviceID, request.udsData.toString('hex')]);
+            if (requests.length === 2) return 'APP_REQUEST_TEMPORARILY_NOT_ACCEPTED';
+            const payload = request.serviceID === 0x22 ? '62f1500f2426' : '5902ff12b3040800010050';
+            receive({ udsResponse: Buffer.from('000000000000120000' + payload, 'hex') });
+            return 'REQUEST_PENDING';
+        },
+    });
+    const { ContentGrid } = require(path.join(source, 'renderer/pages.js'));
+    const grid = new ContentGrid(1);
+    const headers = [];
+    const draw = grid.recording.text.bind(grid.recording);
+    grid.recording.text = (text, x, y, ...args) => {
+        if (y === 166 && x < 1440) headers.push(text);
+        return draw(text, x, y, ...args);
+    };
+    app.telemetry.show = () => {};
+    app.telemetry.faultBlockReason = () => ({ text: 'Vehicle is moving', tone: 'warning' });
+    app.screenVisible = true;
+    app.dashboard.client = { ready: true, visible: true };
+    app.dashboard.sendFrame = () => grid.update(app.dashboard.frame);
+    assert(app.dashboard.onAction('page:faults'));
+    await app.paint({}, Date.now());
+    const faults = app.features.faults;
+    assert(faults.operation, 'tab entry failed to start discovery');
+    while (faults.operation) await new Promise((resolve) => setTimeout(resolve, 100));
+    await app.paint({}, Date.now());
+    assert.deepStrictEqual(requests, [[223, 34, 'f150'], [223, 25, '02ff'], [223, 25, '02ff']]);
+    assert(headers.includes('Diagnostic service busy · retrying'));
+    assert(!headers.includes('Ready to scan'));
+    assert(faults.result.finished && faults.result.count === 1 && faults.result.codeCount === 2);
+    const view = app.dashboard.frame.content.faults;
+    assert.strictEqual(view.codes.length, 1);
+    assert.strictEqual(view.codes[0].code, '12B304');
+    assert(/heater|heating/i.test(view.codes[0].meaning));
+    assert(grid.targets.some((target) => target.id === 'scan'));
+    assert(!grid.targets.some((target) => target.id === 'clear-unit'));
 }
 
 global.ppLaunchSdk = {

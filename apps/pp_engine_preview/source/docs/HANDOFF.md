@@ -1,5 +1,11 @@
 # PP DATA handoff
 
+## Release test coverage after 0.2.57
+
+The earlier replay omitted 17 JavaScript suites. The release script now checks every source suite, compares runtime cases across both extracted archives, and runs Python packaging tests. A test-only change keeps PP DATA 0.2.57 and Overlays 0.1.27. [Release checks](WORKFLOW.md#tests-and-local-screen-preview)
+
+Fault Codes and the Overlays connection tests inspect the rendered messages and enabled controls together in English and Spanish. The linked Node 8 launcher also exercises automatic discovery and retry through the actual dashboard tab action with simulated vehicle responses. Repeat these checks before publishing. Record vehicle results separately. [Installed launch test](WORKFLOW.md#verify-idrive-launch)
+
 ## PP DATA 0.2.57 fault scan retries
 
 The header uses **Ready to scan** only when the Scan button is available and there is no other status. The previous build could show readiness beside a failed scan. Temporary TASU refusals during discovery or fault reading now retry the refused request after 1, 2, 3 and 4 seconds. Each retry rechecks foreground eligibility. Leaving the page cancels the wait. Accepted requests, permanent refusals and clear commands receive no automatic retry. The screen distinguishes a busy service, a refused request, an unavailable service and a description lookup failure.

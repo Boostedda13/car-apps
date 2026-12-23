@@ -314,3 +314,38 @@ test('shift RPM drafts save once and expire on settings or socket changes', () =
         overlays.leave();
     }
 });
+
+test('the rendered companion status and retry target follow only the current socket', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { ContentGrid } = require('../package/renderer/pages');
+    const { translator } = require('../package/data/language');
+    const { overlays, sockets, fail, ready } = fixture();
+    const grid = new ContentGrid(1);
+    const draw = t.mock.method(grid.recording, 'text');
+    const states = ['Connecting to PP DATA Overlays', 'PP DATA Overlays access denied',
+        'PP DATA Overlays service unavailable', 'PP DATA Overlays connected'];
+    function verify(state, retry) {
+        for (const language of ['en', 'es']) {
+            const translate = translator(language);
+            draw.mock.resetCalls();
+            grid.update({ page: 'settings', pages: [], language, content: { overlays: overlays.view() } });
+            const labels = draw.mock.calls.map((call) => call.arguments[0]);
+            const messages = states.map(translate);
+            assert.deepEqual(labels.filter((label) => messages.includes(label)), [translate(state)]);
+            assert.equal(grid.targets.some(({ id }) => id === 'overlay:retry'), retry);
+        }
+    }
+    t.after(() => overlays.leave());
+    overlays.enter();
+    verify(states[0], false);
+    fail('EACCES');
+    verify(states[1], true);
+    t.mock.timers.tick(1000);
+    overlays.resume();
+    ready();
+    verify(states[3], false);
+    sockets[0].emit('data', '{"error":"Overlays is busy"}\n');
+    verify(states[3], false);
+    fail('ECONNREFUSED');
+    verify(states[2], true);
+});

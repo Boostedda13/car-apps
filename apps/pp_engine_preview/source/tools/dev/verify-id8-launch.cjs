@@ -75,9 +75,9 @@ function verify(deploy, archive, executable) {
         assert.equal(pkg.main, 'javascript/runner.js');
         const failures = [];
         for (const scenario of ['slow-editor', 'duplicate-tap', 'early-tap', 'late-uuid', 'foreground', 'visibility-reason', 'warm-taps',
-            'background', 'foreign-entry', 'no-rhmi', 'expired-entry', 'rejected-entry', 'dismissed-entry']) {
+            'background', 'foreign-entry', 'no-rhmi', 'expired-entry', 'rejected-entry', 'dismissed-entry', 'fault-retry']) {
             const result = spawnSync(executable, ['--require', path.join(__dirname, 'id8-launch-sdk.js'), runner], {
-                env: { ...process.env, PP_LAUNCH_SCENARIO: scenario }, cwd: source, timeout: 8000, encoding: 'utf8',
+                env: { ...process.env, PP_LAUNCH_SCENARIO: scenario }, cwd: source, timeout: scenario === 'fault-retry' ? 20000 : 8000, encoding: 'utf8',
             });
             if (result.error || result.status !== 0 || !result.stdout.split('\n').includes('PASS ' + scenario)) {
                 failures.push(scenario);
