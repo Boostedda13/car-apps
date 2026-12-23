@@ -214,7 +214,8 @@ test('DME statuses fit between Exhaust and Max Cooling in both languages without
             assert(box.x > exhaust.x + exhaust.w && box.x + box.width < cooling.x, label);
             assert(box.y - box.size > APP.y + 58 && box.y + 5 < APP.y + 126, label);
         }
-        const title = drawn.get("Jomar's G80");
+        const title = drawn.get("Jomar's");
+        assert.equal(drawn.has("Jomar's G80"), false);
         assert.equal(!!title, language === 'es');
         if (title) {
             const lastMap = targets.find(({ id }) => id === 'mhd:1:3');
