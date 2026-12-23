@@ -1,10 +1,16 @@
 # PP DATA handoff
 
-## Release test coverage after 0.2.57
+## Current release and next vehicle check
 
-The earlier replay omitted 17 JavaScript suites. The release script now checks every source suite, compares runtime cases across both extracted archives, and runs Python packaging tests. A test-only change keeps PP DATA 0.2.57 and Overlays 0.1.27. [Release checks](WORKFLOW.md#tests-and-local-screen-preview)
+The Store serves **PP DATA 0.2.57** with **Overlays 0.1.27**. The subsequent changes cover testing and documentation only. [Store release](https://github.com/Boostedda13/PP-ID8-APPS/commit/dbafff936040332ab31e307681586062c20750a9) · [Regression suite](https://github.com/Boostedda13/car-apps/commit/ee2034663b293b2dcadf6e45e90825c1551db986)
 
-Fault Codes and the Overlays connection tests inspect the rendered messages and enabled controls together in English and Spanish. The linked Node 8 launcher also exercises automatic discovery and retry through the actual dashboard tab action with simulated vehicle responses. Repeat these checks before publishing. Record vehicle results separately. [Installed launch test](WORKFLOW.md#verify-idrive-launch)
+**Pending on the parked car.** Start PP DATA from Apps, leave it, then reopen it from the climate-bar shortcut. Open Fault Codes with ignition on. Check that modules appear as they answer and that the header shows one current status. If a scan fails, record the exact message, whether any modules appeared, and whether a manual Scan succeeds. The cause of the original vehicle failure remains unconfirmed.
+
+## Latest offline verification
+
+- All 363 JavaScript cases across 46 source suites and all 10 Python packaging tests passed. The release replay now covers the 17 suites previously omitted. It blocks missing or duplicate suite assignments, skipped cases and mismatches between source and packaged tests. [Release checks](WORKFLOW.md#tests-and-local-screen-preview)
+- All 361 runtime cases passed again against extracted packages, including 146 app cases, 190 companion cases and 25 paired cases. Two additional source cases test developer tools. Fault Codes and Overlays tests check displayed messages alongside enabled controls in English and Spanish.
+- All 14 installed-launch scenarios passed on each of two deploy versions under Node 8.16.2. With simulated vehicle replies, the dashboard opened Fault Codes, retried a temporary refusal, displayed the confirmed code and kept Clear disabled while moving. [Installed launch test](WORKFLOW.md#verify-idrive-launch)
 
 ## PP DATA 0.2.57 fault scan retries
 
