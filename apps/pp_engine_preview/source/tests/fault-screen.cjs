@@ -11,15 +11,14 @@ const { ContentGrid } = require('../package/renderer/pages');
 const { SIZE } = require('../package/renderer/theme');
 
 // The upstream demonstration uses real codes from several vehicle configurations.
-// Only the twelve (address, DTC) pairs come from the demo. PP DATA requests pending or confirmed
-// faults, so the test models each pair as a confirmed reply in that memory.
+// Only the twelve (address, DTC) pairs come from the demo. Here each module returns a confirmed code.
 // https://github.com/cauliflowermossgrape/idrive7-apps/blob/3ae40fb10404aff273bc52d1ecc1cc597ff6256a/apps/dtc_scanner/demo.js
 const referenceCases = [
     [0x12, '102A5A', /air.*temperature.*high/i],
     [0x12, '102A63', /intake air.*short.*battery/i],
     [0x40, '801CE5', /LED headlight.*overheat/i],
     [0x63, 'B7F81A', /Bluetooth.*Wi-Fi.*antenna 1.*open/i],
-    [0x07, '23F86A', /condition.*high-voltage battery.*below/i],
+    [0x07, '23F86A', /high-voltage battery.*condition below/i],
     [0x3a, '222F8D', /DC\/DC converter.*temperature.*implausible/i],
     [0x14, '805506', /charging readiness.*open/i],
     [0x29, '48069A', /ABS.*voltage.*low/i],
@@ -105,19 +104,32 @@ test('Fault Codes renders each reference scan code with its module-specific mean
     await verifyScreen(t, referenceCases);
 });
 
+test('short fault labels keep the condition, direction and affected cylinder visible', async (t) => {
+    await verifyScreen(t, [
+        [0x12, '120208', /^Turbo boost - pressure too high$/],
+        [0x12, '120308', /^Turbo boost - pressure too low$/],
+        [0x12, '140101', /^Cylinder 1 - injection cut after misfire$/],
+        [0x12, '140110', /^Cylinder 1 - misfire$/],
+        [0x12, '140210', /^Cylinder 2 - misfire$/],
+        [0x12, '1A2806', /^Cooling fan - limited operation$/],
+        [0x01, '930949', /^Driver knee airbag - short to ground$/],
+        [0x01, '93094F', /^Passenger knee airbag - short to ground$/],
+    ]);
+});
+
 test('BMW bulletin codes render through module and fault pagination without an external catalog', async (t) => {
     // The codes were transcribed from the BMW/NHTSA bulletins cited next to the runtime definitions.
     // 0x29 has five results so the fourth wheel-sensor definition is reached through the code pager.
     const cases = [
         [0x01, '930C1E', /airbag.*internal/i],
-        [0x06, '8031CC', /short.*front ultrasonic/i], [0x06, '8031CD', /short.*rear ultrasonic/i],
-        [0x18, '4209A1', /transmission.*first.*temperature/i], [0x18, '4209A2', /temperature.*torque/i],
+        [0x06, '8031CC', /front ultrasonic.*supply short/i], [0x06, '8031CD', /rear ultrasonic.*supply short/i],
+        [0x18, '4209A1', /transmission temperature.*first warning/i], [0x18, '4209A2', /temperature.*torque/i],
         [0x19, '440105', /transfer case.*calibration fault/i],
         [0x21, '7E01AA', /front radar.*visibility/i],
         [0x29, '48069A', /ABS.*voltage/i], [0x29, '480712', /left front wheel speed/i],
         [0x29, '480715', /right front wheel speed/i], [0x29, '480718', /left rear wheel speed/i],
         [0x29, '48071B', /right rear wheel speed/i], [0x40, 'D90D0D', /right exterior mirror.*LIN/i],
-        [0x40, '80419A', /left high-beam.*short/i], [0x40, '8041A5', /count.*short circuit/i],
+        [0x40, '80419A', /left high-beam.*short/i], [0x40, '8041A5', /short-circuit count exceeded/i],
         [0x53, '8067A7', /left front seat.*installed position/i], [0x56, '0302A0', /sunshade.*travel limits/i],
         [0x59, '806927', /right front seat.*installed position/i], [0x5D, '800AC8', /camera.*persistent.*calibration/i],
         [0x61, 'B7F33C', /telematics.*internal/i], [0x63, 'B7F924', /SiriusXM 360L.*unavailable/i],
@@ -129,5 +141,5 @@ test('BMW bulletin codes render through module and fault pagination without an e
 
 test('440105 in the LMV G70 transfer case has its own meaning and an unidentified module cannot inherit it', async (t) => {
     await verifyScreen(t, [[0x19, '440105', /internal monitor/i]], new Map([[0x19, '0F29E0']]));
-    await verifyScreen(t, [[0x19, '440105', /Description unavailable/i]]);
+    await verifyScreen(t, [[0x19, '440105', /^Transfer case - confirmed fault$/i]]);
 });

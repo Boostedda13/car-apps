@@ -11,7 +11,7 @@ const Faults = require('../package/data/faults');
 // catalogs. Keep these expectations independent of the shipped lookup table.
 const cases = [
     [0x01, '930AB3', 'Passenger airbag off lamp - short circuit'],
-    [0x12, '1C4002', 'Engine oil level too low'],
+    [0x12, '1C4002', 'Engine oil level - too low'],
     [0x18, '420893', 'Second microcontroller - excessive gradient'],
     [0x29, '4806F0', 'TPMS - no signal from rear left wheel'],
     [0x40, '804201', 'Right headlight - DRL/side light short'],
@@ -21,7 +21,7 @@ const cases = [
     [0x5d, '800AC0', 'KAFAS camera - shut off for overtemperature'],
     [0x60, 'B7F6AA', 'Cluster - display switch-off error at start'],
     [0x61, 'B7F341', 'Telematics - emergency battery faulty'],
-    [0x63, 'B7F8C3', 'No response from CID screen'],
+    [0x63, 'B7F8C3', 'Center display - no response'],
     [0x78, '8013FE', 'Climate - software run time error'],
 ];
 

@@ -5,6 +5,7 @@ const { drawOverlays } = require('./overlays');
 const { drawSwitch, drawStepButtons, drawPreferenceRows } = require('./settings-controls');
 const { METRIC_COLORS, PAGE_COLORS, THRESHOLD_COLORS, COLOR, FONT, SIZE, FAULT_TONES } = require('./theme');
 const { translator } = require('../data/language');
+const faultLabel = require('./fault-label');
 
 const SCREEN = { w: 2880, h: 960 };
 const APP = { y: 76, h: 764 };
@@ -266,18 +267,44 @@ function drawCard(canvas, box, card, pageColor, t) {
     }
 }
 
+function faultTopic(canvas, topic, width) {
+    if (canvas.textWidth(topic, SIZE.description, VALUE_FONT) <= width) return topic;
+    const words = topic.split(' ');
+    let label = '';
+    for (let count = 1; count < words.length; count++) {
+        const start = words.slice(0, Math.ceil(count / 2)).join(' ');
+        const end = words.slice(words.length - Math.floor(count / 2)).join(' ');
+        const candidate = (start + ' … ' + end).trim();
+        if (canvas.textWidth(candidate, SIZE.description, VALUE_FONT) > width) break;
+        label = candidate;
+    }
+    return label || fit(canvas, topic, width, SIZE.description, VALUE_FONT);
+}
+
 function faultMeaning(canvas, description, x, y, width) {
     const words = description.split(' ');
     const first = [];
     while (words.length && canvas.textWidth(first.concat(words[0]).join(' '), SIZE.description, VALUE_FONT) <= width) {
         first.push(words.shift());
     }
+    const remainder = words.join(' ');
+    const divider = description.lastIndexOf(' - ');
+    if (divider > 0 && (!first.length || canvas.textWidth(remainder, SIZE.description, VALUE_FONT) > width)) {
+        // If the topic is verbose, reserve the second line for the complete condition.
+        // Keep the topic's beginning and end so trailing side/channel qualifiers survive.
+        const condition = description.slice(divider).trim();
+        if (canvas.textWidth(condition, SIZE.description, VALUE_FONT) <= width) {
+            canvas.text(faultTopic(canvas, description.slice(0, divider), width), x, y, SIZE.description, WHITE, VALUE_FONT);
+            canvas.text(condition, x, y + 37, SIZE.description, WHITE, VALUE_FONT);
+            return;
+        }
+    }
     if (!first.length) {
         canvas.text(fit(canvas, description, width, SIZE.description, VALUE_FONT), x, y, SIZE.description, WHITE, VALUE_FONT);
         return;
     }
     canvas.text(first.join(' '), x, y, SIZE.description, WHITE, VALUE_FONT);
-    if (words.length) canvas.text(fit(canvas, words.join(' '), width, SIZE.description, VALUE_FONT), x, y + 37, SIZE.description, WHITE, VALUE_FONT);
+    if (words.length) canvas.text(fit(canvas, remainder, width, SIZE.description, VALUE_FONT), x, y + 37, SIZE.description, WHITE, VALUE_FONT);
 }
 
 function drawFaultActions(canvas, controls, x, y, width, targets, t) {
@@ -348,7 +375,7 @@ function drawFaults(canvas, faults, color, targets, t) {
     if (!faults.codes.length && faults.message) {
         canvas.text(t(faults.message), rightX + rightW / 2, y + 270, SIZE.section, WHITE, { align: 'center' });
     }
-    faults.codes.forEach(({ code, label, severity, flag, meaning }, index) => {
+    faults.codes.forEach(({ code, label, severity, flag, meaning, context, remark }, index) => {
         const left = rightX + 24;
         const top = y + 72 + index * 132;
         const width = rightW - 48;
@@ -358,7 +385,13 @@ function drawFaults(canvas, faults, color, targets, t) {
         canvas.text(t('Status flag'), left + 40, top + 93, SIZE.caption, color);
         canvas.text(flag, left + 196, top + 93, SIZE.compact, WHITE, VALUE_FONT);
         canvas.text(t(label), left + 286, top + 50, SIZE.label, statuses[severity]);
-        faultMeaning(canvas, t(meaning), left + 626, top + 49, width - 660);
+        const description = t(context || faultLabel(code, meaning));
+        const textWidth = width - 660;
+        faultMeaning(canvas, description, left + 626, top + 49, textWidth);
+        if (remark && canvas.textWidth(description, SIZE.description, VALUE_FONT) <= textWidth &&
+            canvas.textWidth(t(remark), SIZE.caption, VALUE_FONT) <= textWidth) {
+            canvas.text(t(remark), left + 626, top + 90, SIZE.caption, color, VALUE_FONT);
+        }
     });
 }
 

@@ -49,8 +49,9 @@ async function openPack(file, installed = false) {
     let fd;
     function close() {
         if (fd === undefined) return;
-        fs.closeSync(fd);
-        fd = undefined;
+        try { fs.closeSync(fd); }
+        catch (error) { /* Failure to close an optional catalog must not erase the scan. */ }
+        finally { fd = undefined; }
     }
 
     try {

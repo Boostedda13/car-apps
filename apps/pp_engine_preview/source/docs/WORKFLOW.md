@@ -198,6 +198,21 @@ the public app cannot distribute.
 
 ### Test what the Fault Codes screen displays
 
+For the default build with short labels, run this check on the extracted
+app archive with the independently obtained 1.2.2 reference directory.
+
+```sh
+node tools/dev/verify-fault-catalog.cjs --short-labels "$pp_scanner_source" "$pp_candidate"
+```
+
+This mode creates an empty app directory with neither scanner registered. It
+checks every rendered fault number alongside either its verified, scoped short
+label or its reporting module and UDS status. The audit reports those counts
+separately and distinguishes the 685 rows whose reference contains only placeholders.
+The bulletin tests exercise left and right, different electrical conditions,
+and the same DTC on different control units. Specific meanings require
+documented ECU and code matches.
+
 Run the packaged screen regressions and the catalog audit before publishing
 a fault-description change. The audit reads an independently obtained
 IterioDev Fault Codes 1.2.2 source package. It checks every mapped ECU
@@ -217,10 +232,12 @@ node tools/dev/verify-fault-catalog.cjs --bundled "$pp_scanner_source" "$pp_cand
 ```
 
 The gate pins the independent reference files by digest. It creates a fresh PP
-DATA home with empty user data and no scanner registry. It requires 357,848
-exact displayed definitions across 357,900 ECU/identity/code rows, with the 52
-undefined reference entries visibly marked unavailable and zero rendering
-mismatches. It fails on a missing bundle, wrong module text, or missing row.
+DATA home with empty user data and no scanner registry. It requires 357,215
+matching underlying definitions across 357,900 ECU/identity/code rows, verifies
+the concise label drawn beside each number, and checks that the 685 placeholder
+rows show the reporting ECU and status. It fails on a missing bundle, a wrong
+module or qualifier, or a missing DTC. It reports how many long labels were
+shortened or clipped to the available two lines.
 
 For a separately supplied private pack, run `--catalog-pack "$pp_private_pack"`
 in place of `--bundled` against an extracted app **without** a bundled pack.

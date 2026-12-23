@@ -8,7 +8,7 @@
  *   0x22 <DID>...   ReadDataByIdentifier, one to MAX_DIDS (8) identifiers, to one control unit
  *   0x22 F1 50      the same to all units at once (functional 0xDF): which units are there,
  *                   and their SGBD index (what BMW's diagnostic tools identify a unit by)
- *   0x19 02 0C      read pending or confirmed fault codes from all units, on user request
+ *   0x19 02 FF      request DTCs matching any supported status bit from all units, on user request
  *   0x01 / 0x09     OBD-II current data / vehicle information, one PID, to one unit
  *
  * The general request API rejects writes, including clearing faults (14). The dedicated
@@ -40,7 +40,7 @@ const { Diag, hex, NRC, ALL, replyTo } = require('./diag');
 const READ = Object.freeze({ 0x22: 'ReadDataByIdentifier', 0x19: 'ReadDTCInformation', 0x01: 'OBD current data', 0x09: 'OBD vehicle information' });
 const MAX_DIDS = 8;                   // identifiers in one 22 request
 const DISCOVER = Object.freeze([0xF1, 0x50]);
-const FAULTS = Object.freeze([0x02, 0x0C]);
+const FAULTS = Object.freeze([0x02, 0xFF]);
 const CLEAR_FAULTS = Object.freeze([0xFF, 0xFF, 0xFF]);
 const FAULT_SCAN_WINDOW_MS = 25000;
 const FAULT_GAP_MS = 500;
@@ -63,7 +63,7 @@ function check(target, sid, data, functional) {
     if (functional) {
         const allowed = sid === 0x22 ? DISCOVER : sid === 0x19 ? FAULTS : null;
         if (!allowed || data.length !== allowed.length || !allowed.every((value, index) => value === data[index])) {
-            throw new Error('read-only: only 22 F1 50 and 19 02 0C may go to all units');
+            throw new Error('read-only: only 22 F1 50 and 19 02 FF may go to all units');
         }
         return;
     }
@@ -151,7 +151,10 @@ class ReadOnlyDiag {
 
     faultRequest(sid, data, beforeSend) {
         try { check(ALL, sid, data, true); } catch (e) { return this.blocked(e); }
-        return this.queueFault(beforeSend, (diag, opts) => diag.functional(sid, data, opts));
+        return this.queueFault(beforeSend, (diag, opts) => {
+            opts.collectDtcReports = sid === 0x19;
+            return diag.functional(sid, data, opts);
+        });
     }
 
     clearFaults(target, beforeSend) {

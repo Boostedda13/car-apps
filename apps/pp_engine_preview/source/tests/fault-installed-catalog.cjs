@@ -7,6 +7,8 @@ const path = require('node:path');
 const { test } = require('node:test');
 const { deflateRawSync } = require('node:zlib');
 const Faults = require('../package/data/faults');
+const { ContentGrid } = require('../package/renderer/pages');
+const { SIZE } = require('../package/renderer/theme');
 
 const ITERIO = 'iteriodev_dtcscan';
 const KIT = 'dtc_scanner';
@@ -92,6 +94,52 @@ test('a fresh scan uses the registered scanners, their ECU-specific texts and th
     ]);
     assert.deepEqual(view(0x18).codes.map((c) => c.meaning), ['Transmission variant text', 'Transmission address text']);
     assert.equal(view(0x29).codes[0].meaning, 'Description unavailable');
+});
+
+test('owner and scanner labels keep the reported side, qualifiers and polarity on the screen', async (t) => {
+    const { install, data, faults, view } = car(t);
+    const definitions = [
+        '0xABCD01 Right front sensor: signal wire: short to ground or open circuit',
+        'The left lamp controller has reported that its output is not shorted to power.',
+        'The right lamp does not report an open circuit.',
+        'At 12:30 the left and right inputs no longer agreed.',
+    ];
+    install(ITERIO, 12206, { 'dtc_texts.json': {
+        '40:ABCD01': definitions[0], '40:ABCD02': definitions[1], '40:ABCD03': definitions[2],
+    } });
+    write(path.join(data, 'fault-texts.json'), { codes: { '40:ABCD04': definitions[3] } });
+    await faults.start();
+    const grid = new ContentGrid(1);
+    const calls = t.mock.method(grid.recording, 'text');
+    const paint = (address) => {
+        const rows = view(address).codes;
+        calls.mock.resetCalls();
+        grid.update({ page: 'faults', pages: [['faults', 'Fault codes']], language: 'en', content: faults.update(Date.now()) });
+        const shown = [];
+        for (const { arguments: [text, , , size] } of calls.mock.calls) {
+            if (size === SIZE.faultCode) shown.push({ code: text, parts: [] });
+            if (size === SIZE.description && shown.length) shown[shown.length - 1].parts.push(text);
+        }
+        assert.deepEqual(shown.map((entry) => entry.code), rows.map((entry) => entry.code));
+        return shown.map((entry) => entry.parts.join(' '));
+    };
+    assert.deepEqual(view(0x40).codes.map((row) => row.meaning), definitions);
+    assert.deepEqual(paint(0x40), [
+        'Right front sensor, signal wire - short to ground or open circuit',
+        'left lamp controller - its output is not shorted to power',
+        definitions[2], definitions[3],
+    ]);
+    assert.deepEqual(paint(0x29), ['Stability control - confirmed fault']);
+    const verbose = 'Parking assistance ' + 'additional diagnostic channel '.repeat(12) +
+        'left rear: signal not shorted to ground';
+    write(path.join(data, 'fault-texts.json'), { codes: { '40:ABCD04': verbose } });
+    await faults.start();
+    assert.equal(view(0x40).codes[3].meaning, verbose);
+    assert.match(paint(0x40)[3], /^Parking assistance .*….*left rear - signal not shorted to ground$/);
+    const passive = 'An open circuit was detected in the left front parking sensor.';
+    write(path.join(data, 'fault-texts.json'), { codes: { '40:ABCD04': passive } });
+    await faults.start();
+    assert.equal(paint(0x40)[3], passive);
 });
 
 test('an absent or stale registration cannot take another app’s descriptions and the next scan sees a corrected installation', async (t) => {

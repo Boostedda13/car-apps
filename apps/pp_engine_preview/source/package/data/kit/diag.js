@@ -107,8 +107,8 @@ class Diag extends EventEmitter {
     }
 
     /**
-     * Functional request to all ECUs. Resolves with Map(ecu -> final UDS reply)
-     * once no reply arrived for idleMs (BMW waits up to 10 s per reply).
+     * Functional request to all ECUs. Returns their final reply bytes unless the fault scan
+     * opts into collecting all DTCs per ECU. Ends when replies stop for idleMs or maxMs elapses.
      */
     async functional(sid, data, opts = {}) {
         const idleMs = opts.idleMs || 4000, maxMs = opts.maxMs || 25000;
@@ -135,9 +135,11 @@ class Diag extends EventEmitter {
                 // 0x22 echoes its identifier: another app's read of the same unit (62 F4 70 ..) isn't this scan's answer,
                 // and a refusal, which names no identifier (maybe another app's), never replaces an answer
                 if (sid === 0x22 && f.uds[0] === 0x62 && (f.uds[1] !== (data || [])[0] || f.uds[2] !== (data || [])[1])) return;
-                if (sid === 0x22 && f.uds[0] === 0x7F && replies.has(f.ecu) && replies.get(f.ecu)[0] === 0x62) return;
+                const previous = replies.get(f.ecu);
+                if (f.uds[0] === 0x7F && previous && (previous[0] === sid + 0x40 || previous.positive)) return;
                 const pending = f.uds[0] === 0x7F && f.uds[2] === 0x78;
-                if (!pending || !replies.has(f.ecu)) replies.set(f.ecu, f.uds);
+                if (opts.collectDtcReports) replies.set(f.ecu, mergeDtcReport(f.uds, data, previous));
+                else if (!pending || !previous) replies.set(f.ecu, f.uds);
                 if (opts.onReply && !pending) opts.onReply(f.ecu, replies.size);
                 kick(pending ? 10000 : idleMs);
             };
@@ -214,28 +216,45 @@ function replyTo(sid, data) {
 }
 
 /**
- * Parse a 0x19 reply. params = the request bytes after 0x19 (e.g. [0x02, 0x0C]).
- * The DTC records start after the echoed request bytes + availability mask,
- * i.e. at 1 + params.length (BMW: offset 10 + params/2 in the full frame).
+ * Parse a reportDTCByStatusMask reply (59 02 <availability> <3-byte DTC><status> ...).
  */
 function parseDtcReply(uds, params) {
     if (!uds || !uds.length) return { ok: false, nrc: null, dtcs: [] };
     if (uds[0] === 0x7F) return { ok: false, nrc: uds[2], dtcs: [] };
-    if (uds[0] !== 0x59 || uds[1] !== params[0]) return { ok: false, nrc: null, dtcs: [] };
+    if (uds.length < 3 || uds[0] !== 0x59 || uds[1] !== params[0]) return { ok: false, nrc: null, dtcs: [] };
     const out = [];
-    for (let i = 1 + params.length; i + 4 <= uds.length; i += 4) {
-        out.push({ code: hex(((uds[i] << 16) | (uds[i + 1] << 8) | uds[i + 2]) >>> 0, 6), status: uds[i + 3] });
+    for (let i = 3; i + 3 <= uds.length; i += 4) {
+        out.push({ code: hex((uds[i] << 16) | (uds[i + 1] << 8) | uds[i + 2], 6),
+            status: i + 3 < uds.length ? uds[i + 3] : null, availability: uds[2] });
     }
-    return { ok: true, nrc: null, dtcs: out };
+    return { ok: true, nrc: null, dtcs: out, incomplete: (uds.length - 3) % 4 !== 0 };
 }
 
-/** ISO 14229 DTC status byte -> the label we show + severity. */
+// One manual scan can receive several positive reports from the same address. Each record's
+// raw status and availability belong to its source reply. A short repeat cannot erase a known status.
+function mergeDtcReport(uds, params, report = { positive: false, incomplete: false, dtcs: new Map() }) {
+    const parsed = parseDtcReply(uds, params);
+    if (parsed.ok) {
+        report.positive = true;
+        report.incomplete = report.incomplete || parsed.incomplete;
+        for (const record of parsed.dtcs) {
+            if (record.status !== null || !report.dtcs.has(record.code)) report.dtcs.set(record.code, record);
+        }
+    } else if (uds && uds[0] === 0x59 && uds[1] === params[0]) report.incomplete = true;
+    return report;
+}
+
+/** ISO 14229 supported DTC status bits -> badge, severity and short explanation. */
 function statusInfo(b) {
-    if (b & 0x01) return { label: 'ACTIVE', sev: 'crit' };
-    if (b & 0x80) return { label: 'WARNING LAMP', sev: 'crit' };
-    if (b & 0x04) return { label: 'PENDING', sev: 'warn' };
-    if (b & 0x08) return { label: 'STORED', sev: 'warn' };
-    return { label: 'HISTORY', sev: 'dim' };
+    if (b & 0x01) return { label: 'ACTIVE', sev: 'crit', state: 'active fault' };
+    if (b & 0x80) return { label: 'WARNING LAMP', sev: 'crit', state: 'warning lamp requested' };
+    if (b & 0x04) return { label: 'PENDING', sev: 'warn', state: 'pending fault' };
+    if (b & 0x08) return { label: 'STORED', sev: 'warn', state: 'confirmed fault' };
+    if (b & 0x02) return { label: 'CYCLE FAIL', sev: 'warn', state: 'failed this cycle' };
+    if (b & 0x20) return { label: 'HISTORY', sev: 'dim', state: 'failed since clearing' };
+    if (b & 0x10) return { label: 'INCOMPLETE', sev: 'dim', state: 'test incomplete since clearing' };
+    if (b & 0x40) return { label: 'INCOMPLETE', sev: 'dim', state: 'test incomplete this cycle' };
+    return { label: 'NO FLAGS', sev: 'dim', state: 'no supported status flags' };
 }
 
-module.exports = { Diag, TasuRefusal, parseDtcReply, statusInfo, toBytes, hex, NRC, ALL, replyTo };
+module.exports = { Diag, TasuRefusal, parseDtcReply, mergeDtcReport, statusInfo, toBytes, hex, NRC, ALL, replyTo };

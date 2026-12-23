@@ -18,6 +18,10 @@ VARIANT = re.compile(r"[A-Za-z0-9_-]{1,64}")
 IDENTITY = re.compile(r"[A-Fa-f0-9]{2}[ :][A-Fa-f0-9]{6}")
 ADDRESS_CODE = re.compile(r"[A-Fa-f0-9]{2}:[A-Fa-f0-9]{6}")
 CODE = re.compile(r"[A-Fa-f0-9]{6}")
+PLACEHOLDER = re.compile(r"(?:no description\b.*|description unavailable\b.*|no (?:text|meaning|definition)|"
+                         r"not available|n/?a|unknown(?: (?:fault(?: location)?|error|code))?|unbekannter Fehlerort|"
+                         r"error|unused|reserve(?:d)?(?:\s+[0-9]+)?|reserve\s*-\s*reserve|reserve_vorhalt|reserve DTC|"
+                         r"undefined|[-. /]+)[. ]*", re.IGNORECASE)
 
 
 def read_table(path, key_pattern, allow_empty=False):
@@ -78,14 +82,20 @@ def catalog_bytes(directory: Path) -> bytes:
                          f"unmapped {sorted(filenames - variants)}")
 
     files, split = {}, {}
+    stored_parts = {}
     payload = bytearray()
 
     def append(name, part):
         if part is None:
             raise ValueError(f"Catalog section exceeds the deployed reader's size limits: {name}")
+        # When one variant serves several addresses, identical sections share the same bytes.
+        if part in stored_parts:
+            files[name] = stored_parts[part]
+            return
         if len(payload) + len(part) > MAX_FILE:
             raise ValueError("Catalog exceeds the deployed reader's file size limit")
         files[name] = [len(payload), len(part)]
+        stored_parts[part] = files[name]
         payload.extend(part)
 
     def add_table(name, table, shardable=False):
@@ -108,9 +118,28 @@ def catalog_bytes(directory: Path) -> bytes:
     overrides = directory / "dtc_texts.json"
     if overrides.exists() or overrides.is_symlink():
         add_table("dtc_texts.json", read_table(overrides, ADDRESS_CODE, allow_empty=True), shardable=True)
+    addresses_by_variant = {variant: set() for variant in variants}
+    for identity, variant in identities.items():
+        addresses_by_variant[variant].add(identity[:2])
+    agreed_by_address = {}
     for variant in sorted(variants):
         name = f"texts/{variant}.json"
-        add_table(name, read_table(directory / name, CODE), shardable=True)
+        table = read_table(directory / name, CODE)
+        add_table(name, table, shardable=True)
+        for address in addresses_by_variant[variant]:
+            if address in agreed_by_address:
+                previous = agreed_by_address[address]
+                agreed_by_address[address] = {key: value for key, value in previous.items()
+                                               if table.get(key) == value}
+            else:
+                agreed_by_address[address] = {key: value for key, value in table.items()
+                                               if not PLACEHOLDER.fullmatch(value.strip())}
+
+    # These sections apply only when the ECU did not return a software identity.
+    # A code absent from even one mapped variant at the address does not qualify.
+    for address, agreed in sorted(agreed_by_address.items()):
+        if agreed:
+            add_table(f"tables/unidentified/{address}.json", agreed, shardable=True)
 
     index = compressed_section({"files": files, "split": split})
     if index is None:

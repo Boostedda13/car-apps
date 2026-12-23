@@ -5,6 +5,7 @@ const path = require('path');
 const { promisify } = require('util');
 const MEANINGS = require('./fault-meanings');
 const PUBLIC_CODES = require('./fault-public-codes.json');
+const BULLETIN_LABELS = require('./fault-bulletin-labels.json');
 const VARIANT_MEANINGS = require('./fault-variant-meanings');
 const { openPack } = require('./fault-pack');
 
@@ -30,7 +31,11 @@ async function readText(file, limit = MAX_IMPORT_BYTES, installed = false) {
         }
         return data.toString('utf8').replace(/^\uFEFF/, '');
     } catch (error) { /* Missing or unreadable catalogs are optional. */ }
-    finally { if (fd !== undefined) await close(fd); }
+    finally {
+        if (fd !== undefined) {
+            try { await close(fd); } catch (error) { /* Optional catalog storage may have gone away. */ }
+        }
+    }
     return '';
 }
 
@@ -63,6 +68,7 @@ function displayText(text, limit = 700) {
 function descriptionText(text) {
     const description = displayText(text);
     if (/^(?:no description|description unavailable)\b/i.test(description) ||
+        /^(?:unknown fault location|unbekannter fehlerort|reserve\s*-\s*reserve|reserve_vorhalt|reserve dtc)[. ]*$/i.test(description) ||
         /^(?:not available|n\/a|unknown|error|reserve(?:d)?(?: \d+)?|unused)[. ]*$/i.test(description)) return '';
     return description;
 }
@@ -162,6 +168,7 @@ async function openTables(folder, packed, iterio = false) {
             }
             return (!correctionsFirst && await meaning('dtc_texts.json', key, addressKey)) ||
                 await meaning('tables/addr/' + addressHex + '.json', code, dtcKey) ||
+                (!indexHex && packed && descriptionText(await packed.get('tables/unidentified/' + addressHex + '.json', code))) ||
                 meaning('code_texts.json', code, dtcKey, (row) => descriptionText(own(row, addressHex)));
         }
         return { name, describe };
@@ -223,7 +230,8 @@ async function openCatalog(dataDirectory) {
                 const text = await catalog.describe(codeKey);
                 if (text) return text;
             }
-            return own(MEANINGS[address], codeKey) || own(PUBLIC_CODES, key) || 'Description unavailable';
+            return own(MEANINGS[address], codeKey) || own(PUBLIC_CODES, key) ||
+                own(BULLETIN_LABELS, key) || 'Description unavailable';
         }
         return { name, describe };
     }

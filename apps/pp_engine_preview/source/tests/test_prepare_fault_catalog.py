@@ -55,12 +55,41 @@ class FaultCatalogPreparationTest(unittest.TestCase):
             "unit_names.json": {"test-Unit": "Test unit"},
             "dtc_texts.json": {"0A:AB0101": "Module-specific correction"},
             "texts/test-Unit.json": {"AB0101": "Shared definition", "FF0022": "Second definition"},
+            "tables/unidentified/0A.json": {"AB0101": "Shared definition", "FF0022": "Second definition"},
+            "tables/unidentified/0B.json": {"AB0101": "Shared definition", "FF0022": "Second definition"},
         })
         self.json("sgbd_index.json", dict(reversed(list(self.identities.items()))))
         self.assertEqual(PREPARE["catalog_bytes"](self.root), pack)
         (self.root / "dtc_texts.json").unlink()
         _, sections = self.read_sections(PREPARE["catalog_bytes"](self.root))
         self.assertNotIn("dtc_texts.json", sections)
+
+    def test_missing_identity_requires_agreement_from_every_variant_at_that_address(self):
+        identities = {"0A 000001": "A", "0A 000002": "B", "0A 000003": "B", "0B 000001": "C",
+                      "0C 000004": "A", "0C 000005": "C"}
+        self.json("sgbd_index.json", identities)
+        self.json("unit_names.json", {"A": "First variant", "B": "Second variant", "C": "Third variant"})
+        (self.root / "texts/test-Unit.json").unlink()
+        self.json("texts/A.json", {"000001": "Shared meaning", "000002": "Only in A",
+                                   "000003": "One meaning", "000004": "Reserved 1", "000005": "N/A",
+                                   "000006": "Unknown fault", "000007": "No description available",
+                                   "000008": "unbekannter Fehlerort", "000009": "Reserve_Vorhalt",
+                                   "00000A": "Reserve2-CAN-Bus - real communication fault",
+                                   "00000B": "Reserved from IHKA25"})
+        self.json("texts/B.json", {"000001": "Shared meaning", "000003": "Other meaning", "000004": "Reserved 1",
+                                   "000005": "N/A", "000006": "Unknown fault", "000007": "No description available",
+                                   "000008": "unbekannter Fehlerort", "000009": "Reserve_Vorhalt",
+                                   "00000A": "Reserve2-CAN-Bus - real communication fault",
+                                   "00000B": "Reserved from IHKA25"})
+        self.json("texts/C.json", {"000001": "Different ECU", "000002": "Not A"})
+        _, sections = self.read_sections(PREPARE["catalog_bytes"](self.root))
+        self.assertEqual(sections["tables/unidentified/0A.json"], {
+            "000001": "Shared meaning", "00000A": "Reserve2-CAN-Bus - real communication fault",
+            "00000B": "Reserved from IHKA25"})
+        self.assertEqual(sections["tables/unidentified/0B.json"], {"000001": "Different ECU", "000002": "Not A"})
+        self.assertNotIn("tables/unidentified/0C.json", sections)
+        self.assertEqual(sections["texts/A.json"]["000003"], "One meaning")
+        self.assertEqual(sections["texts/B.json"]["000003"], "Other meaning")
 
     def test_prefix_sharding_for_raw_and_compressed_size_limits(self):
         # Mostly repeated text first exceeds the inflated limit. Independently,
@@ -73,7 +102,8 @@ class FaultCatalogPreparationTest(unittest.TestCase):
         self.json("texts/test-Unit.json", variant)
         self.json("dtc_texts.json", overrides)
         split, sections = self.read_sections(PREPARE["catalog_bytes"](self.root))
-        self.assertEqual(split, {"dtc_texts.json": True, "texts/test-Unit.json": True})
+        self.assertEqual(split, {"dtc_texts.json": True, "texts/test-Unit.json": True,
+                                 "tables/unidentified/0A.json": True, "tables/unidentified/0B.json": True})
         for name, table in (("texts/test-Unit.json", variant), ("dtc_texts.json", overrides)):
             self.assertNotIn(name, sections)
             for key, value in table.items():

@@ -68,7 +68,8 @@ class StorePackageTest(unittest.TestCase):
                 self.assertIn("package/data/shift-encouragement.js", members)
                 self.assertIn("package/renderer/shift-artwork.js", members)
                 for module in ("fault-catalog.js", "fault-meanings.js", "fault-variant-meanings.js",
-                               "fault-public-codes.json", "fault-public-codes.LICENSE", "fault-pack.js"):
+                               "fault-public-codes.json", "fault-public-codes.LICENSE", "fault-bulletin-labels.json",
+                               "fault-pack.js", "fault-unit-names.js"):
                     self.assertIn(f"package/data/{module}", members)
                 self.assertIn(b"MIT License", archive.extractfile("package/data/fault-public-codes.LICENSE").read())
                 self.assertFalse(any("fault-texts" in name or "dtc_db" in name for name in members))

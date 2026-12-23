@@ -295,9 +295,27 @@ const ES = new Map(Object.entries({
     'PENDING': 'PENDIENTE',
     'STORED': 'GUARDADO',
     'HISTORY': 'HISTÓRICO',
+    'CYCLE FAIL': 'FALLA CICLO',
+    'INCOMPLETE': 'INCOMPLETO',
+    'NO FLAGS': 'SIN ESTADO',
     'Description unavailable': 'Descripción no disponible',
+    'active fault': 'falla activa',
+    'warning lamp requested': 'testigo solicitado',
+    'pending fault': 'falla pendiente',
+    'confirmed fault': 'falla confirmada',
+    'failed this cycle': 'falla en este ciclo',
+    'failed since clearing': 'falla desde el borrado',
+    'test incomplete since clearing': 'prueba incompleta desde el borrado',
+    'test incomplete this cycle': 'prueba incompleta en este ciclo',
+    'no supported status flags': 'sin indicadores de estado admitidos',
+    'STATUS UNKNOWN': 'ESTADO DESCONOCIDO',
+    'Fix your shit.': 'Arregla esa mierda.',
+    'Have you tried turning me off and on?': '¿Probaste con apagarme y encenderme?',
+    'The roof forgot where the sky is.': 'El techo se olvidó de dónde está el cielo.',
+    'status unavailable': 'estado no disponible',
     'Confirm the vehicle is parked with the ignition on and engine off.': 'Confirma que el auto esté estacionado, con el contacto puesto y el motor apagado.',
-    'No pending or confirmed codes in the responding modules': 'No hay códigos pendientes ni confirmados en los módulos que respondieron',
+    'No codes reported by the responding modules': 'Los módulos que respondieron no informaron códigos',
+    'Scan incomplete. No codes in complete replies.': 'Escaneo incompleto. Sin códigos en las respuestas completas.',
     'Reading fault memory...': 'Leyendo la memoria de fallas...',
     'Identifying control units...': 'Identificando las unidades de control...',
     'No control units answered': 'Ninguna unidad de control respondió',
@@ -320,6 +338,14 @@ const ES = new Map(Object.entries({
     'Gateway': 'Pasarela',
     'Engine 2': 'Motor 2',
     'Front radar': 'Radar delantero',
+    'Radar': 'Radar',
+    'Tailgate': 'Portón trasero',
+    'Fuel tank': 'Depósito de combustible',
+    'Headlight control': 'Control de faros',
+    'Driver monitoring camera': 'Cámara de atención del conductor',
+    'Gear selector': 'Selector de marchas',
+    'iDrive controller': 'Control iDrive',
+    'Seat control': 'Control del asiento',
     'Assist sensors': 'Sensores de asistencia',
     'Stability control': 'Control de estabilidad',
     'Steering': 'Dirección',
@@ -339,6 +365,7 @@ function spanish(text) {
     if (ES.has(text)) return ES.get(text);
     if (typeof text !== 'string') return text;
     if (text.includes(' · ')) return text.split(' · ').map(spanish).join(' · ');
+    if (text.includes(' - ')) return text.split(' - ').map(spanish).join(' - ');
     let match;
     if ((match = /^(.*) \(continued\)$/.exec(text))) return spanish(match[1]) + ' (cont.)';
     if ((match = /^(.*), cylinder (\d)$/.exec(text))) return spanish(match[1]) + ', cilindro ' + match[2];

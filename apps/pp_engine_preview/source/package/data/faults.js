@@ -2,46 +2,52 @@
 
 const path = require('path');
 const { FAULTS } = require('./kit/readonly-diag');
-const { hex, parseDtcReply, statusInfo } = require('./kit/diag');
+const { hex, mergeDtcReport, statusInfo } = require('./kit/diag');
 const { openCatalog } = require('./fault-catalog');
 const { read: readData, write: writeData } = require('./storage');
 
-// ReadDTCInformation and status priority follow IterioDev Fault Codes 1.2.0.
-const UNITS = {
-    0x01: 'Airbag', 0x06: 'Camera', 0x07: 'High-voltage battery', 0x10: 'Gateway', 0x12: 'Engine', 0x13: 'Engine 2',
-    0x14: 'Power electronics', 0x18: 'Transmission', 0x19: 'Transfer case', 0x21: 'Front radar',
-    0x23: 'Assist sensors', 0x29: 'Stability control', 0x30: 'Steering', 0x37: 'Audio',
-    0x38: 'Air suspension', 0x3A: 'Power electronics', 0x40: 'Body controller',
-    0x53: 'Left front seat pneumatics', 0x56: 'Roof', 0x59: 'Right front seat pneumatics', 0x5D: 'Driver assistance',
-    0x60: 'Instrument cluster', 0x61: 'Telematics', 0x63: 'Head unit', 0x64: 'Parking assistance', 0x6E: 'Passenger seat',
-    0x76: 'Dampers', 0x78: 'Climate',
-};
+const UNITS = require('./fault-unit-names');
 const UNITS_PER_PAGE = 6;
 const CODES_PER_PAGE = 4;
 const RESCAN_DELAY_MS = 1500;
 const IDLE = { text: '', tone: 'ready' };
 
+function faultRemark(address, code, meaning) {
+    if (address === 0x12 && (code === '180001' || code === '26F500') &&
+        /\b(?:catalyst|catalytic converter)\b/i.test(meaning) &&
+        /\befficiency\s*[-:,]?\s+(?:is\s+)?(?:too low|low|below (?:the )?(?:limit|threshold))\b/i.test(meaning) &&
+        !/\b(?:not|normal)\b/i.test(meaning)) return 'Fix your shit.';
+    if (address === 0x63 && code === 'E1C440' && meaning === 'Head unit - reset') return 'Have you tried turning me off and on?';
+    if (address === 0x56 && code === '030220' && meaning === 'Sunroof - system not normalised') return 'The roof forgot where the sky is.';
+    return '';
+}
+
 function decodeScan(replies) {
     const units = [];
     let read = 0;
     let count = 0;
+    let complete = 0;
     for (const [address, reply] of replies) {
-        // An incomplete positive record cannot prove that a module is clean.
-        if (reply.length < 3 || (reply.length - 3) % 4 !== 0) continue;
-        const result = parseDtcReply(reply, FAULTS);
-        if (!result.ok) continue;
+        // Also accept an adapter returning one raw UDS reply per ECU.
+        const report = reply && reply.dtcs instanceof Map ? reply : mergeDtcReport(reply, FAULTS);
+        if (!report.positive) continue;
+        if (!report.incomplete) complete++;
+        if (report.incomplete && !report.dtcs.size) continue;
         read++;
-        if (!result.dtcs.length) continue;
-        count += result.dtcs.length;
-        const codes = result.dtcs.map(({ code, status }) => {
-            const { label, sev } = statusInfo(status);
-            return { code, label, severity: sev, status, flag: '0x' + hex(status) };
+        if (!report.dtcs.size) continue;
+        count += report.dtcs.size;
+        const codes = Array.from(report.dtcs.values(), ({ code, status, availability }) => {
+            if (status === null) return {
+                code, label: 'STATUS UNKNOWN', severity: 'dim', state: 'status unavailable', status, flag: '--',
+            };
+            const { label, sev, state } = statusInfo(status & availability);
+            return { code, label, severity: sev, state, status, flag: '0x' + hex(status) };
         });
-        codes.sort((a, b) => (b.status & 1) - (a.status & 1) || a.code.localeCompare(b.code));
+        codes.sort((a, b) => Number(b.label === 'ACTIVE') - Number(a.label === 'ACTIVE') || a.code.localeCompare(b.code));
         units.push({ address, codes });
     }
     units.sort((a, b) => b.codes.length - a.codes.length || a.address - b.address);
-    return { units, count, read, incomplete: replies.size - read };
+    return { units, count, read, incomplete: replies.size - complete };
 }
 
 function unitIndex(reply) {
@@ -212,6 +218,13 @@ class Faults {
                     const meaning = await descriptions.describe(fault.code);
                     if (this.operation !== scan) return;
                     fault.meaning = meaning;
+                    if (meaning === 'Description unavailable') {
+                        const moduleName = unit.name === 'ECU' ? 'ECU ' + unit.addressLabel : unit.name;
+                        fault.context = moduleName + ' - ' + fault.state;
+                    } else if (fault.severity !== 'dim') {
+                        const remark = faultRemark(address, fault.code, meaning);
+                        if (remark) fault.remark = remark;
+                    }
                 }
             }
         } finally { catalog.close(); }
@@ -285,7 +298,10 @@ class Faults {
         else if (this.confirmation) status = { text: 'Clear awaiting confirmation', tone: 'warning' };
         else if (waiting && !this.operation && !this.rescan) status = { text: 'Previous diagnostic request still settling', tone: 'warning' };
         let message = '';
-        if (this.result && this.result.read) message = 'No pending or confirmed codes in the responding modules';
+        if (this.result && this.result.read && !this.result.count) {
+            message = this.result.incomplete ? 'Scan incomplete. No codes in complete replies.' :
+                'No codes reported by the responding modules';
+        }
         return {
             subtitle: status.text,
             faults: {

@@ -1,8 +1,18 @@
 # PP DATA handoff
 
+## PP DATA 0.2.53 short fault labels
+
+PP DATA 0.2.53 adds short component-and-condition labels in PP DATA. A driver can distinguish `12:1D2401` (thermostat circuit short to power) from `12:1D2402` (short to ground) and `12:1D2404` (open circuit). The public build uses independently written labels and licensed data. It includes 38 additional address-scoped labels verified in 21 BMW Group service bulletins. [Bulletin sources and regression cases](../tests/fault-bulletin-labels.cjs)
+
+The scanner-free screen audit exercises 357,900 ECU/identity/code rows. The built-in catalog covers 2,317 rows, including 176 distinct fault numbers on 27 addresses. For the remaining 355,583 rows, PP DATA shows the reporting module or address and its status. The independently supplied reference contains meaningful text for 354,898 of those rows. Its other 685 entries are placeholders. The earlier figure of 357,848 included another 633 generic unknown-location and reserve entries. With the complete reference supplied as a data-only test catalog, 357,215 rows have usable definitions. [Release audit](WORKFLOW.md#test-what-the-fault-codes-screen-displays)
+
+Manual scan requests all eight supported status bits in standard fault memory (`19 02 FF`). Multiple positive replies from a module contribute all distinct DTCs. A later refusal or a missing status byte preserves the already-received fault number. The app flags incomplete replies and keeps codes that lack descriptions. An ECU that supplies three DTC bytes but omits the status gets a row with an unknown status. Tests use simulated UDS replies. Physical head-unit validation is outstanding.
+
+Fault Codes preserves the underlying catalog meaning and formats structured definitions for its two-line display. Four documented address/code combinations can show a brief Easter egg beneath a one-line diagnosis. A two-line diagnosis uses the full space. A separately supplied catalog can also resolve 3,523 reference rows across 102 module addresses without an identity reply, where every known variant at that address agrees. A mismatching software identity never uses this lookup.
+
 ## PP DATA 0.2.52 fault description candidate
 
-The personal Store is on PP DATA 0.2.51 with Overlays 0.1.27. Version 0.2.52 can install a data-only catalog inside PP DATA and passed the scanner-free release test with the reference data. A public release containing those descriptions is pending a catalog licensed for distribution in PP DATA. IterioDev excludes the BMW fault texts from its published license. The default build includes PP DATA’s smaller built-in list. [Catalog license](https://github.com/IterioDev/car-apps/blob/7a460bda7968c686611cdcaaaa0db287e31d888d/LICENSE.md#not-covered)
+Version 0.2.52 was tested as an unpublished candidate with a data-only catalog inside PP DATA. IterioDev excludes the BMW fault texts from its published license. The default build carries PP DATA’s own list. [Catalog license](https://github.com/IterioDev/car-apps/blob/7a460bda7968c686611cdcaaaa0db287e31d888d/LICENSE.md#not-covered)
 
 PP DATA’s UDS scan returns three DTC bytes and a status byte per fault. A separate software identity reply associates the code with the reporting ECU variant. Each manual scan uses its own identity replies. For example, transfer-case fault `440105` denotes a calibration failure on software identity `0F1480` and a controller monitoring fault on `0F29E0`. A missing identity leaves this code unresolved.
 
@@ -10,7 +20,7 @@ The candidate contains 161 address-and-code mappings and 21 additional identity-
 
 The screen audit pins the original IterioDev Fault Codes 1.2.2 tables by digest. It drives the production scan, module selection, pagination and renderer using simulated UDS replies for 574 software identities, 443 variants, 116 addresses and 268 address-specific corrections. A repeated numeric code on different ECU variants contributes one row per variant. [Audit instructions](WORKFLOW.md#test-what-the-fault-codes-screen-displays)
 
-With a 2,427,787-byte reference catalog inside the candidate app archive, a clean install rendered 357,848 exact descriptions across 357,900 rows. The remaining 52 reference entries had no usable meaning and displayed “Description unavailable.” There were zero incorrect texts or renderer mismatches. A separate run using only a private data pack produced identical results. Both tests ran with no scanner installed. Without either pack, the built-in list produced descriptions on 1,851 rows. The gate also rejected an unrelated catalog. [Data-only build instructions](WORKFLOW.md#fault-description-catalogs)
+The original 0.2.52 scanner-free audit counted 357,848 reference matches and 52 known placeholders. The 0.2.53 audit above corrects the placeholder count. Version 0.2.52’s smaller built-in list produced descriptions on 1,851 rows. [Data-only build instructions](WORKFLOW.md#fault-description-catalogs)
 
 MGU Store deployer versions 0.7.11 and 0.8.51 validated the app and companion archives. Each linked the app with a test SDK donor and preserved the catalog byte for byte through the iDrive 8 repack. Six non-DME lookup probes passed on each simulated installed layout. Installation and ECU replies still need verification on a BMW head unit.
 
