@@ -64,7 +64,10 @@ class StorePackageTest(unittest.TestCase):
                 self.assertIn("package/data/settings-store.js", members)
                 self.assertIn("package/data/shift-encouragement.js", members)
                 self.assertIn("package/renderer/shift-artwork.js", members)
-                frames = {f"package/renderer/shift-artwork/{i}.rgba.gz" for i in range(1, 11)}
+                for module in ("fault-catalog.js", "fault-meanings.js", "fault-pack.js"):
+                    self.assertIn(f"package/data/{module}", members)
+                self.assertFalse(any("fault-texts" in name or "dtc_db" in name for name in members))
+                frames = {f"package/renderer/shift-artwork/{i}.rgba.gz" for i in range(1, 9)}
                 self.assertEqual({name for name in members if name.startswith("package/renderer/shift-artwork/")}, frames)
                 frame_hashes = set()
                 for name in frames:

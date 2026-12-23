@@ -3,13 +3,13 @@
 const path = require('path');
 const { FAULTS } = require('./kit/readonly-diag');
 const { hex, parseDtcReply, statusInfo } = require('./kit/diag');
-const MEANINGS = require('./fault-meanings');
+const { openCatalog } = require('./fault-catalog');
 const { read: readData, write: writeData } = require('./storage');
 
 // ReadDTCInformation and status priority follow IterioDev Fault Codes 1.2.0.
 const UNITS = {
     0x01: 'Airbag', 0x06: 'Camera', 0x10: 'Gateway', 0x12: 'Engine', 0x13: 'Engine 2',
-    0x18: 'Transmission', 0x29: 'Stability control', 0x30: 'Steering', 0x37: 'Audio',
+    0x18: 'Transmission', 0x21: 'Front radar', 0x23: 'Assist sensors', 0x29: 'Stability control', 0x30: 'Steering', 0x37: 'Audio',
     0x38: 'Transfer case', 0x40: 'Body controller', 0x56: 'Roof', 0x5D: 'Driver assistance',
     0x60: 'Instrument cluster', 0x61: 'Telematics', 0x63: 'Head unit', 0x64: 'Parking assistance',
     0x76: 'Dampers', 0x78: 'Climate',
@@ -45,10 +45,6 @@ function decodeScan(replies) {
 function unitIndex(reply) {
     if (!reply || reply.length < 6 || reply[0] !== 0x62 || reply[1] !== 0xF1 || reply[2] !== 0x50) return '';
     return hex((reply[3] << 16) | (reply[4] << 8) | reply[5], 6);
-}
-
-function displayText(text) {
-    return typeof text === 'string' ? text.replace(/[^\x20-\x7E]/g, ' ').replace(/ +/g, ' ').trim() : '';
 }
 
 class Faults {
@@ -117,7 +113,9 @@ class Faults {
                 }
             }
             if (this.operation !== scan) return;
-            this.result = this.describe(result);
+            await this.describe(result, scan);
+            if (this.operation !== scan) return;
+            this.result = result;
             this.selected = this.result.units.length ? this.result.units[0].address : null;
             const { count, read, incomplete } = result;
             if (read) {
@@ -199,36 +197,25 @@ class Faults {
         return !!(operation || rescan || confirmation);
     }
 
-    describe(result) {
+    async describe(result, scan) {
         if (!result.units.length) return result;
-        const overrides = readData(path.join(this.dataDirectory, 'fault-texts.json'));
-        const local = path.join(this.dataDirectory, 'fault-texts');
-        const variants = readData(path.join(local, 'sgbd_index.json'));
-        const names = readData(path.join(local, 'unit_names.json'));
-        const codesByAddress = readData(path.join(local, 'dtc_texts.json'));
-        const codesByVariant = new Map();
-        for (const unit of result.units) {
-            const { address } = unit;
-            const addressHex = hex(address);
-            const index = this.indices.get(address);
-            const customUnit = index && overrides.modules && overrides.modules[`${addressHex}:${index}`];
-            const variant = index && variants[`${addressHex} ${index}`];
-            if (typeof variant === 'string' && /^[\w-]{1,64}$/.test(variant) && !codesByVariant.has(variant)) {
-                codesByVariant.set(variant, readData(path.join(local, 'texts', variant + '.json')));
+        const catalog = await openCatalog(this.dataDirectory);
+        try {
+            for (const unit of result.units) {
+                const { address } = unit;
+                const index = this.indices.get(address) || '';
+                const descriptions = catalog.forUnit(address, index);
+                unit.name = descriptions.name || UNITS[address] || 'ECU';
+                unit.addressLabel = '0x' + hex(address);
+                unit.index = index;
+                for (const fault of unit.codes) {
+                    if (this.operation !== scan) return;
+                    const meaning = await descriptions.describe(fault.code);
+                    if (this.operation !== scan) return;
+                    fault.meaning = meaning;
+                }
             }
-            const localCodes = codesByVariant.get(variant);
-            unit.name = displayText(customUnit && customUnit.name) || displayText(names[variant]) || UNITS[address] || 'ECU';
-            unit.addressLabel = '0x' + addressHex;
-            unit.index = index || '';
-            for (const fault of unit.codes) {
-                const key = `${addressHex}:${fault.code}`;
-                const specific = customUnit && customUnit.codes && customUnit.codes[fault.code];
-                const custom = overrides.codes && overrides.codes[key];
-                fault.meaning = displayText(specific) || displayText(custom) ||
-                    displayText(codesByAddress[key]) || displayText(localCodes && localCodes[fault.code]) ||
-                    (MEANINGS[address] && MEANINGS[address][fault.code]) || 'Description unavailable';
-            }
-        }
+        } finally { catalog.close(); }
         return result;
     }
 

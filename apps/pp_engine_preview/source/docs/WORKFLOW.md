@@ -103,7 +103,7 @@ Open `settings-switches-{en,es}-{off,on}.png` to compare the regular Settings la
 
 Compare the `engine-live-*.png` fixtures below the band, at Start RPM, inside the band, and at Optimal shift point RPM. Check each against its configured endpoints. The `-mhd`, `-es`, and `-mhd-es` variants cover the MHD strip and Spanish layout. The artwork starts at the upper-left corner of the Engine speed box and ends at the bottom of Boost. Check `shift-point-settings-en.png` and `shift-point-settings-es.png` for the two RPM inputs.
 
-To review all ten Shift Encouragement images interactively on a computer, generate the standalone Engine preview. This optional exporter uses Node 24 and Python 3 with Pillow and animated WebP support.
+To review all eight Shift Encouragement images interactively on a computer, generate the standalone Engine preview. This optional exporter uses Node 24 and Python 3 with Pillow and animated WebP support.
 
 ```sh
 python3 tools/dev/shift-preview.py --out "$pp_preview_dir"
@@ -123,7 +123,7 @@ A syntax pass does not check runtime API support. Avoid features absent in Node 
 
 ## Reassign or replace Shift Encouragement pictures
 
-To swap pictures between RPM bands, reorder the ten filenames in `FRAME_FILES`. The first entry is the picture at Start RPM and the tenth is the picture at and above Optimal shift point RPM. For example, swapping `1.rgba.gz` and `2.rgba.gz` swaps the first two pictures. Simulate uses the same order. [Frame mapping](../package/renderer/shift-artwork.js)
+To swap pictures between RPM bands, reorder the eight filenames in `FRAME_FILES`. The first entry is the picture at Start RPM and the eighth is the picture at and above Optimal shift point RPM. For example, swapping `1.rgba.gz` and `2.rgba.gz` swaps the first two pictures. Simulate uses the same order. [Frame mapping](../package/data/shift-encouragement.js)
 
 To replace the art itself, start with a 384 × 384 PNG outside the source and Store checkouts. From the development source directory, run this example with Python 3 and Pillow. It replaces `1.rgba.gz` with gzipped, 8-bit RGBA pixels and keeps the PNG out of the installed app.
 
@@ -145,6 +145,30 @@ PYTHON
 
 Run the measured-RPM and Simulate renderer previews above to check the new order or artwork before packaging.
 
+## Fault description catalogs
+
+Fault Codes displays the numeric DTC and ECU even when the catalog has no
+matching description. Use the affected car's address and SGBD index to
+verify any proposed description. A BMW fault number can have different
+meanings on different control units.
+
+PP DATA includes a small set of control-unit-specific summaries. To add
+coverage for a car, place a catalog you are authorized to use in the app's
+existing private `data` directory, alongside `pp-settings.json`. The next
+manual scan reads it. Use one of these layouts:
+
+| File | Format |
+| --- | --- |
+| `fault-texts.txt` | Coding-tool text export. Each ECU section starts with a header such as `/// Engine [12]` and has lines in the form `ABCDEF -> Description`. |
+| `fault-texts.json` | `codes` maps `AA:DDDDDD` to text. For an exact ECU variant, `modules` maps `AA:IIIIII` to an object with optional `name` and a `codes` map keyed by DTC. |
+| `fault-texts/` | Unpacked diagnostic catalog with `sgbd_index.json`, variant and address tables, and optional unit names and address overrides. |
+| `fault-texts.pack` | A compatible App Kit `MGUPACK1` diagnostic catalog supplied by the owner. |
+
+Here `AA` is the ECU address, `IIIIII` the SGBD index, and `DDDDDD` the
+six-digit DTC. Keep car exports, VINs, and private fault databases out of both
+repositories and the Store archives. A local catalog can include information
+the public app cannot distribute.
+
 ## Build and validate a candidate
 
 Bump one patch version for each changed runtime component, unless the user specifies a different version. Keep the app version aligned in `mgu-app.json`, `package/package.json`, `package/npm-shrinkwrap.json`, and `package/rhmiData/application.json`. Keep the companion version in `tools/pp-data-overlays/component.json`. When the app needs a companion update, bump the app too and set the matching `mguRequires.pp-data-overlays` in `package/package.json`. Artwork shared by both packages is one example. Update live version references when releasing. Keep the released versions and archives for changes limited to tests, developer tools, or documentation.
@@ -155,7 +179,7 @@ python3 -B tools/pp-data-overlays/build.py \
   --out "$pp_release_dir/artifacts" --repo-out "$pp_release_dir/store-stage"
 ```
 
-The builder emits deterministic archives and a catalog. The app archive is a BMW SDK donor-linked source package. Its only top-level entries are `mgu-app.json`, `package/`, and `src/`. Production dependencies and resources belong where the head unit expects them. The ten Shift Encouragement pictures are runtime artwork in `package/renderer/shift-artwork/`. Keep test fixtures, local SDK material, `node_modules`, developer tools, and exported screen previews outside the application package. Validate the dependency, component file list, root and packaged versions, file hashes, and declared iDrive generation.
+The builder emits deterministic archives and a catalog. The app archive is a BMW SDK donor-linked source package. Its only top-level entries are `mgu-app.json`, `package/`, and `src/`. Production dependencies and resources belong where the head unit expects them. The eight Shift Encouragement pictures are runtime artwork in `package/renderer/shift-artwork/`. Keep test fixtures, local SDK material, `node_modules`, developer tools, and exported screen previews outside the application package. Validate the dependency, component file list, root and packaged versions, file hashes, and declared iDrive generation.
 
 Use Robert's validator for the companion's minimum supported deploy release and a current relevant revision. The example uses `0.7.11`, the current companion minimum, and upstream `main`. Record the actual commit or tag used. The local helper calls the archive validator in a temporary directory and never invokes its install command.
 
@@ -200,14 +224,14 @@ git -C "$PP_STORE_CHECKOUT" diff --check
 
 Review and stage only the release files for the intended components. Use a normal fast-forward push to `origin main` in each verified checkout. Do not rewrite either branch's history.
 
-In the car, add `Boostedda13/PP-ID8-APPS` manually as a GitHub source on **Branch: main**. The PP DATA app pulls in its companion through declared Store dependencies. The source remains separate from the Store's built-in sources even if GitHub shows the same signed-in account next to several sources. The Store handles dependency removal. Follow any pending iDrive restart shown by the Store.
+In the car, add `https://github.com/Boostedda13/PP-ID8-APPS/tree/main` as the GitHub source. The PP DATA app pulls in its companion through declared Store dependencies. The source remains separate from the Store's built-in sources even if GitHub shows the same signed-in account next to several sources. The Store handles dependency removal. Follow any pending iDrive restart shown by the Store.
 
 ## On-car checks when a change affects them
 
 - Confirm installed versions and source. Test the upgrade path with existing app and overlay settings. Before updating, record a non-default RPM alarm and its Off state, another gauge setting, and the selected units. Check them after the first launch and after reopening PP DATA. If the Store queues replacement on reboot, repeat these checks after the requested restart.
 - Open regular Settings in both languages. Toggle Shift Encouragement by touch and knob, then move focus away. Check that its label, thumb, and fill still show the selected state. Tap Display units to change Metric to SAE, then press the knob on that row to switch back. Check the displayed measurements after each change. Verify the MHD and Español rows, warning and alarm switches, and the separate Overlays button are reachable.
-- With the vehicle stationary and the engine idling, leave Shift Encouragement off and select Simulate beside it with the knob or by touch. Open Engine and check that the ten images repeat forward and backward, holding each for 500 ms. Check the Engine speed header for “Waiting for vehicle speed” when speed is unavailable and “Simulation paused while moving” during motion. A fresh zero should restart at the first picture. Turn Simulate off and confirm the loop stops. Enable it again, restart the app process, and check that Simulate starts off while the saved main switch retains its position.
-- With Simulate off, enable Shift Encouragement and set **Start RPM** and **Optimal shift point RPM** to distinct values, such as 5,400 and 7,200. Reopen the app and check both saved values. With a measured-RPM trace, verify plain gauges below 5,400, picture 1 at 5,400, one new picture every 200 RPM, and picture 10 from 7,200 upward. Repeat with a different gauge alarm and check that the same RPM still selects the same picture. Verify that falling RPM retraces the bands, a stale reading clears the image, and the MHD strip clears the top of the artwork.
+- With the vehicle stationary and the engine idling, leave Shift Encouragement off and select Simulate beside it with the knob or by touch. Open Engine and check that the eight images repeat forward and backward, holding each for 500 ms. Check the Engine speed header for “Waiting for vehicle speed” when speed is unavailable and “Simulation paused while moving” during motion. A fresh zero should restart at the first picture. Turn Simulate off and confirm the loop stops. Enable it again, restart the app process, and check that Simulate starts off while the saved main switch retains its position.
+- With Simulate off, enable Shift Encouragement and set **Start RPM** and **Optimal shift point RPM** to distinct values, such as 5,800 and 7,200. Reopen the app and check both saved values. With a measured-RPM trace, verify plain gauges below 5,800, picture 1 at 5,800, one new picture every 200 RPM, and picture 8 from 7,200 upward. Repeat with a different gauge alarm and check that the same RPM still selects the same picture. Verify that falling RPM retraces the bands, a stale reading clears the image, and the MHD strip clears the top of the artwork.
 - Open Engine and confirm live values, live boost versus peak, gear, and tab-specific updates. Try the knob, numeric edit, Back, five-second focus expiry, MHD controls when enabled, and language switching.
 - Before the seat check, read the `pp-data-overlays` service journal for its line about IterioDev. Only one tool may draw a seat button. The journal says what the check found: `IterioDev Overlays is not running`, `IterioDev seat buttons are already off`, or `switched off IterioDev seat buttons:` with the buttons as that tool names them. The line is written once a PP seat button is on the screen, 15 seconds or more after the service starts. The first two are repeated only when the finding changes, so a wake usually adds nothing; a switch-off is written every time that tool confirms one. A warning that ends with `asked to switch off` and button names means the request failed after the change was sent, and the next line tells whether that tool applied it. **Settings → Overlays → Hide IterioDev seat buttons** reports what it finds when it is pressed. Once the check has switched the buttons off it answers `No active IterioDev seat buttons`, so it does not tell whether they had been on.
 - Park and cycle each seat from Off through all four levels and back to Off. Each tap must light one more red LED, and the fifth tap must clear them all. Check for red between the LEDs, across the unused width and at the far right tip on both bright and dark dash backgrounds, at every level and in the seconds after the fifth tap. Note how the dark strip looks against the dash and whether anything shows once it clears, about three seconds after Off. Check immediately after changing screens and after a full vehicle sleep. Confirm the neighboring temperature, Climate Menu and shortcut stay operable.

@@ -14,8 +14,6 @@ from PIL import Image, ImageChops
 
 
 SOURCE = Path(__file__).resolve().parents[2]
-FRAME_COUNT = 10
-ORDER = [*range(FRAME_COUNT), *range(FRAME_COUNT - 2, 0, -1)]
 FRAME_MS = 500
 
 
@@ -30,7 +28,7 @@ def load_image(path, mode):
         return image.convert(mode)
 
 
-def write_html(output, dashboard, frames):
+def write_html(output, dashboard, frames, order):
     # Embed the dashboard once. Crop the pictures to the actual changed region.
     rgb_frames = [frame.convert("RGB") for frame in frames]
     boxes = [ImageChops.difference(dashboard, frame).getbbox() for frame in rgb_frames]
@@ -49,7 +47,7 @@ def write_html(output, dashboard, frames):
         top=100 * top / dashboard.height,
         width=100 * (right - left) / dashboard.width,
         height=100 * (bottom - top) / dashboard.height,
-        order=json.dumps(ORDER),
+        order=json.dumps(order),
         duration=FRAME_MS,
     )
     output.write_text(html, encoding="utf-8")
@@ -69,12 +67,15 @@ def main():
             check=True,
         )
         dashboard = load_image(work / "engine-simulate-parked-mhd.png", "RGB")
-        frames = [load_image(work / f"engine-simulate-frame-{i}-mhd.png", "RGBA") for i in range(1, FRAME_COUNT + 1)]
+        frame_files = sorted(work.glob("engine-simulate-frame-*-mhd.png"),
+                             key=lambda file: int(file.name.split("-")[3]))
+        frames = [load_image(file, "RGBA") for file in frame_files]
+        order = [*range(len(frames)), *range(len(frames) - 2, 0, -1)]
         html = work / "shift-encouragement.html"
         webp = work / "shift-encouragement-loop.webp"
-        write_html(html, dashboard, frames)
-        frames[ORDER[0]].save(
-            webp, format="WEBP", save_all=True, append_images=[frames[i] for i in ORDER[1:]],
+        write_html(html, dashboard, frames, order)
+        frames[order[0]].save(
+            webp, format="WEBP", save_all=True, append_images=[frames[i] for i in order[1:]],
             duration=FRAME_MS, loop=0, lossless=True, quality=65, method=3, kmin=16, kmax=24,
         )
         for artifact in (html, webp):

@@ -1,7 +1,12 @@
 'use strict';
 
 const FRAME_MS = 500;
-const FRAME_COUNT = 10;
+// In ascending order from the configured start to the optimal shift RPM.
+const FRAME_FILES = [
+    '1.rgba.gz', '2.rgba.gz', '3.rgba.gz', '4.rgba.gz',
+    '5.rgba.gz', '6.rgba.gz', '7.rgba.gz', '8.rgba.gz',
+];
+const FRAME_COUNT = FRAME_FILES.length;
 const MAX_RPM = 12000;
 const DEFAULT_START = 6000;
 const DEFAULT_OPTIMAL = 7200;
@@ -50,4 +55,4 @@ class ShiftEncouragement {
     }
 }
 
-module.exports = { ShiftEncouragement, frameAtRpm, shiftPoints, validRpm, MAX_RPM, FRAME_COUNT };
+module.exports = { ShiftEncouragement, frameAtRpm, shiftPoints, validRpm, MAX_RPM, FRAME_COUNT, FRAME_FILES };

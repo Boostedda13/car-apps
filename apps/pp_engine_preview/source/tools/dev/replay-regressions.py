@@ -18,7 +18,9 @@ SUITES = {
         "overlay-strip-recovery.cjs", "overlays-service-start.cjs", "seat-climate-worker.cjs",
         "m-mode.cjs", "m-mode-worker.cjs",
     ),
-    "pp_engine_preview": ("overlays-connection.cjs", "shift-point-preview.cjs", "renderd-image.cjs"),
+    "pp_engine_preview": (
+        "overlays-connection.cjs", "shift-point-preview.cjs", "renderd-image.cjs", "fault-descriptions.cjs",
+    ),
 }
 
 

@@ -239,10 +239,10 @@ const ART_DIRECTORY = path.resolve(__dirname, '../package/renderer/shift-artwork
 
 function assignedArtwork() {
     const installed = fs.readdirSync(ART_DIRECTORY).filter((name) => name.endsWith('.rgba.gz')).sort();
-    assert.equal(installed.length, 10);
+    assert.equal(installed.length, 8);
     assert.deepEqual([...FRAME_FILES].sort(), installed, 'each packaged picture is assigned to exactly one stage');
     const art = FRAME_FILES.map((filename) => gunzipSync(fs.readFileSync(path.join(ART_DIRECTORY, filename))));
-    assert.equal(new Set(art.map((pixels) => createHash('sha256').update(pixels).digest('hex'))).size, 10);
+    assert.equal(new Set(art.map((pixels) => createHash('sha256').update(pixels).digest('hex'))).size, installed.length);
     return art;
 }
 
@@ -310,8 +310,8 @@ async function checkMeasuredRpm(t, withMhd, spanish) {
         await check(rpm, index, 80 + 15 * index, rpm === 6000 ? '6000' : rpm === alarm ? 'alarm' : null);
     }
     for (let i = art.length - 1; i >= 0; i--) await check(bands[i], i, 71);
-    await check(6900, withMhd ? 5 : 6, 1, '6900');
-    await check(6900, withMhd ? 5 : 6, 60000); // A fresh sample of the same RPM stays in the same band.
+    await check(6900, withMhd ? 4 : 5, 1, '6900');
+    await check(6900, withMhd ? 4 : 5, 60000); // A fresh sample of the same RPM stays in the same band.
     await check(alarm + 100, art.length - 1, 100);
     sample(alarm, 100, null);
     assert.equal((grid.recording.imageAt || []).length, 0, 'no fresh measurement clears a previously displayed picture');
@@ -327,7 +327,7 @@ for (const withMhd of [false, true]) {
     }
 }
 
-test('the Engine renderer selects picture seven from a typed crankshaft sample of 6900 RPM in motion', async (t) => {
+test('the Engine renderer selects picture six from a typed crankshaft sample of 6900 RPM in motion', async (t) => {
     t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: START });
     const proxy = {
         statusEngineSpeed2: { getValue: () => ({ actualValueRPMEngineCrankshaft: 27600 }) },
@@ -346,14 +346,14 @@ test('the Engine renderer selects picture seven from a typed crankshaft sample o
     t.mock.timers.tick(100);
     assert.equal(frame.engine.rpm, '6900 rpm');
     assert.equal(frame.engine.speed, '64 km/h');
-    assert.deepEqual(frame.engine.shiftEncouragement, { frame: 6, rpm: 6900 });
-    await grid.shiftArtwork.load(6);
+    assert.deepEqual(frame.engine.shiftEncouragement, { frame: 5, rpm: 6900 });
+    await grid.shiftArtwork.load(5);
     // No provider callback or new RPM sample. The foreground paint clock picks up the decoded picture.
     t.mock.timers.tick(100);
-    assertPicture(grid, assignedArtwork()[6]);
+    assertPicture(grid, assignedArtwork()[5]);
 });
 
-test('stationary Simulate supplies the zero-RPM MHD dashboard and ten frames for the standalone preview', async (t) => {
+test('stationary Simulate supplies the zero-RPM MHD dashboard and eight frames for the standalone preview', async (t) => {
     const features = fixture(t, { mhdStrip: true });
     const grid = new MetricGrid(1);
     t.after(() => grid.dispose());
@@ -386,7 +386,7 @@ test('in-app Simulate loops over live Engine readings, clears outside Engine, an
     const grid = dashboard.grid;
     const text = t.mock.method(grid.recording, 'text');
     const raw = { ...PARKED, rpm: 3400, stage: 'D', torque: 2111 };
-    const order = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 8, 7, 6, 5, 4, 3, 2, 1];
+    const order = [0, 1, 2, 3, 4, 5, 6, 7, 6, 5, 4, 3, 2, 1];
     const art = assignedArtwork();
     let since = START;
     function paint(at, stationary) {
@@ -427,13 +427,13 @@ test('in-app Simulate loops over live Engine readings, clears outside Engine, an
     for (const [step, index] of [...order, ...order, 0].entries()) {
         await expectFrame(since + step * 500, index);
         await expectFrame(since + step * 500 + 499, index);
-        if (step === 9) {
+        if (step === art.length - 1) {
             const canvas = rasterize(grid);
             checkSurroundings(baseline, canvas, { x: 40, y: 202, w: 420, h: 420 });
             preview('engine-simulate-idle', canvas);
         }
     }
-    since += 19000;
+    since += (order.length * 2 + 2) * 500;
     expectStatus(since, false, 'Simulation paused while moving');
     assert.equal(dashboard.frame.engine.speed, '10 km/h');
     dashboard.client.version = 2;
@@ -594,11 +594,11 @@ test('repeat playback reuses every uploaded picture and an image refusal leaves 
     };
     const indices = FRAME_FILES.map((_, i) => i);
     for (const index of [...indices, ...indices.slice().reverse(), ...indices]) await draw(index);
-    assert.equal(uploads.length, 10, 'revisiting a band retains the same GPU texture');
-    assert.equal(new Set(uploads).size, 10);
-    assert.equal(imageById.size, sizeBefore + 10);
+    assert.equal(uploads.length, indices.length, 'revisiting a band retains the same GPU texture');
+    assert.equal(new Set(uploads).size, indices.length);
+    assert.equal(imageById.size, sizeBefore + indices.length);
     assert.equal(drops.length, 0);
-    wireError(client, 'image ' + uploads[9] + ': no room on the GPU');
+    wireError(client, 'image ' + uploads[indices.length - 1] + ': no room on the GPU');
     assert.strictEqual(dashboard.client, client);
     assert.equal(dashboard.failed, false);
     assert.equal(grid.recording.imageAt, null);
@@ -606,19 +606,19 @@ test('repeat playback reuses every uploaded picture and an image refusal leaves 
     assert.deepEqual(drops, uploads);
     assert.equal(imageById.size, sizeBefore);
     await draw(0);
-    assert.equal(uploads.length, 10, 'the refused visit does not repeatedly upload images');
+    assert.equal(uploads.length, indices.length, 'the refused visit does not repeatedly upload images');
     wireError(client, 'image ' + uploads[0] + ': out of memory');
     assert.strictEqual(dashboard.client, client, 'a delayed rejection for a retired picture is harmless');
     dashboard.update({ page: 'settings', pages: [], content: {} });
     await draw(0);
-    assert.equal(uploads.length, 11);
-    assert.notEqual(uploads[10], uploads[0]);
+    assert.equal(uploads.length, indices.length + 1);
+    assert.notEqual(uploads[indices.length], uploads[0]);
     const anonymous = 'image: the GPU refused it (out of memory?)';
     dashboard.update({ page: 'settings', pages: [], content: {} });
     wireError(client, anonymous);
     assert.strictEqual(dashboard.client, client, 'a delayed anonymous error cannot close Settings');
     await draw(0);
-    assert.equal(uploads.length, 12);
+    assert.equal(uploads.length, indices.length + 2);
     wireError(client, anonymous);
     assert.strictEqual(dashboard.client, client);
     assert.equal(dashboard.failed, false);
@@ -626,7 +626,7 @@ test('repeat playback reuses every uploaded picture and an image refusal leaves 
     assert.equal(imageById.size, sizeBefore);
     dashboard.hide();
     assert.equal(imageById.size, sizeBefore);
-    assert.equal(drops.length, 12);
+    assert.equal(drops.length, indices.length + 2);
     assert.equal(warnings.mock.callCount(), 2);
     dashboard.show();
     wireError(dashboard.client, 'invalid layer');

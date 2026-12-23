@@ -1,6 +1,11 @@
 'use strict';
 
-// Factual summaries of BMW fault codes. Source bulletins are listed in PROJECT-NOTES.md.
+// Independently worded, control-unit-specific summaries. The factory GUI and its text database are separate.
+// BMW bulletin SIB 63 06 25 defines 8044FC: https://static.nhtsa.gov/odi/tsbs/2025/MC-11022360-0001.pdf
+// 21:D16DEC and 21:D16E01 follow App Kit's authored notes (MIT, see kit/LICENSE), scoped to the front radar ECU.
+// https://github.com/cauliflowermossgrape/idrive7-apps/commit/e21cca4709f6002dee15db2d1cde0e7d55ce7ece
+// The assist sensor and telematics summaries follow App Kit's authored family notes (same license).
+// https://github.com/cauliflowermossgrape/idrive7-apps/blob/7db4ceca1f1711fab1d2a764820fde08370ade0d/apps/dtc_scanner/main.js
 const engine = {
     '11A002': 'High-pressure fuel supply fell below the expected pressure.',
     '118001': 'The fuel and air mixture is too lean.',
@@ -46,6 +51,13 @@ module.exports = {
     0x18: {
         '420041': 'The transmission pressure control valve C circuit is open or shorted to ground.',
     },
+    0x21: {
+        D16DEC: 'The front radar did not receive a driver-assistance message from the stability or steering-angle system.',
+        D16E01: 'The front radar did not receive a chassis acceleration message from the stability or dynamics system.',
+    },
+    0x23: {
+        D1C604: 'The driver assistance sensors recorded an unexpected Ethernet connection.',
+    },
     0x29: {
         '480705': 'Internal ASG hardware fault reported in the brake control electronics.',
         '480706': 'Internal ASG hardware fault reported by the brake controller.',
@@ -55,6 +67,9 @@ module.exports = {
         '80411B': 'The body controller detected a fault in the left luggage-compartment antenna circuit.',
         '80422D': 'The body controller did not detect the secondary self-leveling suspension unit.',
         '8044FC': 'The body controller detected an unexpected number of interior lights on LIN bus 2.',
+    },
+    0x61: {
+        '03178A': 'The telematics unit reported limited mobile network service.',
     },
     0x63: {
         B7F856: 'The head unit recorded a DVD drive hardware fault.',

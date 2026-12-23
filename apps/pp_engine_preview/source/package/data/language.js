@@ -307,6 +307,8 @@ const ES = new Map(Object.entries({
     'Camera': 'Cámara',
     'Gateway': 'Pasarela',
     'Engine 2': 'Motor 2',
+    'Front radar': 'Radar delantero',
+    'Assist sensors': 'Sensores de asistencia',
     'Stability control': 'Control de estabilidad',
     'Steering': 'Dirección',
     'Transfer case': 'Caja de transferencia',

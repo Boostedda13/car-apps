@@ -6,12 +6,9 @@ const { promisify } = require('util');
 const gunzip = promisify(require('zlib').gunzip);
 const { makeImage, dropImage } = require('./kit/record');
 
+const { FRAME_FILES } = require('../data/shift-encouragement');
+
 const SIZE = 384;
-// In ascending order from the configured start to the optimal shift RPM.
-const FRAME_FILES = [
-    '1.rgba.gz', '2.rgba.gz', '3.rgba.gz', '4.rgba.gz', '5.rgba.gz',
-    '6.rgba.gz', '7.rgba.gz', '8.rgba.gz', '9.rgba.gz', '10.rgba.gz',
-];
 // A previous Engine visit may still have a read or inflate finishing in libuv.
 let pendingRead;
 
