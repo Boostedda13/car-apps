@@ -65,6 +65,22 @@ test('Known body controller descriptions attach to the full code without an SGBD
     assert.match(all(0x21).codes[1].meaning, /front radar/);
 });
 
+test('each manual scan resolves a colliding transfer-case DTC against the identity from that scan', async (t) => {
+    const identities = new Map();
+    const { faults, all } = fixture(t, new Map([[0x19, dtcs(0x440105)]]), identities);
+    identities.set(0x19, Buffer.from('62f1500f1480', 'hex'));
+    await faults.start();
+    assert.match(all(0x19).codes[0].meaning, /calibration fault/);
+
+    identities.set(0x19, Buffer.from('62f1500f29e0', 'hex'));
+    await faults.start();
+    assert.match(all(0x19).codes[0].meaning, /internal monitor/);
+
+    identities.clear();
+    await faults.start();
+    assert.equal(all(0x19).codes[0].meaning, 'Description unavailable');
+});
+
 test('Private scoped folder tables prefer exact identity and the owner can override or import a text export', async (t) => {
     const { faults, requests, write, all } = fixture(t, new Map([
         [0x40, dtcs(0x123401, 0x123402, 0x123403, 0x123404)], [0x12, dtcs(0x123402, 0x123411, 0x123412)],

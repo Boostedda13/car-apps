@@ -20,6 +20,7 @@ SUITES = {
     ),
     "pp_engine_preview": (
         "overlays-connection.cjs", "shift-point-preview.cjs", "renderd-image.cjs", "fault-descriptions.cjs",
+        "fault-installed-catalog.cjs", "fault-screen.cjs", "fault-public-codes.cjs",
         "mhd-feedback.cjs", "mhd-startup.cjs",
     ),
 }

@@ -153,8 +153,14 @@ matching description. Use the affected car's address and SGBD index to
 verify any proposed description. A BMW fault number can have different
 meanings on different control units.
 
-PP DATA includes a small set of control-unit-specific summaries. To add
-coverage for a car, place a catalog you are authorized to use in the app's
+PP DATA includes control-unit-specific summaries. After a scan with faults, it
+also checks the registered installations of IterioDev Fault Codes and
+CauliflowerMossGrape Fault Scanner for readable diagnostic tables. It uses an
+identified variant or a definition scoped to the reporting ECU address.
+The owner's overrides take priority. The Store package contains the built-in
+definitions and reads separately supplied catalogs locally.
+
+To add coverage for a car, place a catalog you are authorized to use in the app's
 existing private `data` directory, alongside `pp-settings.json`. The next
 manual scan reads it. Use one of these layouts:
 
@@ -169,6 +175,35 @@ Here `AA` is the ECU address, `IIIIII` the SGBD index, and `DDDDDD` the
 six-digit DTC. Keep car exports, VINs, and private fault databases out of both
 repositories and the Store archives. A local catalog can include information
 the public app cannot distribute.
+
+### Test what the Fault Codes screen displays
+
+Run the packaged screen regressions and the catalog audit before publishing
+a fault-description change. The audit reads an independently obtained
+IterioDev Fault Codes 1.2.2 source package. It checks every mapped ECU
+identity and its DTCs through the production scan, module selection,
+pagination and rendering code. It also checks address-level overrides
+without an identity reply. The same numeric DTC can therefore appear in
+multiple audit rows. [Reference package](https://github.com/IterioDev/car-apps/tree/7a460bda7968c686611cdcaaaa0db287e31d888d/apps/iteriodev_dtcscan)
+
+Set `pp_scanner_source` to the extracted reference directory containing
+`package.json`, `sgbd_index.json` and `texts/`. Set `pp_candidate` to the
+extracted PP DATA archive containing its `package/` and `src/`. Run both
+commands separately and record their results.
+
+```sh
+node tools/dev/verify-fault-catalog.cjs --standalone "$pp_scanner_source" "$pp_candidate"
+node tools/dev/verify-fault-catalog.cjs "$pp_scanner_source" "$pp_candidate"
+```
+
+The first run uses a clean installation. The second adds the original scanner
+to a simulated iDrive installation registry. The audit reports exact reference
+matches, other descriptions, missing meanings and rendering discrepancies.
+An unavailable description, a reserved code or an unspecified error cannot
+verify a diagnosis. Check separately worded summaries against their cited
+sources. A pass on the small bulletin or example scan does not establish full
+catalog coverage. Actual permissions and responding ECU identities must also
+be checked on the head unit.
 
 ## Build and validate a candidate
 

@@ -2,34 +2,41 @@
 
 const fs = require('fs');
 const path = require('path');
+const { promisify } = require('util');
 const MEANINGS = require('./fault-meanings');
+const PUBLIC_CODES = require('./fault-public-codes.json');
+const VARIANT_MEANINGS = require('./fault-variant-meanings');
 const { openPack } = require('./fault-pack');
 
 // Read optional descriptions only after a scan with faults. The cache lasts for that scan alone.
 const MAX_IMPORT_BYTES = 8 * 1024 * 1024;
 const VARIANT = /^[A-Za-z0-9_-]{1,64}$/;
+const open = promisify(fs.open);
+const close = promisify(fs.close);
+const fstat = promisify(fs.fstat);
+const read = promisify(fs.read);
 
-function readText(file) {
+async function readText(file, limit = MAX_IMPORT_BYTES, installed = false) {
     let fd;
     try {
-        fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
-        const info = fs.fstatSync(fd);
-        if (!info.isFile() || info.size > MAX_IMPORT_BYTES) return '';
+        fd = await open(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | (installed ? fs.constants.O_NOFOLLOW : 0));
+        const info = await fstat(fd);
+        if (!info.isFile() || info.size > limit) return '';
         const data = Buffer.alloc(info.size);
         for (let offset = 0; offset < data.length;) {
-            const length = fs.readSync(fd, data, offset, data.length - offset, offset);
+            const { bytesRead: length } = await read(fd, data, offset, data.length - offset, offset);
             if (!length) return '';
             offset += length;
         }
         return data.toString('utf8').replace(/^\uFEFF/, '');
-    } catch (error) { /* A private catalog is optional. */ }
-    finally { if (fd !== undefined) fs.closeSync(fd); }
+    } catch (error) { /* Missing or unreadable catalogs are optional. */ }
+    finally { if (fd !== undefined) await close(fd); }
     return '';
 }
 
-function readJson(file) {
+async function readJson(file, limit, installed) {
     try {
-        const data = JSON.parse(readText(file));
+        const data = JSON.parse(await readText(file, limit, installed));
         return data && typeof data === 'object' && !Array.isArray(data) ? data : null;
     }
     catch (error) { return null; }
@@ -48,10 +55,16 @@ function hexKey(value, width) {
 function displayText(text, limit = 700) {
     if (typeof text !== 'string') return '';
     const bounded = text.slice(0, limit).trim();
-    if (/^(?:no description|description unavailable)\b/i.test(bounded)) return '';
     return bounded.normalize('NFD').replace(/[\u0300-\u036F]/g, '').replace(/[\u2010-\u2015]/g, '-')
         .replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"').replace(/[^\x20-\x7E]/g, ' ')
         .replace(/ +/g, ' ').trim();
+}
+
+function descriptionText(text) {
+    const description = displayText(text);
+    if (/^(?:no description|description unavailable)\b/i.test(description) ||
+        /^(?:not available|n\/a|unknown|error|reserve(?:d)?(?: \d+)?|unused)[. ]*$/i.test(description)) return '';
+    return description;
 }
 
 function addressKey(key) {
@@ -86,69 +99,126 @@ function readExport(text) {
     return descriptions;
 }
 
-async function openCatalog(dataDirectory) {
-    const folder = path.join(dataDirectory, 'fault-texts');
-    const overrides = readJson(path.join(dataDirectory, 'fault-texts.json'));
-    const manualCodes = normalized(own(overrides, 'codes') || overrides, addressKey);
-    const modules = normalized(own(overrides, 'modules'), addressKey);
-    const carExport = readExport(readText(path.join(dataDirectory, 'fault-texts.txt')));
-    const packed = await openPack(folder + '.pack');
-    const indexFile = 'sgbd_index.json', namesFile = 'unit_names.json';
-    let index, names;
-    try {
-        const identityKey = (key) => addressKey(key.trim().replace(/\s+/, ':'));
-        index = Object.assign(normalized(packed && await packed.json(indexFile), identityKey),
-            normalized(readJson(path.join(folder, indexFile)), identityKey));
-        names = Object.assign(Object.create(null), packed && await packed.json(namesFile), readJson(path.join(folder, namesFile)));
-    } catch (error) {
-        if (packed) packed.close();
-        throw error;
-    }
-    const cache = new Map();
+// Resolve only the two supported installed package IDs. All reads use PP DATA's normal OAP UID.
+async function installedSource(oapRoot, id) {
+    const entry = await readJson(path.join(oapRoot, 'oap_12201', 'data', 'apps', id + '.json'), 65536, true);
+    const uid = own(entry, 'userId');
+    if (!Number.isInteger(uid) || uid < 12202 || uid >= 65534 ||
+        (own(entry, 'appId') !== undefined && entry.appId !== id)) return null;
+    const source = path.join(oapRoot, 'oap_' + uid, 'source');
+    const pkg = await readJson(path.join(source, 'package.json'), 65536, true);
+    return own(pkg, 'name') === id ? source : null;
+}
 
-    function table(relative, keyType) {
+const identityKey = (key) => addressKey(key.trim().replace(/\s+/, ':'));
+const dtcKey = (key) => hexKey(key, 6);
+
+async function openTables(folder, packed, iterio = false) {
+    const cache = new Map();
+    async function table(relative, keyType) {
+        if (!folder) return null;
         if (!cache.has(relative)) {
-            // Keep the current unit's tables without retaining every unit's loose catalog in RAM.
+            // Keep at most the current unit's loose tables in memory during the scan.
             if (cache.size >= 6) cache.delete(cache.keys().next().value);
-            cache.set(relative, normalized(readJson(path.join(folder, relative)), keyType));
+            cache.set(relative, normalized(await readJson(path.join(folder, relative),
+                iterio ? 1024 * 1024 : MAX_IMPORT_BYTES, iterio), keyType));
         }
         return cache.get(relative);
     }
 
-    async function meaning(relative, key, keyType, pick = displayText) {
-        return pick(table(relative, keyType)[key]) || (packed ? pick(await packed.get(relative, key)) : '');
+    async function metadata(relative, keys) {
+        const fromPack = packed && await packed.json(relative);
+        const loose = folder && await readJson(path.join(folder, relative), iterio ? 65536 : MAX_IMPORT_BYTES, iterio);
+        return Object.assign(normalized(fromPack, keys), normalized(loose, keys));
     }
 
-    const dtcKey = (key) => hexKey(key, 6);
-    async function variantText(variant, code) {
-        return await meaning('tables/variant/' + variant.toLowerCase() + '.json', code, dtcKey) ||
-            meaning('texts/' + variant + '.json', code, dtcKey);
+    async function meaning(relative, key, keyType, pick = descriptionText) {
+        return pick(own(await table(relative, keyType), key)) || (packed ? pick(await packed.get(relative, key)) : '');
     }
 
+    const index = await metadata('sgbd_index.json', identityKey);
+    const names = await metadata('unit_names.json', (key) => key);
+
+    function forUnit(addressHex, indexHex) {
+        const candidate = indexHex && index[addressHex + ':' + indexHex];
+        const variant = typeof candidate === 'string' && VARIANT.test(candidate) ? candidate : '';
+        const name = displayText(own(names, variant), 120);
+
+        async function describe(code) {
+            const key = addressHex + ':' + code;
+            // Iterio's maintained address/code exceptions take precedence over its variant text.
+            if (iterio) return await meaning('dtc_texts.json', key, addressKey) ||
+                (variant && await meaning('texts/' + variant + '.json', code, dtcKey));
+            if (variant) {
+                const text = await meaning('tables/variant/' + variant.toLowerCase() + '.json', code, dtcKey) ||
+                    await meaning('texts/' + variant + '.json', code, dtcKey);
+                if (text) return text;
+            }
+            return await meaning('dtc_texts.json', key, addressKey) ||
+                await meaning('tables/addr/' + addressHex + '.json', code, dtcKey) ||
+                meaning('code_texts.json', code, dtcKey, (row) => descriptionText(own(row, addressHex)));
+        }
+        return { name, describe };
+    }
+    return { forUnit };
+}
+
+async function openCatalog(dataDirectory) {
+    const folder = path.join(dataDirectory, 'fault-texts');
+    // In production data lives in <oap root>/oap_<PP UID>/data beside this app's source.
+    const home = path.dirname(dataDirectory);
+    const oapRoot = path.basename(dataDirectory) === 'data' && /^oap_\d+$/.test(path.basename(home)) ?
+        path.dirname(home) : '/var/opt/public/oap';
+    const [overrides, exportText, iterio, appKit] = await Promise.all([
+        readJson(path.join(dataDirectory, 'fault-texts.json')),
+        readText(path.join(dataDirectory, 'fault-texts.txt')),
+        installedSource(oapRoot, 'iteriodev_dtcscan'), installedSource(oapRoot, 'dtc_scanner'),
+    ]);
+    const manualCodes = normalized(own(overrides, 'codes') || overrides, addressKey);
+    const modules = normalized(own(overrides, 'modules'), addressKey);
+    const carExport = readExport(exportText);
+    const ownerPack = await openPack(folder + '.pack');
+    const scannerPack = appKit && await openPack(path.join(appKit, 'javascript', 'dtc_db.pack'), true);
+    function closeCatalog() {
+        if (ownerPack) ownerPack.close();
+        if (scannerPack) scannerPack.close();
+    }
+    let sources;
+    try {
+        sources = (await Promise.all([
+            openTables(folder, ownerPack),
+            iterio && openTables(iterio, null, true),
+            { forUnit(address, index) {
+                const codes = own(VARIANT_MEANINGS, address + ':' + index);
+                return { describe: (code) => own(codes, code) };
+            } },
+            scannerPack && openTables(null, scannerPack),
+        ])).filter(Boolean);
+    } catch (error) {
+        closeCatalog();
+        throw error;
+    }
     function forUnit(address, indexHex) {
         const addressHex = hexKey(address.toString(16), 2);
-        const identity = addressHex + ':' + indexHex;
-        const module = indexHex ? modules[identity] : null;
-        const candidate = indexHex ? index[identity] : null;
-        const variant = typeof candidate === 'string' && VARIANT.test(candidate) ? candidate : '';
+        const module = indexHex ? modules[addressHex + ':' + indexHex] : null;
         const moduleCodes = normalized(own(module, 'codes'), dtcKey);
-        const name = displayText(own(module, 'name'), 120) || displayText(own(names, variant), 120);
-
+        const catalogs = sources.map((source) => source.forUnit(addressHex, indexHex));
+        const named = catalogs.find((catalog) => catalog.name);
+        const name = displayText(own(module, 'name'), 120) || (named && named.name) || '';
         async function describe(code) {
             const codeKey = dtcKey(code);
             const key = addressHex + ':' + codeKey;
-            return displayText(moduleCodes[codeKey]) || displayText(manualCodes[key]) || displayText(carExport[key]) ||
-                (variant && await variantText(variant, codeKey)) ||
-                await meaning('dtc_texts.json', key, addressKey) ||
-                await meaning('tables/addr/' + addressHex + '.json', codeKey, dtcKey) ||
-                await meaning('code_texts.json', codeKey, dtcKey, (row) => displayText(own(row, addressHex))) ||
-                own(MEANINGS[address], codeKey) || 'Description unavailable';
+            const override = descriptionText(moduleCodes[codeKey]) || descriptionText(manualCodes[key]) || descriptionText(carExport[key]);
+            if (override) return override;
+            for (const catalog of catalogs) {
+                const text = await catalog.describe(codeKey);
+                if (text) return text;
+            }
+            return own(MEANINGS[address], codeKey) || own(PUBLIC_CODES, key) || 'Description unavailable';
         }
-
         return { name, describe };
     }
-
-    return { forUnit, close() { if (packed) packed.close(); } };
+    return { forUnit, close: closeCatalog };
 }
 
 module.exports = { openCatalog };

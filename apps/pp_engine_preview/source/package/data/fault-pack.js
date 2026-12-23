@@ -3,7 +3,7 @@
 const fs = require('fs');
 const zlib = require('zlib');
 
-// App Kit's MGUPACK1 format. Only open an explicitly supplied file in PP DATA's own directory.
+// App Kit's MGUPACK1 format, read from PP DATA's catalog or a verified scanner installation.
 const HEADER_BYTES = 12;
 const MAX_PART = 48 * 1024;
 const MAX_JSON = 320 * 1024;
@@ -45,7 +45,7 @@ async function readJson(fd, offset, length) {
     return json;
 }
 
-async function openPack(file) {
+async function openPack(file, installed = false) {
     let fd;
     function close() {
         if (fd === undefined) return;
@@ -54,7 +54,7 @@ async function openPack(file) {
     }
 
     try {
-        fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+        fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | (installed ? fs.constants.O_NOFOLLOW : 0));
         const info = fs.fstatSync(fd);
         const { size } = info;
         if (!info.isFile() || size > MAX_FILE || size < HEADER_BYTES) { close(); return null; }

@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "id": "pp_engine_preview",
-  "version": "0.2.51",
+  "version": "0.2.52",
   "tree": "package",
   "mguHmi": [
     "ID8"

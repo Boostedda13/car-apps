@@ -1,5 +1,17 @@
 # PP DATA handoff
 
+## PP DATA 0.2.52 fault description candidate
+
+The personal Store is on PP DATA 0.2.51 with Overlays 0.1.27. Hold 0.2.52 under the requested all-module coverage check. PP DATA’s UDS scan returns three DTC bytes and a status byte per fault. A separate software identity reply associates the code with the reporting ECU variant. Each manual scan now uses its own identity replies. For example, transfer-case fault `440105` denotes a calibration failure on software identity `0F1480` and a controller monitoring fault on `0F29E0`. A missing identity leaves this code unresolved.
+
+The candidate contains 161 address-and-code mappings and 21 additional identity-specific mappings, representing 141 distinct DTC numbers across 25 addresses. Original summaries and licensed fault titles were checked by module against the reference scanners and public BMW bulletins. BMW’s G80 bulletin identifies `80419A` and `8041A5` in the body controller. It reports that the lights can still work normally when those codes are stored. [BMW bulletin 63 08 21](https://static.nhtsa.gov/odi/tsbs/2023/MC-10239611-9999.pdf) · [Licensed diagnostic notes](https://github.com/sembsa/bmw-enet-diag/blob/4295cc10b80a3d8b5a7eeb8db32a8ef70dcb0f7c/data/known_codes.json)
+
+The screen audit uses the separately published IterioDev Fault Codes 1.2.2 catalog, which enumerates 574 software identities on 116 addresses. It tests a clean install and a simulated registered scanner installation. Every case exercises scan, module selection, code pagination and rendered descriptions. The companion and Store archives contain no vendor catalog. A real head-unit scan and cross-app read permissions have not been verified. [Audit instructions](WORKFLOW.md#test-what-the-fault-codes-screen-displays)
+
+The packaged 0.2.52 candidate was tested over 357,900 rendered ECU/identity/code rows. A clean installation returned a description on 1,851 rows and left 356,049 unresolved. With the IterioDev 1.2.2 catalog available, 357,848 rows matched its definitions and 52 entries had no usable meaning in the reference. Neither run found text attached to the wrong rendered row. These counts include the same numeric code on multiple ECU variants. The exhaustive standalone release check failed.
+
+## PP DATA 0.2.51
+
 PP DATA 0.2.51 retries startup map detection after a missed DME reply. Unselected MHD buttons have brighter outlines, and the status column sits to the right of Max Cooling. On the Spanish Engine screen, the bottom of Jomar’s name aligns with the bottom of the car image. PP DATA requires Overlays 0.1.27.
 
 ## MHD map readback and command feedback
@@ -17,7 +29,7 @@ Start RPM, Optimal shift point RPM, and stationary Simulate controls use
 that same eight-frame sequence.
 
 Fault Codes resolves text by ECU and diagnostic variant during a manual scan.
-The bundled table has 48 distinct DTCs across 10 ECU addresses. A coding-tool
+That release bundled 48 distinct DTCs across 10 ECU addresses. A coding-tool
 export or compatible local catalog supplies more coverage. Test an owner
 catalog on the target head unit and record the ECU address, SGBD index and
 DTC for any unresolved code. [Catalog formats](WORKFLOW.md#fault-description-catalogs)

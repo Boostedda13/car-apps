@@ -8,10 +8,12 @@ const { read: readData, write: writeData } = require('./storage');
 
 // ReadDTCInformation and status priority follow IterioDev Fault Codes 1.2.0.
 const UNITS = {
-    0x01: 'Airbag', 0x06: 'Camera', 0x10: 'Gateway', 0x12: 'Engine', 0x13: 'Engine 2',
-    0x18: 'Transmission', 0x21: 'Front radar', 0x23: 'Assist sensors', 0x29: 'Stability control', 0x30: 'Steering', 0x37: 'Audio',
-    0x38: 'Transfer case', 0x40: 'Body controller', 0x56: 'Roof', 0x5D: 'Driver assistance',
-    0x60: 'Instrument cluster', 0x61: 'Telematics', 0x63: 'Head unit', 0x64: 'Parking assistance',
+    0x01: 'Airbag', 0x06: 'Camera', 0x07: 'High-voltage battery', 0x10: 'Gateway', 0x12: 'Engine', 0x13: 'Engine 2',
+    0x14: 'Power electronics', 0x18: 'Transmission', 0x19: 'Transfer case', 0x21: 'Front radar',
+    0x23: 'Assist sensors', 0x29: 'Stability control', 0x30: 'Steering', 0x37: 'Audio',
+    0x38: 'Air suspension', 0x3A: 'Power electronics', 0x40: 'Body controller',
+    0x53: 'Left front seat pneumatics', 0x56: 'Roof', 0x59: 'Right front seat pneumatics', 0x5D: 'Driver assistance',
+    0x60: 'Instrument cluster', 0x61: 'Telematics', 0x63: 'Head unit', 0x64: 'Parking assistance', 0x6E: 'Passenger seat',
     0x76: 'Dampers', 0x78: 'Climate',
 };
 const UNITS_PER_PAGE = 6;
@@ -54,7 +56,6 @@ class Faults {
         this.historyFile = path.join(dataDirectory, 'pp-last-fault-scan.json');
         this.lastScan = undefined;
         this.blockReason = blockReason;
-        this.indices = new Map();
         this.operation = null;
         this.confirmation = null;
         this.rescan = null;
@@ -94,16 +95,14 @@ class Faults {
             const replies = await this.diagnostics.scanFaults(beforeSend);
             if (this.operation !== scan || !replies) return;
             const result = decodeScan(replies);
-            const newUnits = result.units.filter(({ address }) => !this.indices.has(address));
-            if (newUnits.length) {
+            if (result.units.length) {
                 this.status = { text: prefix + 'Identifying control units...', tone: 'info' };
                 try {
                     const identities = await this.diagnostics.identifyFaultUnits(beforeSend);
                     if (this.operation !== scan) return;
                     if (identities) {
-                        for (const { address } of newUnits) {
-                            const index = unitIndex(identities.get(address));
-                            if (index) this.indices.set(address, index);
+                        for (const unit of result.units) {
+                            unit.index = unitIndex(identities.get(unit.address));
                         }
                     }
                 } catch (error) {
@@ -203,7 +202,7 @@ class Faults {
         try {
             for (const unit of result.units) {
                 const { address } = unit;
-                const index = this.indices.get(address) || '';
+                const index = unit.index || '';
                 const descriptions = catalog.forUnit(address, index);
                 unit.name = descriptions.name || UNITS[address] || 'ECU';
                 unit.addressLabel = '0x' + hex(address);
