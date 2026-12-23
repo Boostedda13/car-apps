@@ -3,6 +3,9 @@ import hashlib
 import json
 from pathlib import Path
 import runpy
+import shutil
+import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -69,6 +72,7 @@ class StorePackageTest(unittest.TestCase):
                     self.assertIn(f"package/data/{module}", members)
                 self.assertIn(b"MIT License", archive.extractfile("package/data/fault-public-codes.LICENSE").read())
                 self.assertFalse(any("fault-texts" in name or "dtc_db" in name for name in members))
+                self.assertNotIn("package/data/fault-catalog.pack", members)
                 frames = {f"package/renderer/shift-artwork/{i}.rgba.gz" for i in range(1, 9)}
                 self.assertEqual({name for name in members if name.startswith("package/renderer/shift-artwork/")}, frames)
                 frame_hashes = set()
@@ -137,6 +141,55 @@ class StorePackageTest(unittest.TestCase):
                 self.assertEqual((tool_dir / entry["path"]).read_bytes(), (TOOL / entry["from"]).read_bytes())
             for entry in staged_tool["files"] + staged_tool["units"] + staged_tool["dropins"]:
                 self.assertGreater((tool_dir / entry["from"]).stat().st_size, 0)
+
+    def test_explicit_catalog_build_only_adds_data_to_pp_app(self):
+        pack_name = "package/data/fault-catalog.pack"
+        prepare = runpy.run_path(str(ROOT / "tools/dev/prepare-fault-catalog.py"))["catalog_bytes"]
+
+        with tempfile.TemporaryDirectory(prefix="pp-data-catalog-store-test-") as directory:
+            root = Path(directory)
+            tables, artifacts, store = root / "tables", root / "artifacts", root / "store"
+            (tables / "texts").mkdir(parents=True)
+            for name, records in {
+                "sgbd_index.json": {"0A 120001": "Example"},
+                "unit_names.json": {"Example": "Synthetic test unit"},
+                "dtc_texts.json": {"0A:AA0001": "Synthetic correction"},
+                "texts/Example.json": {"AA0001": "Synthetic definition"},
+            }.items():
+                (tables / name).write_text(json.dumps(records), encoding="utf-8")
+            (tables / "package.json").write_text('{"name":"test-scanner","main":"scanner.js"}')
+            (tables / "scanner.js").write_text("throw new Error('scanner code must never run');")
+
+            # A private pack left in a checkout must never leak into an ordinary build.
+            shadow = root / "checkout"
+            for folder in ("src", "package", "tools/pp-data-overlays", "tools/dev"):
+                shutil.copytree(ROOT / folder, shadow / folder)
+            shutil.copy2(ROOT / "mgu-app.json", shadow)
+            (shadow / pack_name).write_bytes(b"stale private catalog")
+            build_command = [sys.executable, str(shadow / "tools/pp-data-overlays/build.py"), "--out", str(artifacts)]
+            subprocess.run(build_command, check=True, capture_output=True, text=True)
+            app, companion = read_json(artifacts / "catalog.json")["components"]
+            archive_path = artifacts / app["artifact"]["name"]
+            with tarfile.open(archive_path, "r:gz") as archive:
+                baseline = {member.name: hashlib.sha256(archive.extractfile(member).read()).digest()
+                            for member in archive.getmembers()}
+                self.assertNotIn(pack_name, baseline)
+
+            subprocess.run(build_command + ["--repo-out", str(store), "--fault-catalog", str(tables)],
+                           check=True, capture_output=True, text=True)
+            bundled_app, bundled_tool = read_json(artifacts / "catalog.json")["components"]
+            self.assertEqual(bundled_tool, companion)
+            self.assertEqual(bundled_app["id"], app["id"])
+            self.assertEqual(bundled_app["requires"], app["requires"])
+            staged = store / "apps" / app["id"] / bundled_app["artifact"]["name"]
+            self.assertEqual(staged.read_bytes(), archive_path.read_bytes())
+            self.assertEqual(hashlib.sha256(staged.read_bytes()).hexdigest(), bundled_app["artifact"]["sha256"])
+            with tarfile.open(staged, "r:gz") as archive:
+                self.assertEqual(archive.getmember(pack_name).mode, 0o644)
+                self.assertEqual(archive.extractfile(pack_name).read(), prepare(tables))
+                remaining = {member.name: hashlib.sha256(archive.extractfile(member).read()).digest()
+                             for member in archive.getmembers() if member.name != pack_name}
+                self.assertEqual(remaining, baseline)
 
 
 if __name__ == "__main__":

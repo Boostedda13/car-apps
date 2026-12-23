@@ -7,6 +7,7 @@ from hashlib import sha256
 from io import BytesIO
 import json
 from pathlib import Path
+import runpy
 import shutil
 import tarfile
 
@@ -77,7 +78,8 @@ def app_payload(app):
     entries = {"mgu-app.json": (payload(ROOT / "mgu-app.json"), 0o644)}
     for directory in (ROOT / "src", package):
         for file in directory.rglob("*"):
-            if not file.is_dir():
+            # A developer's local validation catalog must only enter explicitly selected builds.
+            if not file.is_dir() and file != package / "data/fault-catalog.pack":
                 entries[file.relative_to(ROOT).as_posix()] = (payload(file), 0o644)
     if any("/node_modules/" in file or file.endswith("/javascript/app.js") for file in entries):
         raise ValueError("The PP DATA source package must leave the BMW SDK to the head unit")
@@ -134,10 +136,13 @@ def stage_repo(out, app_component, tool, release):
     (out / "mgu-repo.json").write_bytes(json_bytes(repo))
 
 
-def build(out, repo_out=None):
+def build(out, repo_out=None, fault_catalog=None):
     app = read_json(ROOT / "mgu-app.json")
     tool = read_json(TOOL / "component.json")
     app_entries, icon_name, icon, app_requires = app_payload(app)
+    if fault_catalog is not None:
+        converter = runpy.run_path(str(ROOT / "tools/dev/prepare-fault-catalog.py"))
+        app_entries["package/data/fault-catalog.pack"] = (converter["catalog_bytes"](fault_catalog), 0o644)
     tool_entries = tool_payload(tool)
     out.mkdir(parents=True, exist_ok=True)
     app_archive = pack(out / f'{app["id"]}@{app["version"]}.tgz', app_entries)
@@ -165,5 +170,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True, help="Directory for the two artifacts and the Store catalog")
     parser.add_argument("--repo-out", type=Path, help="Separate directory for a branch-source release tree")
+    parser.add_argument("--fault-catalog", type=Path,
+                        help="Include ECU definitions from a data-only catalog directory in the PP DATA app")
     args = parser.parse_args()
-    build(args.out, args.repo_out)
+    build(args.out, args.repo_out, args.fault_catalog)

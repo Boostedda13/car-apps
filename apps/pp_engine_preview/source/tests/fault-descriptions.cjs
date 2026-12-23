@@ -21,6 +21,7 @@ function fixture(t, replies, identities) {
         const destination = path.join(directory, file);
         fs.mkdirSync(path.dirname(destination), { recursive: true });
         fs.writeFileSync(destination, data);
+        return destination;
     }
     function all(address) {
         faults.action('fault-unit:' + address);
@@ -124,6 +125,35 @@ test('Private packed tables load only relevant sections and leave unknown or ove
     await faults.start();
     assert.equal(all(0x40).codes[0].meaning, 'Description unavailable');
     assert.equal(all(0x61).codes[0].meaning, 'Description unavailable');
+});
+
+test('A catalog in the app serves the right ECU without a scanner and preserves owner overrides', async (t) => {
+    const code = 0x123401;
+    const identity = Buffer.from('62f15000abcd', 'hex');
+    const { faults, write, all } = fixture(t,
+        new Map([[0x40, dtcs(code, 0x123402)], [0x61, dtcs(code)], [0x19, dtcs(code)]]),
+        new Map([[0x40, identity], [0x61, identity]]));
+    const packaged = write('test-resource.pack', pack({
+        'pp_catalog.json': { schema: 1, precedence: 'addressOverridesFirst' },
+        'sgbd_index.json': { '40 00ABCD': 'Body', '61 00ABCD': 'Telematics' },
+        'texts/Body.json': { '123401': 'Body variant text', '123402': 'Second body fault' },
+        'texts/Telematics.json': { '123401': 'Telematics variant text' },
+        'dtc_texts.json': { '40:123401': 'Corrected body fault' },
+    }, {}));
+    const resource = path.resolve(__dirname, '../package/data/fault-catalog.pack');
+    const open = fs.openSync;
+    t.mock.method(fs, 'openSync', (file, flags) => open(file === resource ? packaged : file, flags));
+    await faults.start();
+    assert.deepEqual(all(0x40).codes.map((row) => row.meaning), ['Corrected body fault', 'Second body fault']);
+    assert.equal(all(0x61).codes[0].meaning, 'Telematics variant text');
+    assert.equal(all(0x19).codes[0].meaning, 'Description unavailable');
+
+    write('fault-texts.json', JSON.stringify({ codes: { '40:123401': 'Owner body fault' } }));
+    await faults.start();
+    assert.deepEqual(all(0x40).codes.map((row) => row.meaning), ['Owner body fault', 'Second body fault']);
+    fs.writeFileSync(packaged, 'bad pack');
+    await faults.start();
+    assert.deepEqual(all(0x40).codes.map((row) => row.meaning), ['Owner body fault', 'Description unavailable']);
 });
 
 test('Leaving Fault Codes during private catalog inflation retires the scan and closes its file', async (t) => {

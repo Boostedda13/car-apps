@@ -20,12 +20,13 @@ function expectedText(raw) {
         .replace(/[^\x20-\x7e]/g, ' ').replace(/ +/g, ' ').trim();
 }
 
-function installFixture(root, reference, standalone) {
+function installFixture(root, reference, mode, catalogPack) {
     const registry = path.join(root, 'oap_12201/data/apps');
     const source = path.join(root, 'oap_12277/source');
     const ppData = path.join(root, 'oap_12255/data');
     fs.mkdirSync(ppData, { recursive: true });
-    if (standalone) return ppData;
+    if (mode === 'private-pack') fs.copyFileSync(catalogPack, path.join(ppData, 'fault-texts.pack'));
+    if (mode !== 'scanner') return ppData;
     for (const folder of [registry, source]) fs.mkdirSync(folder, { recursive: true });
     fs.writeFileSync(path.join(registry, scanner + '.json'), JSON.stringify({ appId: scanner, userId: 12277 }));
     for (const file of ['package.json', 'dtc_texts.json', 'sgbd_index.json', 'unit_names.json', 'texts']) {
@@ -91,9 +92,11 @@ async function checkUnit(Faults, ppData, unit, picture, report) {
             const meaning = row.meaning || '';
             const matches = drawn === meaning ||
                 (drawn.endsWith('…') && drawn.length > 1 && meaning.startsWith(drawn.slice(0, -1)));
-            if (!expectedText(meaning)) report.unavailable++;
-            else if (!matches) report.drawFailures++;
-            else if (expected !== meaning) report.different++;
+            if (!matches || !drawn) report.drawFailures++;
+            else if (meaning === 'Description unavailable') {
+                report.unavailable++;
+                if (!expected) continue;
+            } else if (expected !== meaning) report.different++;
             else { report.exact++; continue; }
             if (report.examples.length < 10) report.examples.push(key);
         }
@@ -104,9 +107,17 @@ async function checkUnit(Faults, ppData, unit, picture, report) {
     assert.equal(seen.size, codes.length, 'not every DTC appeared in the page sequence for ' + unit.variant);
 }
 
-async function verify(reference, runtime, standalone) {
+async function verify(reference, runtime, mode, catalogPack) {
     const manifest = json(path.join(reference, 'package.json'));
     assert.equal(manifest.name, scanner);
+    const verifyAvailable = mode === 'private-pack' || mode === 'bundled';
+    if (verifyAvailable) assert.equal(manifest.version, '1.2.2', 'data-only acceptance requires the pinned 1.2.2 reference');
+    const bundledPack = path.join(runtime, 'package/data/fault-catalog.pack');
+    if (mode === 'bundled') {
+        assert(fs.statSync(bundledPack).isFile(), 'packaged PP DATA runtime must contain its catalog');
+    } else if (mode === 'private-pack' || mode === 'standalone') {
+        assert(!fs.existsSync(bundledPack), 'use a pack-free runtime to isolate this installation layout');
+    }
     const identities = json(path.join(reference, 'sgbd_index.json'));
     const variants = new Set(Object.values(identities));
     // Catch variants present on disk which no longer have any address+index in the reference mapping.
@@ -147,7 +158,8 @@ async function verify(reference, runtime, standalone) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pp-fault-catalog-'));
     const report = { rows: 0, exact: 0, unavailable: 0, different: 0, drawFailures: 0, examples: [], gaps: [] };
     try {
-        const ppData = installFixture(root, reference, standalone);
+        const ppData = installFixture(root, reference, mode, catalogPack);
+        if (mode !== 'scanner') assert.deepEqual(fs.readdirSync(root), ['oap_12255'], 'unexpected peer installation');
         for (const unit of referenceUnits(reference, identities, overrides)) await checkUnit(Faults, ppData, unit, picture, report);
     } finally {
         fs.rmSync(root, { recursive: true, force: true });
@@ -155,24 +167,37 @@ async function verify(reference, runtime, standalone) {
     const addresses = new Set(Object.keys(identities).map((key) => key.slice(0, 2)).concat([...overrides.keys()]));
     console.log('Reference ' + scanner + '@' + manifest.version + ', ' + variants.size + ' variants, ' +
         Object.keys(identities).length + ' identities, ' + addresses.size + ' addresses, ' + Object.keys(records).length + ' address overrides.');
-    console.log((standalone ? 'Standalone PP DATA' : 'PP DATA with installed reference scanner') + ': ' +
+    const label = { standalone: 'Standalone PP DATA', scanner: 'PP DATA with installed reference scanner',
+        'private-pack': 'PP DATA with private catalog only', bundled: 'PP DATA with packaged catalog only' }[mode];
+    console.log(label + ': ' +
         report.exact + ' exact rendered definitions, ' + report.different + ' other non-placeholder descriptions, ' +
         report.unavailable + ' unavailable, ' + report.drawFailures + ' renderer mismatches, ' + report.rows + ' total rows.');
     console.log(report.gaps.length + ' reference rows have no usable definition.');
     if (report.examples.length) console.error('First mismatches (address/index/variant/code):\n' + report.examples.join('\n'));
     if (report.gaps.length) console.error('No verified reference definition (address/index/variant/code):\n' + report.gaps.join('\n'));
+    if (verifyAvailable) {
+        assert.equal(report.rows, 357900, 'wrong number of pinned reference rows');
+        assert.equal(report.gaps.length, 52, 'wrong number of unsupported reference rows');
+        assert.equal(report.drawFailures, 0, 'rendered result does not match its view');
+        assert.equal(report.different, 0, 'incorrect description or invented meaning for an unsupported row');
+        assert.equal(report.unavailable, 52, 'defined fault did not show its description');
+        assert.equal(report.exact, 357848, 'missing verified reference definition');
+        return;
+    }
     if (report.exact !== report.rows || report.gaps.length) throw new Error('Fault catalog coverage is incomplete. Release blocked.');
 }
 
 const args = process.argv.slice(2);
-const standalone = args.includes('--standalone');
-const locations = args.filter((arg) => arg !== '--standalone');
-const [reference, runtime] = locations;
-if (!reference || locations.length > 2 || locations.some((value) => value.startsWith('--'))) {
-    console.error('Usage: node tools/dev/verify-fault-catalog.cjs [--standalone] <IterioDev scanner package directory> [PP DATA app root]');
+const option = args[0] && args[0].startsWith('--') ? args.shift() : '';
+const mode = { '': 'scanner', '--standalone': 'standalone', '--catalog-pack': 'private-pack', '--bundled': 'bundled' }[option];
+const catalogPack = mode === 'private-pack' ? args.shift() : null;
+const [reference, runtime] = args;
+if (!mode || !reference || args.length > 2 || args.some((value) => value.startsWith('--')) ||
+    (mode === 'private-pack' && (!catalogPack || catalogPack.startsWith('--')))) {
+    console.error('Usage: node tools/dev/verify-fault-catalog.cjs [--standalone | --catalog-pack <file> | --bundled] <IterioDev scanner package directory> [PP DATA app root]');
     process.exitCode = 2;
 } else {
-    verify(path.resolve(reference), runtime ? path.resolve(runtime) : path.resolve(__dirname, '../..'), standalone).catch((error) => {
+    verify(path.resolve(reference), runtime ? path.resolve(runtime) : path.resolve(__dirname, '../..'), mode, catalogPack).catch((error) => {
         console.error(error.message);
         process.exitCode = 1;
     });

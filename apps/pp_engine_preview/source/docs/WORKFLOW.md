@@ -33,6 +33,7 @@ The commands below start in `car-apps/apps/pp_engine_preview/source` unless spec
 ```sh
 node --test tests/*.cjs
 python3 -B tests/test_store_package.py
+python3 -B tests/test_prepare_fault_catalog.py
 python3 -B tools/dev/replay-regressions.py
 git diff --check
 ```
@@ -153,12 +154,31 @@ matching description. Use the affected car's address and SGBD index to
 verify any proposed description. A BMW fault number can have different
 meanings on different control units.
 
-PP DATA includes control-unit-specific summaries. After a scan with faults, it
-also checks the registered installations of IterioDev Fault Codes and
-CauliflowerMossGrape Fault Scanner for readable diagnostic tables. It uses an
-identified variant or a definition scoped to the reporting ECU address.
-The owner's overrides take priority. The Store package contains the built-in
-definitions and reads separately supplied catalogs locally.
+PP DATA can carry a read-only offline catalog in its own app package. On the
+car, the next manual Fault Codes scan uses it with an empty private data
+directory and no other scanner installed. The owner's local definitions take
+priority over the packaged catalog. Within a catalog built by PP DATA,
+address-and-code corrections take priority over variant entries. A matching
+software identity selects the variant table. When no identity is available,
+the app uses only address-scoped definitions. The app can also read catalog
+files from supported scanners already installed on the car.
+
+To include a catalog in a PP DATA build, set `pp_catalog_dir` to your
+authorized directory containing `sgbd_index.json`, `unit_names.json`,
+`texts/<variant>.json` and optionally `dtc_texts.json`. The builder
+checks the tables and wraps them as `package/data/fault-catalog.pack` inside
+the PP DATA app archive. The overlay companion and install dependencies stay
+the same. Use the generated `artifacts/` with the normal MGU Store USB flow.
+
+```sh
+pp_release_dir=$(mktemp -d)
+python3 -B tools/pp-data-overlays/build.py --fault-catalog "$pp_catalog_dir" \
+  --out "$pp_release_dir/artifacts" --repo-out "$pp_release_dir/store-stage"
+```
+
+A build without `--fault-catalog` carries the built-in list. A public Store
+build with supplemental tables requires distribution rights to the data.
+IterioDev's published license excludes BMW fault-code texts. [License](https://github.com/IterioDev/car-apps/blob/7a460bda7968c686611cdcaaaa0db287e31d888d/LICENSE.md#not-covered)
 
 To add coverage for a car, place a catalog you are authorized to use in the app's
 existing private `data` directory, alongside `pp-settings.json`. The next
@@ -169,7 +189,7 @@ manual scan reads it. Use one of these layouts:
 | `fault-texts.txt` | Coding-tool text export. Each ECU section starts with a header such as `/// Engine [12]` and has lines in the form `ABCDEF -> Description`. |
 | `fault-texts.json` | `codes` maps `AA:DDDDDD` to text. For an exact ECU variant, `modules` maps `AA:IIIIII` to an object with optional `name` and a `codes` map keyed by DTC. |
 | `fault-texts/` | Unpacked diagnostic catalog with `sgbd_index.json`, variant and address tables, and optional unit names and address overrides. |
-| `fault-texts.pack` | A compatible App Kit `MGUPACK1` diagnostic catalog supplied by the owner. |
+| `fault-texts.pack` | A compatible `MGUPACK1` diagnostic catalog supplied by the owner. Generate it with `python3 -B tools/dev/prepare-fault-catalog.py "$pp_catalog_dir" fault-texts.pack`. |
 
 Here `AA` is the ECU address, `IIIIII` the SGBD index, and `DDDDDD` the
 six-digit DTC. Keep car exports, VINs, and private fault databases out of both
@@ -188,22 +208,26 @@ multiple audit rows. [Reference package](https://github.com/IterioDev/car-apps/t
 
 Set `pp_scanner_source` to the extracted reference directory containing
 `package.json`, `sgbd_index.json` and `texts/`. Set `pp_candidate` to the
-extracted PP DATA archive containing its `package/` and `src/`. Run both
-commands separately and record their results.
+extracted PP DATA archive containing its `package/` and `src/`. For a release
+that promises the complete 1.2.2 descriptions, run this gate on the extracted
+artifact being shipped.
 
 ```sh
-node tools/dev/verify-fault-catalog.cjs --standalone "$pp_scanner_source" "$pp_candidate"
-node tools/dev/verify-fault-catalog.cjs "$pp_scanner_source" "$pp_candidate"
+node tools/dev/verify-fault-catalog.cjs --bundled "$pp_scanner_source" "$pp_candidate"
 ```
 
-The first run uses a clean installation. The second adds the original scanner
-to a simulated iDrive installation registry. The audit reports exact reference
-matches, other descriptions, missing meanings and rendering discrepancies.
-An unavailable description, a reserved code or an unspecified error cannot
-verify a diagnosis. Check separately worded summaries against their cited
-sources. A pass on the small bulletin or example scan does not establish full
-catalog coverage. Actual permissions and responding ECU identities must also
-be checked on the head unit.
+The gate pins the independent reference files by digest. It creates a fresh PP
+DATA home with empty user data and no scanner registry. It requires 357,848
+exact displayed definitions across 357,900 ECU/identity/code rows, with the 52
+undefined reference entries visibly marked unavailable and zero rendering
+mismatches. It fails on a missing bundle, wrong module text, or missing row.
+
+For a separately supplied private pack, run `--catalog-pack "$pp_private_pack"`
+in place of `--bundled` against an extracted app **without** a bundled pack.
+`--standalone` measures the built-in list alone. Running without a switch
+measures the optional installed scanner. The latter two diagnostics report
+unresolved reference rows and return failure for incomplete coverage.
+Vehicle checks still require an actual head unit and responding ECUs.
 
 ## Build and validate a candidate
 

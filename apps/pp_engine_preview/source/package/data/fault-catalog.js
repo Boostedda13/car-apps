@@ -138,6 +138,8 @@ async function openTables(folder, packed, iterio = false) {
 
     const index = await metadata('sgbd_index.json', identityKey);
     const names = await metadata('unit_names.json', (key) => key);
+    const profile = packed && await packed.json('pp_catalog.json');
+    const correctionsFirst = profile && profile.schema === 1 && profile.precedence === 'addressOverridesFirst';
 
     function forUnit(addressHex, indexHex) {
         const candidate = indexHex && index[addressHex + ':' + indexHex];
@@ -149,12 +151,16 @@ async function openTables(folder, packed, iterio = false) {
             // Iterio's maintained address/code exceptions take precedence over its variant text.
             if (iterio) return await meaning('dtc_texts.json', key, addressKey) ||
                 (variant && await meaning('texts/' + variant + '.json', code, dtcKey));
+            if (correctionsFirst) {
+                const correction = await meaning('dtc_texts.json', key, addressKey);
+                if (correction) return correction;
+            }
             if (variant) {
                 const text = await meaning('tables/variant/' + variant.toLowerCase() + '.json', code, dtcKey) ||
                     await meaning('texts/' + variant + '.json', code, dtcKey);
                 if (text) return text;
             }
-            return await meaning('dtc_texts.json', key, addressKey) ||
+            return (!correctionsFirst && await meaning('dtc_texts.json', key, addressKey)) ||
                 await meaning('tables/addr/' + addressHex + '.json', code, dtcKey) ||
                 meaning('code_texts.json', code, dtcKey, (row) => descriptionText(own(row, addressHex)));
         }
@@ -178,15 +184,18 @@ async function openCatalog(dataDirectory) {
     const modules = normalized(own(overrides, 'modules'), addressKey);
     const carExport = readExport(exportText);
     const ownerPack = await openPack(folder + '.pack');
+    const bundledPack = await openPack(path.join(__dirname, 'fault-catalog.pack'));
     const scannerPack = appKit && await openPack(path.join(appKit, 'javascript', 'dtc_db.pack'), true);
     function closeCatalog() {
         if (ownerPack) ownerPack.close();
+        if (bundledPack) bundledPack.close();
         if (scannerPack) scannerPack.close();
     }
     let sources;
     try {
         sources = (await Promise.all([
             openTables(folder, ownerPack),
+            bundledPack && openTables(null, bundledPack),
             iterio && openTables(iterio, null, true),
             { forUnit(address, index) {
                 const codes = own(VARIANT_MEANINGS, address + ':' + index);
