@@ -35,7 +35,7 @@
  *   link.cancel()                                // drop queued work and stop collecting fault scan replies
  */
 const EventEmitter = require('events');
-const { Diag, hex, NRC, ALL, replyTo } = require('./diag');
+const { Diag, TasuRefusal, hex, NRC, ALL, replyTo } = require('./diag');
 
 const READ = Object.freeze({ 0x22: 'ReadDataByIdentifier', 0x19: 'ReadDTCInformation', 0x01: 'OBD current data', 0x09: 'OBD vehicle information' });
 const MAX_DIDS = 8;                   // identifiers in one 22 request
@@ -142,20 +142,42 @@ class ReadOnlyDiag {
         this.faultSignal = null;
     }
 
-    scanFaults(beforeSend, onReport) {
-        return this.faultRequest(0x19, FAULTS, beforeSend, onReport);
+    scanFaults(beforeSend, onReport, onBusy) {
+        return this.faultRequest(0x19, FAULTS, beforeSend, onReport, onBusy);
     }
 
-    identifyFaultUnits(beforeSend, onReport) {
-        return this.faultRequest(0x22, DISCOVER, beforeSend, onReport);
+    identifyFaultUnits(beforeSend, onReport, onBusy) {
+        return this.faultRequest(0x22, DISCOVER, beforeSend, onReport, onBusy);
     }
 
-    faultRequest(sid, data, beforeSend, onReport) {
+    faultRequest(sid, data, beforeSend, onReport, onBusy) {
         try { check(ALL, sid, data, true); } catch (e) { return this.blocked(e); }
-        return this.queueFault(beforeSend, (diag, opts) => {
+        return this.queueFault(beforeSend, async (diag, opts) => {
             opts.collectDtcReports = sid === 0x19;
             opts.onReport = onReport;
-            return diag.functional(sid, data, opts);
+            // TASU may still own the discovery broadcast when we request DTCs.
+            // End each refused collection before waiting so unrelated replies
+            // cannot enter this scan. Never repeat an accepted request or clear.
+            const generation = this.gen;
+            for (let attempt = 0; generation === this.gen; attempt++) {
+                try {
+                    return await diag.functional(sid, data, opts);
+                } catch (error) {
+                    if (generation !== this.gen) return;
+                    if (!(error instanceof TasuRefusal) || !error.busy || attempt >= 4) throw error;
+                    diag.busy++;
+                    if (onBusy) onBusy();
+                    await new Promise((resolve) => {
+                        const finish = () => {
+                            clearTimeout(timer);
+                            opts.signal.removeListener('cancel', finish);
+                            resolve();
+                        };
+                        const timer = setTimeout(finish, 1000 * (attempt + 1));
+                        opts.signal.once('cancel', finish);
+                    });
+                }
+            }
         });
     }
 

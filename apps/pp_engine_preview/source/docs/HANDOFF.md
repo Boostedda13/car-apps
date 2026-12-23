@@ -1,5 +1,11 @@
 # PP DATA handoff
 
+## PP DATA 0.2.57 fault scan retries
+
+The header uses **Ready to scan** only when the Scan button is available and there is no other status. The previous build could show readiness beside a failed scan. Temporary TASU refusals during discovery or fault reading now retry the refused request after 1, 2, 3 and 4 seconds. Each retry rechecks foreground eligibility. Leaving the page cancels the wait. Accepted requests, permanent refusals and clear commands receive no automatic retry. The screen distinguishes a busy service, a refused request, an unavailable service and a description lookup failure.
+
+On Node 8.16.2 the Store-built app read the simulated DME after an initial temporary refusal, resolved 12B304, and counted one confirmed fault alongside an incomplete monitor. The physical vehicle's original refusal reason remains unknown. [Scan regression cases](../tests/fault-live-scan.cjs)
+
 ## PP DATA 0.2.56 iDrive launch
 
 PP DATA now retains a tile tap during initialization and reads the launch UUID after acknowledging the SDK. An explicit foreground launch can open the registered Engine state directly if the loading window expires with `INVALID_UUID`. A dismissal cancels that recovery. The optional dial editor and active status response can complete independently. [Upstream launch behavior](https://github.com/robertnisipeanu/mgu-store/blob/8ce0caf70da1b34b8d794b99980497245caf7d90/apps/robertn_store/src/store.js#L2045-L2065)

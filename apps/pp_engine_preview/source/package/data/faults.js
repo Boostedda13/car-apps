@@ -2,7 +2,7 @@
 
 const path = require('path');
 const { FAULTS } = require('./kit/readonly-diag');
-const { hex, mergeDtcReport, statusInfo } = require('./kit/diag');
+const { TasuRefusal, hex, mergeDtcReport, statusInfo } = require('./kit/diag');
 const { openCatalog } = require('./fault-catalog');
 const faultCountSummary = require('./fault-counts');
 const { read: readData, write: writeData } = require('./storage');
@@ -10,6 +10,14 @@ const { read: readData, write: writeData } = require('./storage');
 const UNITS = require('./fault-unit-names');
 const CODES_PER_PAGE = 4;
 const RESCAN_DELAY_MS = 1500;
+function scanFailure(error, phase) {
+    if (error.code === 'FAULT_OPERATION_BLOCKED') return 'Scan stopped · ' + error.message;
+    if (error instanceof TasuRefusal) return error.busy ?
+        'Diagnostic service busy · try again' : 'Diagnostic request refused · try again';
+    if (phase === 'describe') return 'Description lookup failed · try again';
+    return 'Diagnostic service unavailable · try again';
+}
+
 const IDLE = { text: '', tone: 'ready' };
 
 function faultRemark(address, code, meaning) {
@@ -128,6 +136,11 @@ class Faults {
         this.status = { text: prefix + 'Detecting control units...', tone: 'info' };
         this.onChange();
 
+        const onBusy = () => {
+            if (this.operation !== scan) return;
+            this.status = { text: prefix + 'Diagnostic service busy · retrying', tone: 'warning' };
+            this.onChange();
+        };
         const row = (address) => {
             if (!byAddress.has(address)) {
                 const unit = moduleRow(address);
@@ -158,7 +171,10 @@ class Faults {
         };
         try {
             try {
-                const identities = await this.diagnostics.identifyFaultUnits(() => this.requireReady(scan), identify);
+                const identities = await this.diagnostics.identifyFaultUnits(() => {
+                    this.requireReady(scan);
+                    this.status = { text: prefix + 'Detecting control units...', tone: 'info' };
+                }, identify, onBusy);
                 if (this.operation !== scan) return;
                 if (identities) for (const [address, reply] of identities) identify(address, reply);
             } catch (error) {
@@ -172,7 +188,7 @@ class Faults {
                 this.status = { text: prefix + 'Reading fault memory...', tone: 'info' };
                 for (const unit of units) unit.status = 'Reading...';
                 this.onChange();
-            }, receive);
+            }, receive, onBusy);
             if (this.operation !== scan) return;
             if (!replies) throw new Error('No fault scan result');
             for (const [address, reply] of replies) {
@@ -216,7 +232,7 @@ class Faults {
             if (this.operation === scan) {
                 this.stopLiveRows();
                 this.status = {
-                    text: prefix + (error.code === 'FAULT_OPERATION_BLOCKED' ? 'Scan stopped · ' + error.message : 'Scan unavailable · try again'),
+                    text: prefix + scanFailure(error, scan.phase),
                     tone: 'error',
                 };
                 if (error.code !== 'FAULT_OPERATION_BLOCKED') console.warn('PP DATA fault scan:', error.message);

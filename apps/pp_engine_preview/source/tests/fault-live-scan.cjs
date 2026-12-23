@@ -360,3 +360,90 @@ test('fractional DTC scrolling, four-row controls and live filter changes agree 
     finish(new Map());
     await second;
 });
+
+function busyScanner(t, verdicts) {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 10000 });
+    const requests = [];
+    let receive;
+    const diagnostics = new Diagnostics(async () => ({
+        sendTasuResponse: { subscribe(handler) { receive = handler; } },
+        async sendTasuRequest({ serviceID, udsData }) {
+            requests.push([serviceID, udsData.toString('hex')]);
+            const verdict = verdicts.shift();
+            if (verdict) return { TasuErrorEnum: verdict };
+            const reply = serviceID === 0x22 ? '62f1500f2426' : '5902ff12b3040800010050';
+            receive({ udsResponse: Buffer.from('000000000000120000' + reply, 'hex') });
+            return 'REQUEST_PENDING';
+        },
+    }));
+    const faults = new Faults(diagnostics, directory(t), () => null);
+    async function advance(...steps) {
+        for (const ms of steps) {
+            await new Promise(setImmediate);
+            t.mock.timers.tick(ms);
+        }
+        await new Promise(setImmediate);
+    }
+    return { faults, requests, diagnostics, advance };
+}
+
+test('a temporary refusal after discovery retries just the read and keeps one confirmed code', async (t) => {
+    const { faults, requests, advance } = busyScanner(t, [null, 'APP_REQUEST_TEMPORARILY_NOT_ACCEPTED', 'BUSY']);
+    const done = faults.start();
+    await advance(4001, 501);
+    assert.equal(faults.update(Date.now()).subtitle, 'Diagnostic service busy · retrying');
+    assert.equal(faults.update(Date.now()).faults.canScan, false);
+    await advance(1000, 2000, 4001);
+    await done;
+    assert.deepEqual(requests, [[34, 'f150'], [25, '02ff'], [25, '02ff'], [25, '02ff']]);
+    assert.equal(faults.result.count, 1);
+    assert.equal(faults.result.codeCount, 2);
+    assert.equal(faults.result.finished, true);
+});
+
+test('permanent refusal shows only the error, and a manual retry can succeed', async (t) => {
+    const { faults, requests, advance } = busyScanner(t, [null, 'APP_REQUEST_NOT_ALLOWED']);
+    const done = faults.start();
+    await advance(4001, 501);
+    await done;
+    const content = faults.update(Date.now());
+    assert.equal(content.faults.canScan, true);
+    const { ContentGrid } = require('../package/renderer/pages');
+    const grid = new ContentGrid(1);
+    const labels = [];
+    const draw = grid.recording.text.bind(grid.recording);
+    grid.recording.text = (text, ...args) => { labels.push(text); return draw(text, ...args); };
+    grid.update({ page: 'faults', pages: [], language: 'en', content });
+    assert(!labels.includes('Ready to scan'));
+    assert(labels.includes('Diagnostic request refused · try again'));
+    assert.equal(requests.length, 2);
+    const retry = faults.start();
+    await advance(501, 4001, 501, 4001);
+    await retry;
+    assert.equal(faults.result.read, 1);
+});
+
+test('leaving during a busy read cancels retries and a busy clear is never resent', async (t) => {
+    const { faults, diagnostics, requests, advance } = busyScanner(t, ['BUSY', 'BUSY']);
+    const done = faults.start();
+    await advance(100);
+    faults.cancel();
+    diagnostics.reset();
+    await advance(30000);
+    await done;
+    assert.equal(requests.length, 1);
+    await assert.rejects(diagnostics.clearFaults(0x12, () => {}), /BUSY/);
+    assert.deepEqual(requests, [[34, 'f150'], [20, 'ffffff']]);
+});
+
+test('persistent transport contention stops after four retries and leaves Scan enabled', async (t) => {
+    const { faults, requests, advance } = busyScanner(t, [null, ...Array(5).fill('BUSY')]);
+    const done = faults.start();
+    await advance(4001, 501, 1000, 2000, 3000, 4000);
+    await done;
+    const content = faults.update(Date.now());
+    assert.equal(content.subtitle, 'Diagnostic service busy · try again');
+    assert.equal(content.faults.canScan, true);
+    assert.equal(requests.length, 6);
+    assert.equal(faults.lastScan, null);
+});

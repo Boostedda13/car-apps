@@ -35,9 +35,14 @@ const NRC = {
     0x72: 'programming failure', 0x78: 'pending', 0x7E: 'not supported in session', 0x7F: 'not supported in session',
 };
 
+function transportBusy(verdict) {
+    return /TEMPORARILY_NOT_ACCEPTED|BUSY/i.test(verdict);
+}
+
 class TasuRefusal extends Error {
     constructor(verdict) {
         super('transport refused: ' + verdict);
+        this.busy = transportBusy(verdict);
     }
 }
 
@@ -95,7 +100,7 @@ class Diag extends EventEmitter {
             }, callTimeoutMs);
             const v = r && typeof r === 'object' ? (r.TasuErrorEnum || Object.keys(r).map((k) => r[k]).find((x) => typeof x === 'string')) : r;
             const verdict = v === undefined ? 'NO_ERROR' : String(v);
-            if (!/TEMPORARILY_NOT_ACCEPTED|BUSY/i.test(verdict) || attempt >= maxRetries) return verdict;
+            if (!transportBusy(verdict) || attempt >= maxRetries) return verdict;
             this.busy++;
             if (this.busyLog) this.log.info('transport busy (' + verdict + '), retrying');
             await new Promise((res) => setTimeout(res, retryBaseMs * (attempt + 1)));

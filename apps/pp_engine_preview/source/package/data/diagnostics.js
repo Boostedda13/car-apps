@@ -69,9 +69,9 @@ class Diagnostics {
 
     get mhdMapReadyAt() { return this.link ? this.link.mhdMapReadyAt : 0; }
 
-    scanFaults(beforeSend, onReport) { return this.operation((link) => link.scanFaults(beforeSend, onReport)); }
+    scanFaults(beforeSend, onReport, onBusy) { return this.operation((link) => link.scanFaults(beforeSend, onReport, onBusy)); }
 
-    identifyFaultUnits(beforeSend, onReport) { return this.operation((link) => link.identifyFaultUnits(beforeSend, onReport)); }
+    identifyFaultUnits(beforeSend, onReport, onBusy) { return this.operation((link) => link.identifyFaultUnits(beforeSend, onReport, onBusy)); }
 
     clearFaults(target, beforeSend) { return this.operation((link) => link.clearFaults(target, beforeSend)); }
 

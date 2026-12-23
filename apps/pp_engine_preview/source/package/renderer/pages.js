@@ -503,10 +503,8 @@ class ContentGrid {
         const pageColor = PAGE_COLORS[view.page] || WHITE;
         if (content.faults) {
             const { canScan, statusTone, lastScan } = content.faults;
-            const ready = t('Ready to scan');
             const size = SIZE.label;
-            if (canScan) canvas.text(ready, GRID.x, 166, size, FAULT_TONES.ready.text);
-            const statusX = canScan ? GRID.x + canvas.textWidth(ready, size) + 40 : GRID.x;
+            const statusX = GRID.x;
             let history = '—';
             if (lastScan) {
                 const { at, count, modules, codeCount } = lastScan;
@@ -522,6 +520,7 @@ class ContentGrid {
             canvas.text(history, historyX, 166, historySize, WHITE, VALUE_FONT);
             const lastScanLabel = t('Last scan');
             canvas.text(lastScanLabel, labelX, 166, size, pageColor, { align: 'right' });
+            if (canScan && !content.subtitle) canvas.text(t('Ready to scan'), statusX, 166, size, FAULT_TONES.ready.text);
             if (content.subtitle) {
                 const width = labelX - canvas.textWidth(lastScanLabel, size) - statusX - 32;
                 canvas.text(fit(canvas, t(content.subtitle), width, size), statusX, 166, size, FAULT_TONES[statusTone].text);
