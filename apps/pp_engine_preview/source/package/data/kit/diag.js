@@ -140,6 +140,7 @@ class Diag extends EventEmitter {
                 const pending = f.uds[0] === 0x7F && f.uds[2] === 0x78;
                 if (opts.collectDtcReports) replies.set(f.ecu, mergeDtcReport(f.uds, data, previous));
                 else if (!pending || !previous) replies.set(f.ecu, f.uds);
+                if (opts.onReport) opts.onReport(f.ecu, replies.get(f.ecu));
                 if (opts.onReply && !pending) opts.onReply(f.ecu, replies.size);
                 kick(pending ? 10000 : idleMs);
             };
@@ -240,11 +241,12 @@ function mergeDtcReport(uds, params, report = { positive: false, incomplete: fal
         for (const record of parsed.dtcs) {
             if (record.status !== null || !report.dtcs.has(record.code)) report.dtcs.set(record.code, record);
         }
-    } else if (uds && uds[0] === 0x59 && uds[1] === params[0]) report.incomplete = true;
+    } else if (parsed.nrc != null && !report.positive && (parsed.nrc !== 0x78 || report.nrc == null)) report.nrc = parsed.nrc;
+    else if (uds && uds[0] === 0x59 && uds[1] === params[0]) report.incomplete = true;
     return report;
 }
 
-/** ISO 14229 supported DTC status bits -> badge, severity and short explanation. */
+/** ISO 14229 supported status bits, ordered by the strongest reported state. */
 function statusInfo(b) {
     if (b & 0x01) return { label: 'ACTIVE', sev: 'crit', state: 'active fault' };
     if (b & 0x80) return { label: 'WARNING LAMP', sev: 'crit', state: 'warning lamp requested' };

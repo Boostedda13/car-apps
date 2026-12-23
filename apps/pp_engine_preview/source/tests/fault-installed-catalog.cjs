@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
-const { deflateRawSync } = require('node:zlib');
+const pack = require('./support/fault-pack.cjs');
 const Faults = require('../package/data/faults');
 const { ContentGrid } = require('../package/renderer/pages');
 const { SIZE } = require('../package/renderer/theme');
@@ -16,22 +16,6 @@ const KIT = 'dtc_scanner';
 function write(file, data) {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, Buffer.isBuffer(data) ? data : JSON.stringify(data));
-}
-
-function pack(files) {
-    const header = Buffer.alloc(12);
-    header.write('MGUPACK1');
-    const index = { files: {}, split: {} };
-    let offset = 0;
-    const parts = Object.entries(files).map(([key, value]) => {
-        const bytes = deflateRawSync(JSON.stringify(value));
-        index.files[key] = [offset, bytes.length];
-        offset += bytes.length;
-        return bytes;
-    });
-    const directory = deflateRawSync(JSON.stringify(index));
-    header.writeUInt32LE(directory.length, 8);
-    return Buffer.concat([header, directory, ...parts]);
 }
 
 function car(t) {
@@ -129,7 +113,7 @@ test('owner and scanner labels keep the reported side, qualifiers and polarity o
         'left lamp controller - its output is not shorted to power',
         definitions[2], definitions[3],
     ]);
-    assert.deepEqual(paint(0x29), ['Stability control - confirmed fault']);
+    assert.deepEqual(paint(0x29), ['Description unavailable']);
     const verbose = 'Parking assistance ' + 'additional diagnostic channel '.repeat(12) +
         'left rear: signal not shorted to ground';
     write(path.join(data, 'fault-texts.json'), { codes: { '40:ABCD04': verbose } });

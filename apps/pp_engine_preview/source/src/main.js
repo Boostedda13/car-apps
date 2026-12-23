@@ -25,6 +25,7 @@ class EnginePage extends OnlineApp {
         this.rootVisible = false;
         this.focusTimer = null;
         this.rendererResume = null;
+        this.faultRepaint = null;
         this.fields = {};
         this.painting = false;
         this.dashboard = null;
@@ -79,7 +80,7 @@ class EnginePage extends OnlineApp {
             this.translator = require(path.join(SOURCE, 'data', 'language.js')).translator;
             this.features = new Features(connect, path.join(SOURCE, '..', 'data'),
                 (now, parked) => this.faultBlockReason(now, parked),
-                (coolingOn) => this.canAdjustMhd(coolingOn), { recover: true });
+                (coolingOn) => this.canAdjustMhd(coolingOn), { recover: true }, () => this.scheduleFaultRepaint());
             if (!this.features.settingsStore.resolved) {
                 const repaint = () => {
                     if (this.latest && this.isActive() && !this.focusTimer) this.paint(...this.latest);
@@ -363,6 +364,14 @@ class EnginePage extends OnlineApp {
         }, RENDERER_RESUME_MS);
     }
 
+    scheduleFaultRepaint() {
+        if (this.faultRepaint || this.faultBlockReason(Date.now(), false)) return;
+        this.faultRepaint = setTimeout(() => {
+            this.faultRepaint = null;
+            if (this.latest && !this.faultBlockReason(Date.now(), false)) this.paint(this.latest[0], Date.now());
+        }, 50);
+    }
+
     async paint(raw, now) {
         this.latest = [raw, now];
         if (this.focusTimer && this.features && this.features.overlays.open) return;
@@ -411,6 +420,8 @@ class EnginePage extends OnlineApp {
     }
 
     async stop() {
+        clearTimeout(this.faultRepaint);
+        this.faultRepaint = null;
         if (this.stopping) return;
         this.stopping = true;
         if (this.settingsRecovery) this.settingsRecovery.close();

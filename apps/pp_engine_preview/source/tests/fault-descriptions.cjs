@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
-const { deflateRawSync } = require('node:zlib');
+const pack = require('./support/fault-pack.cjs');
 const Faults = require('../package/data/faults');
 const { translator } = require('../package/data/language');
 const { ReadOnlyDiag, check } = require('../package/data/kit/readonly-diag');
@@ -26,6 +26,7 @@ function fixture(t, replies, identities) {
         return destination;
     }
     function all(address) {
+        if (!faults.showAllEntries) faults.action('toggle-entries');
         faults.action('fault-unit:' + address);
         return faults.view(Date.now(), null, null).faults;
     }
@@ -37,28 +38,12 @@ function dtcs(...codes) {
     return Buffer.from([0x59, 0x02, 0xFF, ...bytes]);
 }
 
-function pack(files, split) {
-    let offset = 0;
-    const index = { files: {}, split };
-    const sections = Object.entries(files).map(([name, value]) => {
-        const section = deflateRawSync(JSON.stringify(value));
-        index.files[name] = [offset, section.length];
-        offset += section.length;
-        return section;
-    });
-    const directory = deflateRawSync(JSON.stringify(index));
-    const header = Buffer.alloc(12);
-    header.write('MGUPACK1');
-    header.writeUInt32LE(directory.length, 8);
-    return Buffer.concat([header, directory, ...sections]);
-}
-
 test('Known body controller descriptions attach to the full code without an SGBD reply', async (t) => {
     const { faults, requests, all } = fixture(t, new Map([
         [0x40, dtcs(0x80411B, 0x8044FC, 0xEF1234)], [0x21, dtcs(0x8044FC, 0xD16DEC)],
     ]), new Map([[0x40, Uint8Array.from([0x62, 0xF1, 0x51, 0x12, 0x34, 0x56])]]));
     await faults.start();
-    assert.deepEqual(requests, ['scan', 'identify']);
+    assert.deepEqual(requests, ['identify', 'scan']);
     assert.equal(all(0x40).heading, 'Body controller · 0x40');
     assert.deepEqual(all(0x40).codes.map((entry) => entry.code), ['80411B', '8044FC', 'EF1234']);
     assert.match(all(0x40).codes[0].meaning, /antenna circuit/);
@@ -76,7 +61,9 @@ test('A truncated reply retains each complete DTC and never invents missing code
         [0xE9, Buffer.concat([dtcs(), Buffer.from('123456', 'hex')])],
     ]), new Map());
     await faults.start();
-    assert.equal(faults.result.count, 4);
+    assert.equal(faults.result.count, 2);
+    assert.equal(faults.result.codeCount, 4);
+    assert.equal(faults.result.otherCodes, 2);
     assert.equal(faults.result.incomplete, 4);
     const engine = all(0x12);
     assert.equal(engine.codes.length, 2);
@@ -85,8 +72,10 @@ test('A truncated reply retains each complete DTC and never invents missing code
     assert.equal(missingStatus.status, null);
     assert.equal(missingStatus.flag, '--');
     assert.deepEqual(all(0x40).codes.map((row) => row.code), ['8044FC']);
-    assert.equal(all(0xE9).codes[0].context, 'ECU 0xE9 - status unavailable');
-    assert(!faults.result.units.some((unit) => unit.address === 0x78));
+    assert.equal(all(0xE9).codes[0].label, 'STATUS UNKNOWN');
+    assert.equal(all(0xE9).codes[0].meaning, 'Description unavailable');
+    assert.equal(all(0x78).message, 'Incomplete reply');
+    assert.deepEqual(all(0x78).codes, []);
 });
 
 test('Agreed variant text fills in a missing identity without overriding an unfamiliar reported identity', async (t) => {
@@ -119,21 +108,12 @@ test('Unmapped faults report the actual ECU and supported UDS status without ass
         page = faults.view(Date.now(), null, null).faults;
     }
     assert(rows.every((row) => row.meaning === 'Description unavailable'));
-    assert.deepEqual(rows.map((row) => row.context), [
-        'Body controller - active fault', 'Body controller - warning lamp requested',
-        'Body controller - pending fault', 'Body controller - confirmed fault',
-        'Body controller - failed this cycle', 'Body controller - failed since clearing',
-        'Body controller - test incomplete since clearing', 'Body controller - test incomplete this cycle',
-        'Body controller - no supported status flags',
-    ]);
-    assert.deepEqual(all(0xE9).codes.map((row) => row.context), [
-        'ECU 0xE9 - confirmed fault', 'ECU 0xE9 - no supported status flags',
-    ]);
+    assert.deepEqual(all(0xE9).codes.map((row) => row.label), ['STORED', 'NO FLAGS']);
     assert.deepEqual(rows.map((row) => row.label), [
-        'ACTIVE', 'WARNING LAMP', 'PENDING', 'STORED', 'CYCLE FAIL', 'HISTORY', 'INCOMPLETE', 'INCOMPLETE', 'NO FLAGS',
+        'PENDING', 'STORED', 'ACTIVE', 'WARNING LAMP', 'CYCLE FAIL', 'HISTORY', 'INCOMPLETE', 'INCOMPLETE', 'NO FLAGS',
     ]);
-    assert.deepEqual(rows.map((row) => row.status), [0x01, 0x80, 0x04, 0x08, 0x02, 0x20, 0x10, 0x40, 0x00]);
-    assert.equal(translator('es')(rows[3].context), 'Módulo de carrocería - falla confirmada');
+    assert.deepEqual(rows.map((row) => row.status), [0x04, 0x08, 0x01, 0x80, 0x02, 0x20, 0x10, 0x40, 0x00]);
+    assert.equal(translator('es')(rows[3].meaning), 'Descripción no disponible');
 });
 
 test('manual scan collects every supported status and all unique DTCs in repeated ECU replies', async (t) => {
@@ -181,13 +161,16 @@ test('manual scan collects every supported status and all unique DTCs in repeate
     await faults.start();
     assert.equal(faults.result.read, 2);
     assert.equal(faults.result.incomplete, 1);
-    assert.equal(faults.result.count, 14);
+    assert.equal(faults.result.count, 3);
+    assert.equal(faults.result.incompleteTests, 2);
+    assert.equal(faults.result.otherCodes, 9);
+    assert.equal(faults.result.codeCount, 14);
     const page = all(0x18);
     faults.action('next');
     const rows = page.codes.concat(faults.view(Date.now(), null, null).faults.codes);
     assert.deepEqual(rows.map(({ code, label, flag }) => [code, label, flag]), [
-        ['EF0101', 'ACTIVE', '0x01'], ['EF0103', 'ACTIVE', '0x01'], ['EF0102', 'STORED', '0x09'],
-        ['EF0104', 'NO FLAGS', '0x01'], ['EF0105', 'HISTORY', '0x20'], ['EF0106', 'STATUS UNKNOWN', '--'],
+        ['EF0102', 'STORED', '0x09'], ['EF0101', 'ACTIVE', '0x01'], ['EF0103', 'ACTIVE', '0x01'],
+        ['EF0105', 'HISTORY', '0x20'], ['EF0104', 'NO FLAGS', '0x01'], ['EF0106', 'STATUS UNKNOWN', '--'],
     ]);
     assert.throws(() => check(0xDF, 0x19, [0x02, 0x0C], true), /read-only/);
     assert.throws(() => check(0xDF, 0x14, [0xFF, 0xFF, 0xFF], true), /read-only/);
@@ -197,10 +180,11 @@ test('an empty module reply and an incomplete scan are distinct on the results s
     const replies = new Map([[0x40, Buffer.from('5902ff', 'hex')]]);
     const { faults } = fixture(t, replies, new Map());
     await faults.start();
-    assert.equal(faults.view(Date.now(), null, null).faults.message, 'No codes reported by the responding modules');
+    assert.equal(faults.view(Date.now(), null, null).faults.message, 'No pending or confirmed faults');
     replies.set(0x61, Buffer.from('7f1931', 'hex'));
     await faults.start();
-    assert.equal(faults.view(Date.now(), null, null).faults.message, 'Scan incomplete. No codes in complete replies.');
+    faults.action('fault-unit:97');
+    assert.equal(faults.view(Date.now(), null, null).faults.message, 'Read refused (0x31)');
 });
 
 test('each manual scan resolves a colliding transfer-case DTC against the identity from that scan', async (t) => {
@@ -232,16 +216,16 @@ test('unlisted faults get the reporting unit family only at unambiguous addresse
     const identities = new Map();
     const { faults, write, all } = fixture(t, replies, identities);
     await faults.start();
-    for (const [address, name] of families) assert.equal(all(address).codes[0].context, name + ' - confirmed fault');
+    for (const [address, name] of families) assert.equal(all(address).heading, name + ' · 0x' + address.toString(16).toUpperCase().padStart(2, '0'));
     for (const address of ambiguous) {
-        assert.equal(all(address).codes[0].context, 'ECU 0x' + address.toString(16).toUpperCase() + ' - confirmed fault');
+        assert.equal(all(address).heading, 'ECU · 0x' + address.toString(16).toUpperCase());
     }
 
     // An exact identity supplied by the owner takes priority over a family or an ambiguous address.
     identities.set(0x38, Buffer.from('62f15000abcd', 'hex'));
     write('fault-texts.json', JSON.stringify({ modules: { '38:00ABCD': { name: 'Owner suspension controller' } } }));
     await faults.start();
-    assert.equal(all(0x38).codes[0].context, 'Owner suspension controller - confirmed fault');
+    assert.equal(all(0x38).heading, 'Owner suspension controller · 0x38 · 00ABCD');
 });
 
 test('Private scoped folder tables prefer exact identity and the owner can override or import a text export', async (t) => {
@@ -257,7 +241,7 @@ test('Private scoped folder tables prefer exact identity and the owner can overr
     write('fault-texts/dtc_texts.json', JSON.stringify({ '40:123403': 'Generic address DTC' }));
     write('fault-texts/code_texts.json', JSON.stringify({ '123411': { '12': 'Address-specific meaning' }, '123412': 'Unscoped global text' }));
     await faults.start();
-    assert.deepEqual(requests, ['scan', 'identify']);
+    assert.deepEqual(requests, ['identify', 'scan']);
     assert.equal(all(0x40).heading, 'Owner ECU · 0x40 · 00ABCD');
     assert.deepEqual(all(0x40).codes.map((entry) => entry.meaning), ['Owner revision text', 'Owner address text', 'Exact DTC variant', 'Legacy variant description']);
     assert.deepEqual(all(0x12).codes.map((entry) => entry.meaning), ['Owner DME resume', 'Address-specific meaning', 'Description unavailable']);
@@ -279,7 +263,7 @@ test('Private packed tables load only relevant sections and leave unknown or ove
     write('fault-texts/sgbd_index.json', JSON.stringify({ '61 00EEFF': 'ATM' }));
     write('fault-texts/tables/addr/61.json', JSON.stringify({ '123401': 'Description unavailable' }));
     await faults.start();
-    assert.deepEqual(requests, ['scan', 'identify']);
+    assert.deepEqual(requests, ['identify', 'scan']);
     assert.equal(all(0x40).heading, 'Packed module name · 0x40 · 00ABCD');
     assert.deepEqual(all(0x40).codes.map((entry) => entry.meaning), ['Scoped variant description']);
     assert.deepEqual(all(0x61).codes.map((entry) => entry.meaning), ['Same code, different unit', 'Description unavailable']);
@@ -340,8 +324,9 @@ test('Leaving Fault Codes during private catalog inflation retires the scan and 
     await faults.start();
     assert.ok(retired);
     assert.equal(files.size, 0);
-    assert.equal(faults.result, null);
-    assert.equal(all(0x40).codes.length, 0);
+    assert.equal(faults.result.finished, false);
+    assert.equal(all(0x40).codes.length, 1);
+    assert.equal(all(0x40).codes[0].meaning, 'Description unavailable');
     await faults.start();
     assert.equal(files.size, 0);
     assert.equal(all(0x40).codes[0].meaning, 'Private result');

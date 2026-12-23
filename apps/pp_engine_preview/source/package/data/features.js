@@ -67,9 +67,10 @@ function pressure(value, sae, digits) { return reading(value, 'bar', sae, digits
 
 class Features {
     constructor(connect, directory, faultBlockReason = () => ({ text: 'Open the Fault Codes tab', tone: 'warning' }),
-        canAdjustMhd = () => false, settingsOptions = {}) {
+        canAdjustMhd = () => false, settingsOptions = {}, onFaultChange) {
         this.diagnostics = new Diagnostics(connect);
-        this.faults = new Faults(this.diagnostics, directory, faultBlockReason);
+        this.faults = new Faults(this.diagnostics, directory, faultBlockReason, onFaultChange);
+        this.faultScanOnEntry = false;
         this.mhd = new Mhd(this.diagnostics, canAdjustMhd);
         this.settingsStore = new SettingsStore(path.join(directory, 'pp-settings.json'), settingsOptions,
             (document) => this.adoptSettings(document));
@@ -97,6 +98,8 @@ class Features {
         this.faults.cancel();
         this.mhd.leave();
         this.page = page;
+        this.faultScanOnEntry = page === 'faults';
+        if (this.faultScanOnEntry) this.faults.resetView();
         this.shiftEncouragement.reset();
         this.offset = 0;
         this.diagnostics.reset();
@@ -108,6 +111,8 @@ class Features {
     }
 
     pause(keepDialEdit = false) {
+        this.faultScanOnEntry = this.page === 'faults';
+        if (this.faultScanOnEntry) this.faults.resetView();
         this.shiftEncouragement.reset();
         if (!keepDialEdit) this.finishDialEdit(false);
         if (this.dialEdit && !this.dialEdit.shift && !this.settingsStore.resolved) this.settingsStore.savePending();
@@ -180,6 +185,7 @@ class Features {
     }
 
     cancelFaultOperation() {
+        if (this.faults.operation && this.faults.operation.kind === 'scan') this.faultScanOnEntry = true;
         if (this.faults.cancel()) this.diagnostics.reset();
     }
 
@@ -191,7 +197,11 @@ class Features {
 
     action(id, held) {
         if (id.indexOf('page:') === 0) { this.select(id.slice(5)); return; }
-        if (this.page === 'faults') { this.faults.action(id); return; }
+        if (this.page === 'faults') {
+            this.faults.action(id);
+            if (id === 'scan' && this.faults.operation) this.faultScanOnEntry = false;
+            return;
+        }
         if (this.page === 'engine' && this.display.mhdStrip && id.indexOf('mhd:') === 0) { this.mhd.action(id); return; }
         if (this.page === 'details' && (id === 'previous' || id === 'next')) {
             const offset = clamp(this.offset + (id === 'next' ? 1 : -1), 0, DETAIL_PAGES.length - 1);
@@ -494,7 +504,13 @@ class Features {
         if (this.page === 'fuel') frame.content = this.fuelPage(values, raw, now);
         if (this.page === 'transmission') frame.content = this.transmissionPage(sae, now);
         if (this.page === 'details') frame.content = this.detailsPage(now, raw, sae);
-        if (this.page === 'faults') frame.content = this.faults.update(now);
+        if (this.page === 'faults') {
+            if (this.faultScanOnEntry && this.faults.canStart(now, false)) {
+                this.faultScanOnEntry = false;
+                this.faults.start();
+            }
+            frame.content = this.faults.update(now);
+        }
         if (this.page === 'settings') {
             const edit = this.dialEdit;
             frame.content = this.overlays.open ? { overlays: this.overlays.view() } :

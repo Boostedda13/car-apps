@@ -120,15 +120,20 @@ def stage_repo(out, app_component, tool, release):
     (tool_root / "component.json").write_bytes(json_bytes(manifest))
     (tool_root / "README.md").write_bytes(payload(TOOL / "README.md"))
 
-    script = out / "tools" / "prebuilt.js"
-    script.parent.mkdir(parents=True, exist_ok=True)
-    script.write_text("// The source archive is already in the catalog. The Store builds it on the head unit.\n",
-                      encoding="utf-8")
+    scripts = out / "tools"
+    scripts.mkdir(parents=True, exist_ok=True)
+    for filename in ("store-fault-catalog.py", "prepare-fault-catalog.py"):
+        shutil.copyfile(ROOT / "tools/dev" / filename, scripts / filename)
     repo = {
         "schema": 1,
         "apps": {
             "path": "apps/*",
-            "build": {"node": "tools/prebuilt.js", "output": "{dir}/{id}@{version}.tgz"},
+            "build": {
+                "python": "tools/store-fault-catalog.py",
+                "args": ["{dir}/{id}@{version}.tgz"],
+                "shared": ["tools/prepare-fault-catalog.py"],
+                "network": [app_id],
+            },
             "uninstallable": True,
         },
         "tools": [{"id": tool["id"], "path": tool_path}],

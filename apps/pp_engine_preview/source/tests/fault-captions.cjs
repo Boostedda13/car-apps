@@ -95,8 +95,8 @@ test('unrelated overrides, other modules, unlisted codes and safety faults keep 
         '12:26F500': 'SCR catalyst - NOx efficiency not below threshold',
     });
     for (const [address, display] of [
-        [0x63, 'Auxiliary display - short circuit'], [0x40, 'Body controller - confirmed fault'],
-        [0x56, 'Roof - confirmed fault'], [0x01, 'Driver knee airbag - short to ground'],
+        [0x63, 'Auxiliary display - short circuit'], [0x40, 'Description unavailable'],
+        [0x56, 'Description unavailable'], [0x01, 'Driver knee airbag - short to ground'],
         [0x29, 'ABS supply - voltage too low'], [0x18, 'Catalytic converter - efficiency below threshold'],
         [0x12, 'SCR catalyst - NOx efficiency not below threshold'],
     ]) {
@@ -111,6 +111,8 @@ test('the catalyst caption belongs to the efficiency finding, including in Spani
     const faults = await scan(t, [[0x12, '180001', 0x01], [0x12, '26F500', 0x04]], {
         '12:180001': 'Catalytic converter efficiency test - battery voltage low',
     });
+    assert.deepEqual(paint(t, faults, 0x12).rows.map((row) => row.code), ['26F500']);
+    faults.action('toggle-entries');
     const { rows, words } = paint(t, faults, 0x12);
     const battery = rows.find((row) => row.code === '180001');
     const scr = rows.find((row) => row.code === '26F500');
@@ -138,6 +140,9 @@ test('a long valid catalyst diagnosis keeps both lines and a dim status keeps th
     assert.match(lines[0].text, /^Catalytic converter/);
     assert.match(lines[1].text, /efficiency below threshold$/);
     assert(!words.some((word) => jokes.has(word.text)));
+    assert.deepEqual(paint(t, faults, 0x56).rows, []);
+    assert.deepEqual(paint(t, faults, 0x63).rows, []);
+    faults.action('toggle-entries');
     for (const [address, meaning, badge] of [[0x56, 'Sunroof - system not normalised', 'INCOMPLETE'],
         [0x63, 'Head unit - reset', 'NO FLAGS']]) {
         const view = paint(t, faults, address);

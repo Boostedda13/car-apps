@@ -8,6 +8,7 @@ const ES = new Map(Object.entries({
     'Details': 'Detalles',
     'Fault Codes': 'Códigos de falla',
     'Fault codes': 'Códigos de falla',
+    '1 code': '1 código',
     'Settings': 'Ajustes',
     'Turn to adjust · Press to save · Left to cancel': 'Gira para ajustar · Pulsa para guardar · Izquierda para cancelar',
     "Overlays": "Superposiciones",
@@ -293,6 +294,10 @@ const ES = new Map(Object.entries({
     'ACTIVE': 'ACTIVO',
     'WARNING LAMP': 'TESTIGO',
     'PENDING': 'PENDIENTE',
+    'CONFIRMED': 'CONFIRMADA',
+    'All entries': 'Todas las entradas',
+    'Pending / confirmed': 'Pendientes / confirmadas',
+    'No pending or confirmed faults': 'Sin fallas pendientes ni confirmadas',
     'STORED': 'GUARDADO',
     'HISTORY': 'HISTÓRICO',
     'CYCLE FAIL': 'FALLA CICLO',
@@ -314,10 +319,23 @@ const ES = new Map(Object.entries({
     'The roof forgot where the sky is.': 'El techo se olvidó de dónde está el cielo.',
     'status unavailable': 'estado no disponible',
     'Confirm the vehicle is parked with the ignition on and engine off.': 'Confirma que el auto esté estacionado, con el contacto puesto y el motor apagado.',
-    'No codes reported by the responding modules': 'Los módulos que respondieron no informaron códigos',
-    'Scan incomplete. No codes in complete replies.': 'Escaneo incompleto. Sin códigos en las respuestas completas.',
+    'Detecting...': 'Detectando...',
+    'Detecting control units...': 'Detectando módulos...',
+    'Detected': 'Detectado',
+    'Identification pending': 'Identificación pendiente',
+    'Identity unavailable': 'Identificación no disponible',
+    'Reading...': 'Leyendo...',
+    'Response pending': 'Respuesta pendiente',
+    'Codes received': 'Códigos recibidos',
+    'No codes reported': 'Sin códigos informados',
+    'Incomplete reply': 'Respuesta incompleta',
+    'No fault response': 'Sin respuesta al escaneo',
+    'Checking descriptions...': 'Verificando descripciones...',
+    'Looking up description...': 'Buscando descripción...',
+    'Checked': 'Comprobado',
+    'Clear accepted': 'Borrado aceptado',
+    'Clear unconfirmed': 'Borrado sin confirmar',
     'Reading fault memory...': 'Leyendo la memoria de fallas...',
-    'Identifying control units...': 'Identificando las unidades de control...',
     'No control units answered': 'Ninguna unidad de control respondió',
     'check ignition': 'revisa el contacto',
     'Scan stopped': 'Escaneo detenido',
@@ -376,12 +394,16 @@ function spanish(text) {
     if ((match = /^Clutch ([A-E])$/.exec(text))) return 'Embrague ' + match[1];
     if ((match = /^(Below|Above) (\d+ .*)$/.exec(text))) return (match[1] === 'Below' ? 'Menos de ' : 'Más de ') + match[2];
     if ((match = /^(\d+) to (\d+ .*)$/.exec(text))) return match[1] + ' a ' + match[2];
-    if ((match = /^(\d+) (codes|modules read|incomplete|control units?)$/.exec(text))) {
+    if ((match = /^(\d+) (codes|modules read|faults?|incomplete tests?|other codes?|incomplete repl(?:y|ies)|incomplete|control units?)$/.exec(text))) {
         const labels = { codes: 'códigos', 'modules read': 'módulos leídos', incomplete: 'incompletos',
+            fault: 'falla', faults: 'fallas', 'incomplete test': 'prueba incompleta', 'incomplete tests': 'pruebas incompletas',
+            'other code': 'otro código', 'other codes': 'otros códigos', 'incomplete reply': 'respuesta incompleta',
+            'incomplete replies': 'respuestas incompletas',
             'control unit': 'unidad de control', 'control units': 'unidades de control' };
         return match[1] + ' ' + labels[match[2]];
     }
     if ((match = /^Clear accepted by (\d+) of (\d+) units$/.exec(text))) return 'Borrado aceptado por ' + match[1] + ' de ' + match[2] + ' unidades';
+    if ((match = /^Read refused \((0x[0-9A-F]{2})\)$/.exec(text))) return 'Lectura rechazada (' + match[1] + ')';
     if ((match = /^Clear fault memory on (.+)\?$/.exec(text))) return '¿Borrar la memoria de fallas de ' + spanish(match[1]) + '?';
     if ((match = /^Clearing (.*) (\(0x[\dA-F]+\))\.\.\.$/i.exec(text))) return 'Borrando ' + spanish(match[1]) + ' ' + match[2] + '...';
     if ((match = /^(.*) (\(0x[\dA-F]+\))$/i.exec(text))) return spanish(match[1]) + ' ' + match[2];

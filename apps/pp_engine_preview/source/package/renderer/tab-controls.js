@@ -1,6 +1,7 @@
 'use strict';
 
-const MAX_CONTROLS = 64;
+// One focus slot per UDS source byte, plus scan/clear actions, code navigation and the entry filter.
+const MAX_CONTROLS = 256 + 6;
 const PRESS_DEDUPE_MS = 150;
 
 function isFocused(value) {
@@ -11,6 +12,7 @@ function bindControls(rhmi, pages, options) {
     const { canNavigate, focus, select, canConfirm, confirm } = options;
     const buttons = new Map();
     const proxies = [];
+    let nextProxy = 0;
     let context;
     let mapped = '';
     let lastPress;
@@ -52,10 +54,6 @@ function bindControls(rhmi, pages, options) {
     }
 
     for (const [key] of pages) bind('TAB_' + key.toUpperCase(), { id: 'page:' + key });
-    for (let index = 0; index < MAX_CONTROLS; index++) {
-        const proxy = bind('CONTROL_' + index, null, true);
-        if (proxy) proxies.push(proxy);
-    }
     bind('DIAL_SAVE', { id: 'dial:save' }, false, true);
 
     rhmi.on('userEvent', (event) => {
@@ -84,7 +82,12 @@ function bindControls(rhmi, pages, options) {
         update(targets, nextContext, editAvailable) {
             const items = targets.filter(({ id, adjustment, knobOnly }) => !id.startsWith('page:') &&
                 (editAvailable ? !adjustment : !knobOnly));
-            items.sort((a, b) => (a.knobGroup || 0) - (b.knobGroup || 0) || a.y - b.y || a.x - b.x);
+            items.sort((a, b) => (a.knobGroup || 0) - (b.knobGroup || 0) ||
+                (a.knobOrder || 0) - (b.knobOrder || 0) || a.y - b.y || a.x - b.x);
+            while (nextProxy < items.length && nextProxy < MAX_CONTROLS) {
+                const proxy = bind('CONTROL_' + nextProxy++, null, true);
+                if (proxy) proxies.push(proxy);
+            }
             const changed = context !== nextContext;
             const next = items.map(({ id }) => id).join('\n');
             if (!changed && next === mapped) {

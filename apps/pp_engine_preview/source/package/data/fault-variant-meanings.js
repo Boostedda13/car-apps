@@ -13,7 +13,20 @@ const climateLin = Object.assign({}, ionizer, {
     E71459: 'EDH electric heater - AC-LIN status missing',
 });
 
+// D83BX7C0 is a diesel ECU. Its diagnostic data marks 000100 as an entry without an assigned fault.
+// The eight address/index routes and the entry are in json/variants/d83bx7c0.json of v1.2.0.
+// https://github.com/gediz/bmw-unified-db/releases/tag/v1.2.0
+const dieselDiagnosticEntry = { '000100': 'Diagnostic entry - no fault assigned' };
+
 module.exports = {
+    '12:0F1FE8': dieselDiagnosticEntry,
+    '12:0F1FF0': dieselDiagnosticEntry,
+    '12:0F1FF4': dieselDiagnosticEntry,
+    '12:0F1FF8': dieselDiagnosticEntry,
+    '12:0F2670': dieselDiagnosticEntry,
+    '12:0F2674': dieselDiagnosticEntry,
+    '12:0F2678': dieselDiagnosticEntry,
+    '12:0F267C': dieselDiagnosticEntry,
     // https://static.nhtsa.gov/odi/tsbs/2015/MC-10151404-9999.pdf
     '19:0F1480': {
         '440101': 'Transfer case - calculated service life reached',

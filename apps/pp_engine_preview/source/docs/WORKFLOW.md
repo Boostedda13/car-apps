@@ -62,6 +62,9 @@ Run `python3 -B tools/dev/replay-regressions.py` from the development source. It
 | Each four-level seat advances through all four levels and then switches Off while an earlier frame may await acknowledgement, with a full-length red line on the screen under the seat | Taps one through four must show that many separate red 24 × 8 px blocks, with the seat’s remaining blocks dark gray on a dark strip. Tap five must clear them all. No red may show between or beside the blocks, before the car answers a tap, or in the three seconds after Off. The strip is opaque while heat is on, while a seat’s heat request is with the car, and for 3.2 to 4.0 seconds after a tap or a change of level. The settled Off has alpha zero across the strip, so nothing else may draw there. Compare the composite on different scenes, including after a theme change. |
 | Saved M1 → SPORT works before standby, then the M Drive provider withdraws and returns | Restored state and a delayed callback issue zero button writes. The first fresh M1 sends one SPORT press and one NEUTRAL release, and the acknowledged display mode becomes SPORT. |
 | M1 and M2 are mapped to different modes, and the driver selects the other setup before the previous display change arrives | Delayed ROAD or SPORT feedback cannot override the latest selection in either direction. |
+| Head unit returns 110 diagnostic entries and roof returns 146, including monitors with `0x50` | Count and list only supported pending/confirmed indications by default. Preserve all entries and raw flags in All entries. Verify the totals and clear eligibility when a module reports monitors alone. |
+| Fault Codes opens, ECUs answer at different times, and the user scrolls or leaves during the read | Start once when the tab is visible. Show each incoming module, keep clean and refused rows, preserve selection across rescans, and ignore retired requests. Reach every module by touch and iDrive. Swipe the code pane across row boundaries, change direction and then use Previous or Next without moving the module list. |
+| Engine returns `12B304/0x23` and `000100/0x50` in the same response | Exclude both from the default results. In All entries, draw both exact numbers and flags, the rear O2 heater open circuit and the identity-scoped meaning or explicit unavailability of `000100`. |
 | Simulate receives a GPU refusal after its first picture at 850 RPM | A subsequent 2,750 RPM reading produces a new dashboard frame with the picture suppressed. A separate upload test checks a full 384 × 384 picture, including allocation count and premultiplied pixels. |
 
 Exercise both seat controls through touch, vehicle confirmation, standby and renderer acknowledgement. Inspect first and settled frames for levels one through four, the frame after a tap the car has not answered, the first confirmed Off frame and the settled Off. Use different light, dark and patterned dashboards between frames. Check the whole control and the margins beside its LEDs. Put a full-length red line under the seat in every painted frame. A seat test over a clean background alone passes a see-through strip.
@@ -154,9 +157,33 @@ matching description. Use the affected car's address and SGBD index to
 verify any proposed description. A BMW fault number can have different
 meanings on different control units.
 
-PP DATA can carry a read-only offline catalog in its own app package. On the
-car, the next manual Fault Codes scan uses it with an empty private data
-directory and no other scanner installed. The owner's local definitions take
+On tab entry, the foreground renderer starts a functional identity read (`22 F1 50`)
+and a fault-memory read (`19 02 FF`). Each matching ECU reply updates that module’s
+row. Modules that report zero codes, decline a read or stop responding remain in
+the list. Swipe the module list or use iDrive focus to scroll it. Swipe within the
+code list to scroll its rows. Previous and Next move through codes with the knob. During the current app session
+a rescan keeps the roster and selected module while replacing each scan’s results.
+The Scan button repeats the read. Clearing still requires confirmation and fresh
+stationary, engine-off readings.
+
+The normal list and fault totals include a DTC when the ECU supports and sets
+the pending bit (`0x04`) or confirmed bit (`0x08`). Missing status bytes
+and `0x50` incomplete monitors contribute zero faults. **All entries** lets
+the driver inspect every returned DTC and its raw status, including active-only,
+history-only and incomplete-test records. Each DTC appears once per ECU, even
+across repeated replies. Clear actions require a pending or confirmed fault on
+the target ECU.
+
+The GitHub Store branch uses a Python build with internet access. During the
+update, the head unit downloads the pinned IterioDev Fault Codes 1.2.2 archive
+and checks its exact byte count and SHA-256. The build selects the ECU identity
+index, unit names, address corrections and variant JSON tables. It packs these
+into PP DATA on the head unit and exits with an error if the reference cannot be
+obtained or verified. The installed app resolves descriptions offline. The
+public GitHub source archive contains the built-in definitions and the recipe.
+[Upstream build interface](https://github.com/robertnisipeanu/mgu-store/blob/8ce0caf70da1b34b8d794b99980497245caf7d90/docs/PUBLISHING.md#build-scripts)
+
+The owner's local definitions take
 priority over the packaged catalog. Within a catalog built by PP DATA,
 address-and-code corrections take priority over variant entries. A matching
 software identity selects the variant table. When no identity is available,
@@ -176,13 +203,14 @@ python3 -B tools/pp-data-overlays/build.py --fault-catalog "$pp_catalog_dir" \
   --out "$pp_release_dir/artifacts" --repo-out "$pp_release_dir/store-stage"
 ```
 
-A build without `--fault-catalog` carries the built-in list. A public Store
-build with supplemental tables requires distribution rights to the data.
+A direct USB artifact built without `--fault-catalog` carries the built-in list.
+The published GitHub Store build acquires the reference separately at install time.
+Public redistribution of supplemental tables requires distribution rights to the data.
 IterioDev's published license excludes BMW fault-code texts. [License](https://github.com/IterioDev/car-apps/blob/7a460bda7968c686611cdcaaaa0db287e31d888d/LICENSE.md#not-covered)
 
 To add coverage for a car, place a catalog you are authorized to use in the app's
 existing private `data` directory, alongside `pp-settings.json`. The next
-manual scan reads it. Use one of these layouts:
+scan reads it. Use one of these layouts:
 
 | File | Format |
 | --- | --- |
@@ -193,12 +221,12 @@ manual scan reads it. Use one of these layouts:
 
 Here `AA` is the ECU address, `IIIIII` the SGBD index, and `DDDDDD` the
 six-digit DTC. Keep car exports, VINs, and private fault databases out of both
-repositories and the Store archives. A local catalog can include information
+public repositories and their downloadable source archives. A local catalog can include information
 the public app cannot distribute.
 
 ### Test what the Fault Codes screen displays
 
-For the default build with short labels, run this check on the extracted
+To verify the built-in labels in the bare source, run this check on the extracted
 app archive with the independently obtained 1.2.2 reference directory.
 
 ```sh
@@ -206,9 +234,9 @@ node tools/dev/verify-fault-catalog.cjs --short-labels "$pp_scanner_source" "$pp
 ```
 
 This mode creates an empty app directory with neither scanner registered. It
-checks every rendered fault number alongside either its verified, scoped short
-label or its reporting module and UDS status. The audit reports those counts
-separately and distinguishes the 685 rows whose reference contains only placeholders.
+uses mixed UDS statuses to check the normal pending/confirmed filter and then checks every number, status badge, raw flag and description in All entries. A verified
+meaning appears beside the code. An unresolved meaning displays `Description unavailable`.
+The audit distinguishes the 685 rows whose reference contains only placeholders.
 The bulletin tests exercise left and right, different electrical conditions,
 and the same DTC on different control units. Specific meanings require
 documented ECU and code matches.
@@ -217,15 +245,26 @@ Run the packaged screen regressions and the catalog audit before publishing
 a fault-description change. The audit reads an independently obtained
 IterioDev Fault Codes 1.2.2 source package. It checks every mapped ECU
 identity and its DTCs through the production scan, module selection,
-pagination and rendering code. It also checks address-level overrides
+code navigation and rendering code. It also checks address-level overrides
 without an identity reply. The same numeric DTC can therefore appear in
 multiple audit rows. [Reference package](https://github.com/IterioDev/car-apps/tree/7a460bda7968c686611cdcaaaa0db287e31d888d/apps/iteriodev_dtcscan)
 
 Set `pp_scanner_source` to the extracted reference directory containing
 `package.json`, `sgbd_index.json` and `texts/`. Set `pp_candidate` to the
-extracted PP DATA archive containing its `package/` and `src/`. For a release
-that promises the complete 1.2.2 descriptions, run this gate on the extracted
-artifact being shipped.
+extracted PP DATA archive containing its `package/` and `src/`. For a Store release, run the build script from the generated
+branch staging directory with the same arguments and output folder as the updater.
+Set `pp_store_tree` to the generated Store branch, `pp_source_tgz` to the
+relative path of the app archive in that tree, and use fresh output directories.
+
+```sh
+mkdir -p "$pp_release_dir/installed" "$pp_release_dir/runtime"
+(cd "$pp_store_tree" && MGU_OUT="$pp_release_dir/installed" \
+  python3 -B tools/store-fault-catalog.py "$pp_source_tgz")
+tar -xzf "$pp_release_dir/installed/$(basename "$pp_source_tgz")" -C "$pp_release_dir/runtime"
+pp_candidate="$pp_release_dir/runtime"
+```
+
+Run the complete matrix against this extracted Store build.
 
 ```sh
 node tools/dev/verify-fault-catalog.cjs --bundled "$pp_scanner_source" "$pp_candidate"
@@ -235,7 +274,7 @@ The gate pins the independent reference files by digest. It creates a fresh PP
 DATA home with empty user data and no scanner registry. It requires 357,215
 matching underlying definitions across 357,900 ECU/identity/code rows, verifies
 the concise label drawn beside each number, and checks that the 685 placeholder
-rows show the reporting ECU and status. It fails on a missing bundle, a wrong
+rows retain their number and flag with `Description unavailable`. It fails on a missing bundle, a wrong
 module or qualifier, or a missing DTC. It reports how many long labels were
 shortened or clipped to the available two lines.
 
@@ -281,7 +320,7 @@ You can repeat the build to another temporary directory and compare both archive
 
    - `apps/pp_engine_preview/app.json`, `icon.png`, and `pp_engine_preview@<app-version>.tgz`
    - `native/pp-data-overlays/component.json`, its declared payload, and companion README
-   - `mgu-repo.json` and `tools/prebuilt.js` for the Store branch format. They normally stay byte-identical.
+   - `mgu-repo.json`, `tools/store-fault-catalog.py`, and `tools/prepare-fault-catalog.py` for the branch build. The Store needs these scripts alongside the bare source archive.
 
 3. On the Store's `main`, compare the staged archive with the built one. Check that `app.json` lists the app version and the required companion version, that `component.json` agrees and that its `from` paths exist. Check that only PP DATA and its companion are discoverable, then commit and push the Store changes together. Do not upload the USB/HTTPS catalog bundle to this branch. The car builds the system package from the versioned source archive and the Store builds the companion from its native manifest.
 4. After each push compare `git rev-parse HEAD` with `git ls-remote origin refs/heads/main`. Include the Store commit link, both versions for runtime changes, what passed, and outstanding real-car checks when handing off. Follow the current docs and normal Git credential helper. Keep tokens out of logs, commands, URL strings, and docs. A GitHub connector permission denial is an access problem to report and resolve on the user's repos.

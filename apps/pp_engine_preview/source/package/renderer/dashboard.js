@@ -2,7 +2,7 @@
 
 const { Recorder, makeLayer, dropLayer, imageById } = require('./kit/record');
 const { RenderClient } = require('./kit/renderd');
-const { ContentGrid, drawTabs, drawEngineStrip, drawControllerFocus, SCREEN, APP } = require('./pages');
+const { ContentGrid, drawTabs, drawEngineStrip, drawControllerFocus, SCREEN, APP, MODULE_LIST, CODE_LIST } = require('./pages');
 const { METRIC_COLORS, THRESHOLD_COLORS, COLOR, FONT, SIZE } = require('./theme');
 const { displayUnit, toDisplay } = require('../data/units');
 const { translator } = require('../data/language');
@@ -13,6 +13,8 @@ const KEEPALIVE_MS = 1000;
 const HOLD_DELAY_MS = 450;
 const HOLD_REPEAT_MS = 180;
 const FOCUS_TIMEOUT_MS = 5000;
+const SWIPE_THRESHOLD = 14;
+function containsPoint(box, x, y) { return x >= box.x && x < box.x + box.w && y >= box.y && y < box.y + box.h; }
 const BAR_SLOPE = 0.28;
 const BAR_EDGE_LENGTH = Math.sqrt(1 + BAR_SLOPE * BAR_SLOPE);
 
@@ -397,24 +399,51 @@ class EngineDashboard {
         });
         client.on('touch', (phase, x, y) => {
             if (this.client !== client || !client.ready || !client.visible || !this.onAction || !this.rendered) return;
-            const hit = this.rendered.targets.find((target) => !target.knobOnly && x >= target.x && x < target.x + target.w &&
-                y >= target.y && y < target.y + target.h);
-            if (phase === 'down') {
-                this.focusControl(null);
-                this.startPress(hit);
-            }
-            if (phase === 'move' && this.holdTimer && (!hit || hit.id !== this.pressed)) this.cancelPress();
-            if (phase === 'up') {
-                const pressed = this.pressed;
-                const held = this.held;
-                this.cancelPress();
-                if (!held && hit && hit.id === pressed) this.onAction(pressed);
-            }
+            this.touch(phase, x, y);
         });
         try {
             client.connect();
         } catch (error) {
             this.fail(error);
+        }
+    }
+
+    touch(phase, x, y) {
+        const faults = this.frame.content && this.frame.content.faults;
+        const hit = this.rendered.targets.find((target) => !target.knobOnly && !target.offscreen && containsPoint(target, x, y));
+        if (phase === 'down') {
+            this.focusControl(null);
+            this.startPress(hit);
+            const pane = faults && !faults.confirmation && [MODULE_LIST, CODE_LIST].find((box) => containsPoint(box, x, y));
+            this.listDrag = pane ? { pane, context: faults.codeContext, x, y, lastY: y, moved: false } : null;
+            return;
+        }
+        const drag = this.listDrag;
+        if (drag && faults && !faults.confirmation) {
+            if (!drag.moved && Math.max(Math.abs(y - drag.y), Math.abs(x - drag.x)) >= SWIPE_THRESHOLD) {
+                drag.moved = true;
+                this.cancelPress();
+            }
+            if (drag.moved) {
+                const delta = drag.pane === CODE_LIST ? Math.round(drag.lastY) - Math.round(y) : drag.lastY - y;
+                drag.lastY = y;
+                if (phase === 'up') this.listDrag = null;
+                if (drag.pane === CODE_LIST) {
+                    if (delta && faults.codePaginated) {
+                        const pixels = Math.round(faults.codeOffset * CODE_LIST.step) + delta;
+                        this.onAction('fault-scroll:' + drag.context + ':' + pixels / CODE_LIST.step);
+                    }
+                } else if (this.content.setModuleOffset(this.content.moduleOffset + delta, faults.units.length)) this.update(this.frame);
+                return;
+            }
+        }
+        if (phase === 'move' && this.holdTimer && (!hit || hit.id !== this.pressed)) this.cancelPress();
+        if (phase === 'up') {
+            this.listDrag = null;
+            const pressed = this.pressed;
+            const held = this.held;
+            this.cancelPress();
+            if (!held && hit && hit.id === pressed) this.onAction(pressed);
         }
     }
 
@@ -437,9 +466,12 @@ class EngineDashboard {
     }
 
     focusControl(id) {
+        if (id && this.listDrag) { this.listDrag = null; this.cancelPress(); }
         clearTimeout(this.focusTimeout);
         this.focusTimeout = id ? setTimeout(() => this.focusControl(null), FOCUS_TIMEOUT_MS) : null;
         if (this.controlFocus === id) return;
+        const faults = this.frame.content && this.frame.content.faults;
+        if (id && faults && this.content) this.content.revealModule(id, faults.units);
         this.controlFocus = id;
         this.update(this.frame);
     }
@@ -448,6 +480,7 @@ class EngineDashboard {
         clearTimeout(this.focusTimeout);
         this.focusTimeout = null;
         this.controlFocus = null;
+        this.listDrag = null;
         this.cancelPress();
     }
 
@@ -496,6 +529,12 @@ class EngineDashboard {
     }
 
     update(view) {
+        const faults = view.content && view.content.faults;
+        if (this.listDrag && (view.page !== 'faults' || !faults || faults.confirmation ||
+            (this.listDrag.pane === CODE_LIST && faults.codeContext !== this.listDrag.context))) {
+            this.listDrag = null;
+            this.cancelPress();
+        }
         this.frame = view;
         if (view.page !== 'engine' && this.grid) this.grid.releaseArtwork(this.client);
         if (!this.client || !this.client.ready || !this.client.visible) return false;

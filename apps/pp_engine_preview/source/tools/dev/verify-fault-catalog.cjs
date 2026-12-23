@@ -12,6 +12,7 @@ const missing = /^(?:no description(?: available)?|description unavailable|no (?
 const genericMarker = /^(?:unbekannter Fehlerort|unknown fault location|reserve\s*-\s*reserve|reserve_vorhalt|reserve dtc)[. ]*$/i;
 const REFERENCE_ROWS = 357900;
 const UNDEFINED_ROWS = 685;
+const BUILT_IN_MIN_ROWS = 3624;
 const json = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
 
 function expectedText(raw) {
@@ -51,13 +52,23 @@ function* referenceUnits(reference, identities, overrides) {
     for (const [address, table] of overrides) yield { address, index: '', variant: 'unidentified', table };
 }
 
-function faultReply(codes) {
+// Status is independent of the definition. Exercise both failure indications and
+// monitor-only records in every catalog mode, including monitors that also failed.
+const STATUS_CASES = [
+    [0x50, 'INCOMPLETE', 'incompleteTests'], [0x23, 'ACTIVE', 'otherCodes'],
+    [0x08, 'STORED', 'count'], [0x40, 'INCOMPLETE', 'incompleteTests'],
+    [0x04, 'PENDING', 'count'], [0x20, 'HISTORY', 'otherCodes'], [0x10, 'INCOMPLETE', 'incompleteTests'],
+    [0x02, 'CYCLE FAIL', 'otherCodes'], [0x80, 'WARNING LAMP', 'otherCodes'], [0x00, 'NO FLAGS', 'otherCodes'],
+    [0x58, 'STORED', 'count'], [0x0d, 'ACTIVE', 'count'], [0x27, 'ACTIVE', 'count'],
+];
+
+function faultReply(codes, statuses) {
     const bytes = Buffer.alloc(3 + 4 * codes.length);
     bytes.set([0x59, 0x02, 0xff]);
     codes.forEach((code, i) => {
         assert.match(code, /^[0-9A-F]{6}$/);
         bytes.writeUIntBE(parseInt(code, 16), 3 + 4 * i, 3);
-        bytes[6 + 4 * i] = 0x08;
+        bytes[6 + 4 * i] = statuses.get(code)[0];
     });
     return bytes;
 }
@@ -77,7 +88,7 @@ function shortLabelOracle() {
     };
 }
 
-function checkShortRow(report, unit, name, row, drawn, expected, key) {
+function checkShortRow(report, unit, row, drawn, expected, key) {
     const label = report.short.lookup(unit, row.code);
     if (label) {
         assert(expected, 'unexpected diagnosis for undefined reference row ' + key);
@@ -85,7 +96,6 @@ function checkShortRow(report, unit, name, row, drawn, expected, key) {
         assert(!/ - (?:active|confirmed|stored|pending|historical|unknown) fault$/i.test(label),
             'generic fault status counted as a code-specific meaning for ' + key);
         assert.equal(row.meaning, label, 'missing or wrong scoped label for ' + key);
-        assert(!row.context, 'context replaced a verified label for ' + key);
         assert.equal(drawn, label, 'verified short label missing or clipped for ' + key);
         report.short.known++;
         report.short.addresses.add(unit.address);
@@ -93,13 +103,8 @@ function checkShortRow(report, unit, name, row, drawn, expected, key) {
         return;
     }
     assert.equal(row.meaning, 'Description unavailable', 'unverified fault diagnosis for ' + key);
-    // All simulated UDS responses carry confirmedDTC (0x08). This label conveys
-    // the reporting unit and status, not the condition represented by its DTC.
-    const module = name === 'ECU' ? 'ECU 0x' + unit.address : name;
-    const context = module + ' - confirmed fault';
-    assert.equal(row.context, context, 'wrong reporting ECU or status for ' + key);
-    assert.equal(drawn, context, 'missing or clipped reporting context for ' + key);
-    if (expected) report.short.context++;
+    assert.equal(drawn, 'Description unavailable', 'status masquerades as a definition for ' + key);
+    if (expected) report.short.unavailable++;
     else report.short.undefined++;
 }
 
@@ -114,6 +119,15 @@ function catalogPresentation(drawn, meaning, code) {
     const duplicate = new RegExp('^(?:DTC\\s+)?(?:0x)?' + code + '(?:\\s*[:-]\\s*|\\s+)(?=\\S)', 'i');
     const source = meaning.replace(duplicate, '');
     if (!duplicate.test(source) && duplicate.test(shown)) return false;
+    if (code === '12B304' && source.toLowerCase() === 'heating lambda sensor2 bank1, activation: open circuit') {
+        return drawn === 'Bank 1 rear O2 sensor heater - open circuit';
+    }
+    if (code === '000100' && source.toLowerCase() === 'newdfc: no valid error code is applied') {
+        return drawn === 'Diagnostic entry - no fault assigned';
+    }
+    if (code === 'B7F901' && ['cid hw error proximity', 'cid hardware error: proximity'].includes(source.toLowerCase())) {
+        return drawn === 'Center display - proximity hardware fault';
+    }
     const fields = source.split(/\s*:\s+(?=\S)/);
     if (ellipsis < 0 && fields.length > 1 && fields.every((field) => field.trim()) && !shown.includes(' - ')) return false;
     const words = (text) => text.toLowerCase().match(/[+-]?\d+(?:\.\d+)?|[a-z0-9]+|[<>=+%/]/g) || [];
@@ -146,22 +160,86 @@ function catalogPresentation(drawn, meaning, code) {
     return (head.length || tail.length) && used + matchedPrefix(original.reverse(), tail, false) <= original.length;
 }
 
+// Stop halfway through a row across the first knob-page boundary. The top and
+// bottom rows may be clipped, but every interior row must still draw its own
+// DTC, status and complete displayed meaning at the scrolled position.
+function checkScroll(faults, picture) {
+    const first = faults.update(Date.now());
+    const head = picture(first);
+    assert.equal(head.length, 4);
+    faults.action('next');
+    const second = faults.update(Date.now());
+    const aligned = head.concat(picture(second));
+    faults.action('fault-scroll:' + second.faults.codeContext + ':1.5');
+    const moved = faults.update(Date.now());
+    assert.equal(moved.faults.codeOffset, 1.5, 'fault viewport snapped to a whole row or page');
+    const window = aligned.slice(1, 6).map((line) => line.code);
+    assert.deepEqual(moved.faults.codes.map((row) => row.code), window, 'wrong fractional DTC window');
+    const visible = picture(moved);
+    assert(visible.every((line) => window.includes(line.code)), 'offscreen DTC rendered during scroll');
+    const spacing = head[1].y - head[0].y;
+    assert(spacing > 0, 'code rows must be vertically separated');
+    for (let i = 2; i <= 4; i++) {
+        const expected = aligned[i];
+        const matches = visible.filter((line) => line.code === expected.code);
+        assert.equal(matches.length, 1, 'missing or duplicate interior DTC while scrolling ' + expected.code);
+        const [actual] = matches;
+        assert(Math.abs(actual.y - (head[0].y + (i - 1.5) * spacing)) <= 1, 'DTC did not move with the viewport');
+        assert.deepEqual([actual.flag, actual.badge, actual.meaning], [expected.flag, expected.badge, expected.meaning],
+            'incomplete or crossed status/meaning on interior DTC ' + expected.code);
+    }
+    faults.action('fault-scroll:' + moved.faults.codeContext + ':0');
+}
+
 async function checkUnit(Faults, ppData, unit, picture, report) {
     const address = parseInt(unit.address, 16);
     const codes = Object.keys(unit.table);
     if (!codes.length) return;
+    const statuses = new Map(codes.map((code, i) => [code, STATUS_CASES[i % STATUS_CASES.length]]));
+    const totals = { count: 0, incompleteTests: 0, otherCodes: 0 };
+    for (const [, , group] of statuses.values()) totals[group]++;
     const id = Buffer.from('62f150' + unit.index, 'hex');
     const faults = new Faults({
         faultScanReadyAt: 0,
-        async scanFaults(check) { check(); return new Map([[address, faultReply(codes)]]); },
+        async scanFaults(check) { check(); return new Map([[address, faultReply(codes, statuses)]]); },
         async identifyFaultUnits(check) { check(); return unit.index ? new Map([[address, id]]) : new Map(); },
     }, ppData, () => null);
     await faults.start();
     faults.action('fault-unit:' + address);
+    const [summary] = faults.update(Date.now()).faults.units;
+    assert.equal(summary.codeCount, codes.length, 'lost diagnostic entries for ' + unit.variant);
+    for (const [group, n] of Object.entries(totals)) assert.equal(summary[group], n, 'wrong ' + group + ' for ' + unit.variant);
+    const normal = new Set();
+    for (;;) {
+        const content = faults.update(Date.now());
+        assert.equal(content.faults.showAllEntries, false, 'new scans must default to pending/confirmed faults');
+        assert.equal(content.faults.codeOffset, normal.size, 'knob navigation skipped or repeated a default fault');
+        assert(content.faults.codes.length <= 4, 'aligned knob view exposed offscreen codes');
+        const drawn = picture(content);
+        for (const [i, row] of content.faults.codes.entries()) {
+            const [flag] = statuses.get(row.code);
+            assert(flag & 0x0C, 'monitor-only entry leaked into default results for ' + unit.variant);
+            assert(!normal.has(row.code), 'duplicated default DTC ' + row.code);
+            normal.add(row.code);
+            assert.equal(drawn[i].code, row.code);
+            assert.equal(drawn[i].badge, flag & 0x08 ? 'CONFIRMED' : 'PENDING');
+        }
+        if (!content.faults.codeNext) break;
+        faults.action('next');
+    }
+    assert.equal(normal.size, totals.count, 'missing pending or confirmed fault for ' + unit.variant);
+    report.defaultRows += normal.size;
+    faults.action('toggle-entries');
+    if (codes.length >= 6 && !report.scrolled.has(address)) {
+        checkScroll(faults, picture);
+        report.scrolled.add(address);
+    }
     const seen = new Set();
     for (;;) {
         const content = faults.update(Date.now());
         const { faults: view } = content;
+        assert.equal(view.codeOffset, seen.size, 'knob navigation skipped or repeated a diagnostic entry');
+        assert(view.codes.length <= 4, 'aligned knob view exposed offscreen entries');
         assert.equal(view.units[0]?.address, address, 'scan did not show ' + unit.variant);
         if (report.short) assert.equal(view.units[0].name, report.short.moduleNames[address] || 'ECU',
             'incorrect reporting module for ' + unit.variant);
@@ -174,19 +252,22 @@ async function checkUnit(Faults, ppData, unit, picture, report) {
             const key = [unit.address, unit.index || '--', unit.variant, row.code].join('/');
             const expected = expectedText(unit.table[row.code]);
             assert.equal(lines[pos].code, row.code, 'wrong DTC label rendered for ' + key);
+            const [status, badge] = statuses.get(row.code);
+            const flag = '0x' + status.toString(16).toUpperCase().padStart(2, '0');
+            assert.equal(lines[pos].flag, flag, 'incorrect raw UDS status rendered for ' + key);
+            assert.equal(lines[pos].badge, badge, 'incorrect diagnostic status rendered for ' + key);
             const drawn = lines[pos].meaning.join(' ');
             report.rows++;
             if (!expected) report.gaps.push(key);
             if (report.short) {
-                checkShortRow(report, unit, view.units[0].name, row, drawn, expected, key);
+                checkShortRow(report, unit, row, drawn, expected, key);
                 continue;
             }
             // Long labels may end in an ellipsis on their second line. The view retains the full meaning.
             const meaning = row.meaning || '';
-            const visible = meaning === 'Description unavailable' && row.context ? row.context : meaning;
-            const literal = drawn === visible ||
-                (drawn.endsWith('…') && drawn.length > 1 && visible.startsWith(drawn.slice(0, -1)));
-            const matches = report.concise && visible === meaning && meaning !== 'Description unavailable' ?
+            const literal = drawn === meaning ||
+                (drawn.endsWith('…') && drawn.length > 1 && meaning.startsWith(drawn.slice(0, -1)));
+            const matches = report.concise && meaning !== 'Description unavailable' ?
                 catalogPresentation(drawn, meaning, row.code) : literal;
             if (drawn.includes('…')) report.clipped++;
             if (matches && !literal) report.reformatted++;
@@ -238,14 +319,26 @@ async function verify(reference, runtime, mode, catalogPack) {
     }
     assert(variants.size && Object.keys(records).length, 'empty scanner catalog');
     const Faults = require(path.join(runtime, 'package/data/faults'));
-    const { ContentGrid } = require(path.join(runtime, 'package/renderer/pages'));
+    const { ContentGrid, CODE_LIST } = require(path.join(runtime, 'package/renderer/pages'));
     const { FONT, SIZE } = require(path.join(runtime, 'package/renderer/theme'));
+    assert(CODE_LIST && CODE_LIST.h > 0 && CODE_LIST.step > 0, 'runtime is missing the scrollable fault-code viewport');
     const grid = new ContentGrid(1);
     // Observe the text calls made by the real renderer with its own font widths, line wrap, and clipping.
     let lines;
     grid.recording.text = (label, x, y, size, tint, options) => {
-        if (size === SIZE.faultCode) lines.push({ code: label, meaning: [] });
-        else if (size === SIZE.description && options && options.font === FONT.value && lines.length) lines.at(-1).meaning.push(label);
+        // The renderer paints fixed module controls and page buttons after the
+        // scrolling cards. Their labels and module addresses are not DTC fields.
+        if (x < CODE_LIST.x || x > CODE_LIST.x + CODE_LIST.w || y < CODE_LIST.y || y > CODE_LIST.y + CODE_LIST.h) return;
+        if (size === SIZE.faultCode) lines.push({ code: label, y, meaning: [] });
+        else if (lines.length) {
+            const row = lines.at(-1);
+            // At a partially clipped edge a field can be visible without its DTC glyphs.
+            // It must not be attributed to the preceding interior row.
+            if (Math.abs(row.y - y) > CODE_LIST.step / 2) return;
+            if (size === SIZE.compact && /^0x[0-9A-F]{2}$/.test(label)) row.flag = label;
+            else if (size === SIZE.label) row.badge = label;
+            else if (size === SIZE.description && options && options.font === FONT.value) row.meaning.push(label);
+        }
     };
     function picture(content) {
         lines = [];
@@ -254,11 +347,11 @@ async function verify(reference, runtime, mode, catalogPack) {
     }
 
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pp-fault-catalog-'));
-    const report = { rows: 0, exact: 0, unavailable: 0, different: 0, drawFailures: 0, examples: [], gaps: [],
+    const report = { rows: 0, defaultRows: 0, scrolled: new Set(), exact: 0, unavailable: 0, different: 0, drawFailures: 0, examples: [], gaps: [],
         concise: fs.existsSync(path.join(runtime, 'package/renderer/fault-label.js')), reformatted: 0, clipped: 0 };
     if (verifyAvailable || mode === 'short') assert(report.concise, 'release is missing the concise fault label renderer');
     if (mode === 'short') report.short = {
-        lookup: shortLabelOracle(), known: 0, context: 0, undefined: 0, addresses: new Set(), codes: new Set(),
+        lookup: shortLabelOracle(), known: 0, unavailable: 0, undefined: 0, addresses: new Set(), codes: new Set(),
         moduleNames: require('../../package/data/fault-unit-names'),
     };
     try {
@@ -269,17 +362,21 @@ async function verify(reference, runtime, mode, catalogPack) {
         fs.rmSync(root, { recursive: true, force: true });
     }
     const addresses = new Set(Object.keys(identities).map((key) => key.slice(0, 2)).concat([...overrides.keys()]));
+    assert.equal(report.scrolled.size, addresses.size, 'not every reference address exercised fractional scrolling');
     console.log('Reference ' + scanner + '@' + manifest.version + ', ' + variants.size + ' variants, ' +
         Object.keys(identities).length + ' identities, ' + addresses.size + ' addresses, ' + Object.keys(records).length + ' address overrides.');
+    console.log('Default list displayed ' + report.defaultRows + ' pending or confirmed entries from the mixed-status fixture.');
+    console.log('Verified fractional fault-code scrolling across the page boundary for ' + report.scrolled.size + ' reporting addresses.');
     if (report.short) {
-        const { known, context, undefined: withoutDefinition } = report.short;
+        const { known, unavailable, undefined: withoutDefinition } = report.short;
         assert.equal(report.rows, REFERENCE_ROWS, 'missing reference rows');
-        assert.equal(withoutDefinition, UNDEFINED_ROWS, 'undefined reference rows must show reporting context only');
-        assert(known >= 1851, 'lost previously documented module/code coverage');
-        assert.equal(known + context + withoutDefinition, report.rows, 'uncounted rows');
+        assert.equal(withoutDefinition, UNDEFINED_ROWS, 'undefined reference rows must remain visible');
+        assert(known >= BUILT_IN_MIN_ROWS, 'lost previously documented module/code coverage: ' + known + '/' + BUILT_IN_MIN_ROWS);
+        assert(report.short.codes.size >= 238 && report.short.addresses.size >= 28, 'lost documented DTC or module coverage');
+        assert.equal(known + unavailable + withoutDefinition, report.rows, 'uncounted rows');
         console.log('Scanner-free rendered rows: ' + known + ' verified code-specific short labels, ' +
-            context + ' reporting context only where reference has a meaning, ' + withoutDefinition +
-            ' reporting context only where reference has no definition, ' + report.rows + ' total.');
+            unavailable + ' missing a definition present in the reference, ' + withoutDefinition +
+            ' also undefined in the reference, ' + report.rows + ' total.');
         console.log('Code-specific labels appeared for ' + report.short.codes.size + ' distinct DTC numbers on ' +
             report.short.addresses.size + ' of ' + addresses.size + ' reporting addresses.');
         return;
@@ -302,7 +399,10 @@ async function verify(reference, runtime, mode, catalogPack) {
         assert.equal(report.exact, REFERENCE_ROWS - UNDEFINED_ROWS, 'missing verified reference definition');
         return;
     }
-    if (report.exact !== report.rows || report.gaps.length) throw new Error('Fault catalog coverage is incomplete. Release blocked.');
+    if (report.different || report.drawFailures || report.unavailable !== report.gaps.length ||
+        report.exact !== report.rows - report.gaps.length) {
+        throw new Error('Some usable reference definitions are missing, differ, or did not render.');
+    }
 }
 
 if (require.main === module) {

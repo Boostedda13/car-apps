@@ -2,12 +2,14 @@
 
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
-const { readFileSync } = require('node:fs');
+const { readFileSync, mkdtempSync, rmSync } = require('node:fs');
+const { tmpdir } = require('node:os');
 const { createRequire } = require('node:module');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 const { EngineDashboard } = require('../package/renderer/dashboard');
+const { CODE_LIST, ContentGrid } = require('../package/renderer/pages');
 const Overlays = require('../package/data/overlays');
 
 async function fixture(withDial) {
@@ -71,6 +73,174 @@ async function fixture(withDial) {
     const rotate = (knob) => notifyDial({ frontRotaryEncoderOperation: knob });
     return { app, screen, editor, save, rotate, transitions, timers, shown: () => frameShows };
 }
+
+// Hold real Features/Faults operations at discovery or read so the RHMI/renderer
+// lifecycle can change independently of the vehicle's reply timing.
+async function faultFixture(t) {
+    const setup = await fixture(false);
+    const { app, timers } = setup;
+    const directory = mkdtempSync(path.join(tmpdir(), 'pp-fault-entry-'));
+    app.features.faults.dataDirectory = directory;
+    app.features.faults.historyFile = path.join(directory, 'scan.json');
+    const scans = t.mock.method(app.features.faults, 'start');
+    const paints = t.mock.method(app, 'paint');
+    app.telemetry.faultBlockReason = () => ({ text: 'Vehicle is moving', tone: 'warning' });
+    const diagnostics = app.features.diagnostics;
+    diagnostics.tick = () => {};
+    const requests = [];
+    for (const method of ['identifyFaultUnits', 'scanFaults']) {
+        diagnostics[method] = (preflight, report) => {
+            preflight();
+            return new Promise((resolve) => requests.push({ method, report, resolve }));
+        };
+    }
+    const frames = [];
+    app.dashboard.content = new ContentGrid(1);
+    app.dashboard.sendFrame = function () {
+        if (this.frame.page === 'faults') {
+            this.content.update(this.frame);
+            this.rendered = this.content;
+        }
+        frames.push(this.frame);
+    };
+    const pulse = () => app.paint({}, Date.now());
+    function flushRepaint() {
+        const paints = Array.from(timers).filter(([, timer]) => timer.delay === 50);
+        assert.equal(paints.length, 1, 'module changes share one scheduled frame');
+        const [[id, timer]] = paints;
+        timers.delete(id);
+        timer.callback();
+    }
+    t.after(() => {
+        app.features.faults.cancel();
+        app.dashboard.hide();
+        rmSync(directory, { recursive: true, force: true });
+    });
+    return { ...setup, requests, frames, scans, paints, pulse, flushRepaint };
+}
+
+test('Fault Codes waits for the visible ready dashboard, publishes reply bursts and scans once per visit', async (t) => {
+    const { app, screen, timers, requests, frames, scans, pulse, flushRepaint } = await faultFixture(t);
+    app.features.select('faults');
+    await pulse();
+    assert.equal(requests.length, 0, 'a stale telemetry callback while the RHMI screen is closed cannot start a scan');
+    screen.emit('visible', { visible: true });
+    const client = app.dashboard.client;
+    client.ready = false;
+    await pulse();
+    client.ready = true;
+    client.visible = false;
+    await pulse();
+    assert.equal(requests.length, 0, 'both renderer readiness and visibility are required');
+    client.visible = true;
+    await pulse();
+    await pulse();
+    assert.deepEqual(requests.map((request) => request.method), ['identifyFaultUnits']);
+
+    const snapshot = () => frames.at(-1).content.faults;
+    const [discovery] = requests;
+    const beforeBurst = frames.length;
+    discovery.report(0x12, Buffer.from('62f150000111', 'hex'));
+    discovery.report(0x18, Buffer.from('62f150000222', 'hex'));
+    discovery.report(0x40, Buffer.from('62f150000333', 'hex'));
+    assert.equal(frames.length, beforeBurst);
+    flushRepaint();
+    assert.equal(frames.length, beforeBurst + 1);
+    assert.deepEqual(snapshot().units.map((unit) => [unit.address, unit.status]),
+        [[0x12, 'Detected'], [0x18, 'Detected'], [0x40, 'Detected']]);
+    discovery.resolve(new Map());
+    await new Promise(setImmediate);
+    const read = requests[1];
+    assert.equal(read.method, 'scanFaults');
+    read.report(0x12, Buffer.from('7f1978', 'hex'));
+    read.report(0x18, Buffer.from('5902ff', 'hex'));
+    flushRepaint();
+    assert.deepEqual(snapshot().units.map((unit) => unit.status), ['Response pending', 'No codes reported', 'Reading...']);
+    read.resolve(new Map());
+    await scans.mock.calls[0].result;
+    flushRepaint();
+    assert.deepEqual(snapshot().units.map((unit) => unit.status), ['No fault response', 'No codes reported', 'No fault response']);
+    await pulse();
+    await pulse();
+    assert.equal(requests.length, 2, 'completion and repeated telemetry cannot issue another read this visit');
+    assert.equal(timers.size, 0);
+});
+
+test('manual Scan takes precedence and tab changes or visibility loss retire replies and queued paints', async (t) => {
+    const { app, screen, timers, requests, frames, scans, paints, pulse, flushRepaint } = await faultFixture(t);
+    screen.emit('visible', { visible: true });
+    await pulse();
+    const act = (id) => app.dashboard.onAction(id, false);
+    assert.equal(act('page:faults'), true);
+    assert.equal(act('scan'), true, 'manual scan before the first telemetry callback');
+    await pulse();
+    const first = requests[0];
+    assert.equal(requests.length, 1);
+    first.report(0x12, Buffer.from('62f150000111', 'hex'));
+    first.resolve(new Map());
+    await new Promise(setImmediate);
+    requests[1].report(0x12, Buffer.from('5902ff', 'hex'));
+    requests[1].resolve(new Map());
+    await scans.mock.calls[0].result;
+    flushRepaint();
+    await pulse();
+    assert.equal(requests.length, 2, 'a completed manual scan fulfills this visit’s automatic check');
+    act('scan');
+    requests[2].resolve(new Map());
+    await new Promise(setImmediate);
+    const retiredRead = requests[3];
+    retiredRead.report(0x12, Buffer.from('5902ff12b3042300010050000101500001025000010350', 'hex'));
+    act('toggle-entries');
+    assert.equal(frames.at(-1).content.faults.showAllEntries, true);
+    const firstWindow = frames.at(-1).content.faults;
+    assert.deepEqual(firstWindow.codes.map((row) => row.code), ['12B304', '000100', '000101', '000102']);
+    const move = 'fault-scroll:' + firstWindow.codeContext + ':0.5';
+    const x = CODE_LIST.x + CODE_LIST.w / 2;
+    const y = CODE_LIST.y + CODE_LIST.step * 2;
+    app.dashboard.touch('down', x, y);
+    app.dashboard.touch('move', x, y - CODE_LIST.step / 2);
+    app.dashboard.touch('up', x, y - CODE_LIST.step / 2);
+    assert.equal(frames.at(-1).content.faults.codeOffset, 0.5, 'a swipe across the right panel repaints the real app');
+    assert.deepEqual(frames.at(-1).content.faults.codes.map((row) => row.code), ['12B304', '000100', '000101', '000102', '000103']);
+    act('page:fuel');
+    const afterExit = paints.mock.callCount();
+    flushRepaint();
+    retiredRead.report(0xe9, Buffer.from('5902ff', 'hex'));
+    retiredRead.resolve(new Map());
+    await new Promise(setImmediate);
+    assert.equal(paints.mock.callCount(), afterExit, 'the pending fault repaint cannot update another tab');
+    assert.equal(timers.size, 0);
+
+    assert.equal(act('page:faults'), true);
+    let readyAt = Date.now() + 5000;
+    Object.defineProperty(app.features.diagnostics, 'faultScanReadyAt', { get: () => readyAt });
+    await pulse();
+    assert.equal(requests.length, 4, 'wait for the canceled wire request to settle');
+    assert.equal(frames.at(-1).content.faults.showAllEntries, false, 'a new visit opens on pending and confirmed faults');
+    assert.deepEqual(frames.at(-1).content.faults.codes, [], 'an active-only record cannot leak from the previous view');
+    assert.equal(frames.at(-1).content.faults.codeOffset, 0, 'a new visit starts at the top even while waiting for the wire');
+    act(move);
+    assert.equal(frames.at(-1).content.faults.codeOffset, 0, 'late touch events cannot move the new visit');
+    readyAt = 0;
+    await pulse();
+    const reentered = requests[4];
+    assert.deepEqual(requests.map((request) => request.method),
+        ['identifyFaultUnits', 'scanFaults', 'identifyFaultUnits', 'scanFaults', 'identifyFaultUnits']);
+    assert.deepEqual(frames.at(-1).content.faults.units.map((unit) => [unit.address, unit.status]), [[0x12, 'Detecting...']]);
+    reentered.report(0x40, Buffer.from('62f150000333', 'hex'));
+    app.emit('changeVisibility', { visible: false });
+    const afterHome = paints.mock.callCount();
+    flushRepaint();
+    reentered.report(0x42, Buffer.from('62f150000444', 'hex'));
+    reentered.resolve(new Map());
+    await new Promise(setImmediate);
+    assert.equal(paints.mock.callCount(), afterHome, 'the queued redraw cannot paint over Home');
+    assert.equal(timers.size, 0, 'retired responses cannot schedule a hidden frame');
+    app.emit('changeVisibility', { visible: true });
+    await pulse();
+    assert.equal(requests.length, 6);
+    assert.deepEqual(frames.at(-1).content.faults.units.map((unit) => unit.address), [0x12, 0x40]);
+});
 
 test('factory Home and Climate Menu can leave PP DATA while harmless outside touches keep it open', async () => {
     const { app, screen, timers, shown } = await fixture(false);

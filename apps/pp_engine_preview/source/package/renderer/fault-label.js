@@ -7,6 +7,17 @@ function faultLabel(code, meaning) {
     let text = meaning;
     const prefix = /^(?:DTC\s+)?(?:0x)?([0-9a-f]{6})(?:\s*[:-]\s*|\s+)(?=\S)/i.exec(text);
     if (prefix && prefix[1].toUpperCase() === code) text = text.slice(prefix[0].length);
+    // Match the complete definition. The same number in another ECU or
+    // an owner's corrected catalog may describe a different component.
+    if (code === '12B304' && /^heating lambda sensor2 bank1, activation: open circuit$/i.test(text)) {
+        return 'Bank 1 rear O2 sensor heater - open circuit';
+    }
+    if (code === '000100' && /^newdfc: no valid error code is applied$/i.test(text)) {
+        return 'Diagnostic entry - no fault assigned';
+    }
+    if (code === 'B7F901' && /^(?:CID HW error proximity|CID hardware error: proximity)$/i.test(text)) {
+        return 'Center display - proximity hardware fault';
+    }
     if (text.includes(' - ')) return text;
 
     const fields = text.split(/\s*:\s+(?=\S)/);

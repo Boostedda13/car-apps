@@ -1,6 +1,6 @@
 # PP DATA Overlays for iDrive 8
 
-PP DATA `0.2.53` requires the PP DATA Overlays tool `0.1.27` or later. The Store installs or updates the tool as part of installing PP DATA. PP DATA supplies the settings screen and the tool draws the shortcut and heat icons through Robert's mgu-render. The tool uses the installed iDrive firmware for screen navigation and climate requests.
+PP DATA `0.2.54` requires the PP DATA Overlays tool `0.1.27` or later. The Store installs or updates the tool as part of installing PP DATA. PP DATA supplies the settings screen and the tool draws the shortcut and heat icons through Robert's mgu-render. The tool uses the installed iDrive firmware for screen navigation and climate requests.
 
 Settings → Overlays shows three equal-width cards for shortcuts, M Mode mappings, and shift lights. The lower climate bar still shows the live seat and steering-wheel heat icons. Tap a shortcut slot to open its destination and icon controls inline. The picker and assigned slots show the artwork used on the lower bar. App previews load only for visible choices and slots.
 
@@ -32,7 +32,12 @@ Navigation and climate each allow one request in flight. A disconnected worker i
 
 The personal Store follows `main` in `Boostedda13/PP-ID8-APPS`. Its app directory contains `app.json`, `icon.png`, and the versioned app archive. The Store builds the Overlays companion from `native/pp-data-overlays/component.json` and its listed files. PP DATA declares the companion as a dependency. The Store prevents removing it alone while PP DATA requires it and offers to remove it alongside PP DATA when no other installed component needs it.
 
-From the PP DATA development source, run `python3 tools/pp-data-overlays/build.py --out <catalog-directory> --repo-out <staging-directory>`. The staging directory contains the GitHub branch files. Update the existing Store tree in one commit, keeping its root README and prior versioned packages. Remove retired files from the Store's companion source directory when its file list changes. [Development source](https://github.com/Boostedda13/car-apps/tree/main/apps/pp_engine_preview/source) · [Release runbook](https://github.com/Boostedda13/car-apps/blob/main/apps/pp_engine_preview/source/docs/WORKFLOW.md)
+From the PP DATA development source, run `python3 tools/pp-data-overlays/build.py --out <catalog-directory> --repo-out <staging-directory>`. The staging directory contains the GitHub branch files. Update the existing Store tree in one commit, keeping its root README and only the current versioned app archive. Remove retired files from the Store's companion source directory when its file list changes. [Development source](https://github.com/Boostedda13/car-apps/tree/main/apps/pp_engine_preview/source) · [Release runbook](https://github.com/Boostedda13/car-apps/blob/main/apps/pp_engine_preview/source/docs/WORKFLOW.md)
+
+The branch build downloads the pinned ECU fault reference once during installation,
+checks the archive digest, and places its data tables inside PP DATA on the head unit.
+Fault Codes accesses those definitions offline. The public source archive contains
+the independent built-in labels. [Fault catalog build and tests](https://github.com/Boostedda13/car-apps/blob/main/apps/pp_engine_preview/source/docs/WORKFLOW.md#fault-description-catalogs)
 
 ## USB or HTTPS catalog
 
@@ -40,7 +45,7 @@ The builder writes these files to `--out`. Keep them together under `mgu-repo/` 
 
 | File | Purpose |
 | --- | --- |
-| `pp_engine_preview@0.2.53.tgz` | PP DATA app source package. The Store builds it on the MGU with a stock BMW SDK donor. |
+| `pp_engine_preview@0.2.54.tgz` | PP DATA app source package. The Store builds it on the MGU with a stock BMW SDK donor. |
 | `pp-data-overlays@0.1.27.tgz` | Overlay companion. Requires mgu-deploy `0.7.11` or later and mgu-render `0.6.10` or later. |
 | `catalog.json` and `PP.png` | Store listing, package sizes, SHA-256 hashes, and PP DATA artwork. |
 

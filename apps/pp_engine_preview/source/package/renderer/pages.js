@@ -5,6 +5,7 @@ const { drawOverlays } = require('./overlays');
 const { drawSwitch, drawStepButtons, drawPreferenceRows } = require('./settings-controls');
 const { METRIC_COLORS, PAGE_COLORS, THRESHOLD_COLORS, COLOR, FONT, SIZE, FAULT_TONES } = require('./theme');
 const { translator } = require('../data/language');
+const faultCountSummary = require('../data/fault-counts');
 const faultLabel = require('./fault-label');
 
 const SCREEN = { w: 2880, h: 960 };
@@ -13,6 +14,18 @@ const { text: WHITE, border: BORDER, rowBorder: SETTINGS_ROW_BORDER } = COLOR;
 const FAULT_RED = THRESHOLD_COLORS.alarm;
 const VALUE_FONT = { font: FONT.value };
 const GRID = { x: 40, y: 177, w: 2800, h: 639, gap: 20 };
+const MODULE_LIST = { x: GRID.x + 24, y: GRID.y + 72, w: 698, h: GRID.h - 194 };
+const MODULE_STEP = 108;
+const MODULE_HEIGHT = 98;
+const UNIT_PANE_W = 746;
+const CODE_LIST = {
+    x: GRID.x + UNIT_PANE_W + GRID.gap + 24, y: GRID.y + 72, w: GRID.w - UNIT_PANE_W - GRID.gap - 48,
+    h: 516, step: 132, rowHeight: 120,
+};
+
+function moduleScrollLimit(count) {
+    return Math.max(0, (count - 1) * MODULE_STEP + MODULE_HEIGHT - MODULE_LIST.h);
+}
 
 function button(canvas, box, label, selected, disabled, style = {}) {
     const { x, y, w, h } = box;
@@ -38,6 +51,11 @@ function fit(canvas, value, width, size, opts) {
     let end = str.length - 1;
     while (end > 1 && canvas.textWidth(str.slice(0, end) + '…', size, opts) > width) end--;
     return str.slice(0, end) + '…';
+}
+
+function sizeToFit(canvas, text, width, size, opts) {
+    const measured = canvas.textWidth(text, size, opts);
+    return measured > width ? Math.floor(size * width / measured) : size;
 }
 
 function plot(canvas, a, b, x, y, w, h, color) {
@@ -141,6 +159,7 @@ function drawSettings(canvas, settings, color, targets, language, editing) {
 
 function drawControllerFocus(canvas, targets, focus, editing) {
     for (const box of targets) {
+        if (box.offscreen) continue;
         const { x, y, w, h } = box;
         if (box.id === editing) canvas.strokeRoundRect(x, y, w, h, 8, 4, COLOR.selected);
         if (box.id !== focus) continue;
@@ -281,7 +300,7 @@ function faultTopic(canvas, topic, width) {
     return label || fit(canvas, topic, width, SIZE.description, VALUE_FONT);
 }
 
-function faultMeaning(canvas, description, x, y, width) {
+function faultMeaning(canvas, text, description, x, y, width) {
     const words = description.split(' ');
     const first = [];
     while (words.length && canvas.textWidth(first.concat(words[0]).join(' '), SIZE.description, VALUE_FONT) <= width) {
@@ -294,17 +313,17 @@ function faultMeaning(canvas, description, x, y, width) {
         // Keep the topic's beginning and end so trailing side/channel qualifiers survive.
         const condition = description.slice(divider).trim();
         if (canvas.textWidth(condition, SIZE.description, VALUE_FONT) <= width) {
-            canvas.text(faultTopic(canvas, description.slice(0, divider), width), x, y, SIZE.description, WHITE, VALUE_FONT);
-            canvas.text(condition, x, y + 37, SIZE.description, WHITE, VALUE_FONT);
+            text(faultTopic(canvas, description.slice(0, divider), width), x, y, SIZE.description, WHITE, VALUE_FONT);
+            text(condition, x, y + 37, SIZE.description, WHITE, VALUE_FONT);
             return;
         }
     }
     if (!first.length) {
-        canvas.text(fit(canvas, description, width, SIZE.description, VALUE_FONT), x, y, SIZE.description, WHITE, VALUE_FONT);
+        text(fit(canvas, description, width, SIZE.description, VALUE_FONT), x, y, SIZE.description, WHITE, VALUE_FONT);
         return;
     }
-    canvas.text(first.join(' '), x, y, SIZE.description, WHITE, VALUE_FONT);
-    if (words.length) canvas.text(fit(canvas, remainder, width, SIZE.description, VALUE_FONT), x, y + 37, SIZE.description, WHITE, VALUE_FONT);
+    text(first.join(' '), x, y, SIZE.description, WHITE, VALUE_FONT);
+    if (words.length) text(fit(canvas, remainder, width, SIZE.description, VALUE_FONT), x, y + 37, SIZE.description, WHITE, VALUE_FONT);
 }
 
 function drawFaultActions(canvas, controls, x, y, width, targets, t) {
@@ -323,33 +342,94 @@ function drawFaultActions(canvas, controls, x, y, width, targets, t) {
     });
 }
 
-function drawFaults(canvas, faults, color, targets, t) {
+function drawFaultCodeList(canvas, faults, color, t) {
+    const { x: left, y, w: width, h, step, rowHeight } = CODE_LIST;
+    const bottom = y + h;
+    const shift = ((faults.codeOffset || 0) % 1) * step;
+    const statuses = { crit: FAULT_RED, warn: METRIC_COLORS.torque, dim: METRIC_COLORS.speed };
+
+    // Keep GPU scissoring and flat software playback on the same card boundaries.
+    // Only glyphs that can reach the viewport need to enter the recording.
+    const text = (value, x, baseline, size, shade, opts) => {
+        if (baseline + size / 2 >= y && baseline - size <= bottom) canvas.text(value, x, baseline, size, shade, opts);
+    };
+    if (shift) canvas.clip(left - 2, y, width + 4, h);
+    faults.codes.forEach(({ code, label, severity, flag, meaning, remark }, index) => {
+        const top = y + index * step - shift;
+        if (top >= bottom || top + rowHeight <= y) return;
+        const cardTop = Math.max(y - 16, top);
+        const cardBottom = Math.min(bottom + 16, top + rowHeight);
+        canvas.strokeRoundRect(left, cardTop, width, cardBottom - cardTop, 12, 2, BORDER);
+        const accentTop = Math.max(y, top + 20);
+        const accentBottom = Math.min(bottom, top + 100);
+        if (accentBottom > accentTop) canvas.fillRect(left + 20, accentTop, 4, accentBottom - accentTop, statuses[severity]);
+        text(code, left + 40, top + 52, SIZE.faultCode, WHITE, VALUE_FONT);
+        text(t('Status flag'), left + 40, top + 93, SIZE.caption, color);
+        text(flag, left + 196, top + 93, SIZE.compact, WHITE, VALUE_FONT);
+        text(t(label), left + 286, top + 50, SIZE.label, statuses[severity]);
+        const description = t(faultLabel(code, meaning));
+        const textWidth = width - 660;
+        faultMeaning(canvas, text, description, left + 626, top + 49, textWidth);
+        if (remark && canvas.textWidth(description, SIZE.description, VALUE_FONT) <= textWidth &&
+            canvas.textWidth(t(remark), SIZE.caption, VALUE_FONT) <= textWidth) {
+            text(t(remark), left + 626, top + 90, SIZE.caption, color, VALUE_FONT);
+        }
+    });
+    if (shift) {
+        canvas.noclip();
+        // Software playback has no scissor. Restore the pane margins before painting
+        // its fixed controls and footer, including partially visible glyphs and edges.
+        canvas.fillRect(left - 2, GRID.y, width + 4, y - GRID.y, COLOR.background);
+        canvas.fillRect(left - 2, bottom, width + 4, APP.y + APP.h - bottom, COLOR.background);
+    }
+}
+
+function drawFaults(canvas, faults, color, targets, t, offset) {
     const { x, y, w, h } = GRID;
-    const leftW = 746;
+    const leftW = UNIT_PANE_W;
     const rightX = x + leftW + GRID.gap;
     const rightW = w - leftW - GRID.gap;
-    const statuses = { crit: FAULT_RED, warn: METRIC_COLORS.torque, dim: METRIC_COLORS.speed };
     const showCodePager = faults.codePaginated && !faults.confirmation;
+    const entryToggle = !faults.confirmation && faults.entryToggle;
+    const toggleW = entryToggle ? 428 : 0;
+    if (!faults.confirmation && faults.codes.length) drawFaultCodeList(canvas, faults, color, t);
     canvas.strokeRoundRect(x, y, leftW, h, 17, 2, BORDER);
     canvas.strokeRoundRect(rightX, y, rightW, h, 17, 2, BORDER);
     canvas.text(t('Control units'), x + 30, y + 49, SIZE.section, color);
-    const headingWidth = rightW - (showCodePager ? 490 : 60);
+    const headingWidth = rightW - (showCodePager ? 490 : 60) - toggleW;
     canvas.text(fit(canvas, t(faults.heading || 'Fault codes'), headingWidth, SIZE.section), rightX + 30, y + 49, SIZE.section, color);
-    faults.units.forEach(({ address, addressLabel, name, count, selected }, index) => {
-        const row = { x: x + 24, y: y + 72 + index * 66, w: leftW - 48, h: 56 };
-        canvas.strokeRoundRect(row.x, row.y, row.w, row.h, 12, 2, selected ? color : BORDER);
-        canvas.text(fit(canvas, t(name), 415, SIZE.row), row.x + 20, row.y + 39, SIZE.row, selected ? color : WHITE);
-        canvas.text(addressLabel, row.x + 510, row.y + 39, SIZE.row, WHITE, { font: FONT.value, align: 'right' });
-        canvas.text(String(count), row.x + row.w - 24, row.y + 39, SIZE.unit, WHITE, { font: FONT.value, align: 'right' });
-        if (!faults.confirmation) targets.push(Object.assign({ id: 'fault-unit:' + address }, row));
+    const list = MODULE_LIST;
+    const limit = moduleScrollLimit(faults.units.length);
+    const right = list.x + list.w - 18;
+    faults.units.forEach((unit, index) => {
+        const { address, addressLabel, name, selected, status, tone } = unit;
+        const rowY = list.y + index * MODULE_STEP - offset;
+        const top = Math.max(list.y, rowY);
+        const bottom = Math.min(list.y + list.h, rowY + MODULE_HEIGHT);
+        const row = { x: list.x, y: top, w: list.w, h: Math.max(0, bottom - top) };
+        if (!faults.confirmation) targets.push(Object.assign({
+            id: 'fault-unit:' + address, knobGroup: -1, knobOrder: index, offscreen: !row.h,
+        }, row));
+        if (!row.h) return;
+        canvas.strokeRoundRect(row.x, top, row.w, row.h, Math.min(12, row.h / 2), 2, selected ? color : BORDER);
+        if (rowY >= top && rowY + 33 <= bottom) {
+            canvas.text(fit(canvas, t(name), list.w - 180, SIZE.row), row.x + 18, rowY + 32, SIZE.row, selected ? color : WHITE);
+            canvas.text(addressLabel, right, rowY + 32, SIZE.compact, WHITE, { font: FONT.value, align: 'right' });
+        }
+        if (rowY + 35 >= top && rowY + 60 <= bottom) {
+            const state = status || '';
+            canvas.text(fit(canvas, t(state), list.w - 36, SIZE.caption), row.x + 18, rowY + 58,
+                SIZE.caption, (FAULT_TONES[tone] || FAULT_TONES.info).text);
+        }
+        if (unit.read && rowY + 61 >= top && rowY + 91 <= bottom) {
+            const summary = t(faultCountSummary(unit, !!faults.showAllEntries));
+            const size = sizeToFit(canvas, summary, list.w - 36, SIZE.caption);
+            canvas.text(summary, row.x + 18, rowY + 87, size, WHITE);
+        }
     });
-    if (!faults.confirmation && (faults.unitPrevious || faults.unitNext)) {
-        [{ id: 'unit-previous', label: 'Previous', enabled: faults.unitPrevious },
-            { id: 'unit-next', label: 'Next', enabled: faults.unitNext }].forEach(({ id, label, enabled }, index) => {
-            const box = { x: x + 24 + index * 216, y: y + h - 164, w: 200, h: 42 };
-            button(canvas, box, t(label), false, !enabled);
-            if (enabled) targets.push(Object.assign({ id }, box));
-        });
+    if (limit) {
+        const thumb = Math.max(22, list.h * list.h / (list.h + limit));
+        canvas.fillRect(list.x + list.w + 7, list.y + (list.h - thumb) * offset / limit, 4, thumb, color);
     }
     drawFaultActions(canvas, faults.controls, x + 24, y + h - 110, leftW - 48, targets, t);
     if (faults.confirmation) {
@@ -364,10 +444,15 @@ function drawFaults(canvas, faults, color, targets, t) {
         const { text, tone } = faults.clearWarning;
         canvas.text(t(text), rightX + 30, y + h - 17, SIZE.compact, FAULT_TONES[tone].text);
     }
+    if (entryToggle) {
+        const box = { x: rightX + rightW - toggleW, y: y + 14, w: toggleW - 24, h: 42 };
+        button(canvas, box, t(entryToggle.label), false, false);
+        targets.push(Object.assign({ id: entryToggle.id }, box));
+    }
     if (showCodePager) {
         [{ id: 'previous', label: 'Previous', enabled: faults.codePrevious },
             { id: 'next', label: 'Next', enabled: faults.codeNext }].forEach(({ id, label, enabled }, index) => {
-            const box = { x: rightX + rightW - 440 + index * 216, y: y + 14, w: 200, h: 42 };
+            const box = { x: rightX + rightW - 440 - toggleW + index * 216, y: y + 14, w: 200, h: 42 };
             button(canvas, box, t(label), false, !enabled);
             if (enabled) targets.push(Object.assign({ id }, box));
         });
@@ -375,24 +460,7 @@ function drawFaults(canvas, faults, color, targets, t) {
     if (!faults.codes.length && faults.message) {
         canvas.text(t(faults.message), rightX + rightW / 2, y + 270, SIZE.section, WHITE, { align: 'center' });
     }
-    faults.codes.forEach(({ code, label, severity, flag, meaning, context, remark }, index) => {
-        const left = rightX + 24;
-        const top = y + 72 + index * 132;
-        const width = rightW - 48;
-        canvas.strokeRoundRect(left, top, width, 120, 12, 2, BORDER);
-        canvas.fillRect(left + 20, top + 20, 4, 80, statuses[severity]);
-        canvas.text(code, left + 40, top + 52, SIZE.faultCode, WHITE, VALUE_FONT);
-        canvas.text(t('Status flag'), left + 40, top + 93, SIZE.caption, color);
-        canvas.text(flag, left + 196, top + 93, SIZE.compact, WHITE, VALUE_FONT);
-        canvas.text(t(label), left + 286, top + 50, SIZE.label, statuses[severity]);
-        const description = t(context || faultLabel(code, meaning));
-        const textWidth = width - 660;
-        faultMeaning(canvas, description, left + 626, top + 49, textWidth);
-        if (remark && canvas.textWidth(description, SIZE.description, VALUE_FONT) <= textWidth &&
-            canvas.textWidth(t(remark), SIZE.caption, VALUE_FONT) <= textWidth) {
-            canvas.text(t(remark), left + 626, top + 90, SIZE.caption, color, VALUE_FONT);
-        }
-    });
+
 }
 
 class ContentGrid {
@@ -400,10 +468,28 @@ class ContentGrid {
         this.recording = new Recorder(SCREEN.w, SCREEN.h, { textScale: scale });
         this.targets = [];
         this.last = '';
+        this.moduleOffset = 0;
+    }
+
+    setModuleOffset(offset, count) {
+        const next = Math.max(0, Math.min(moduleScrollLimit(count), offset));
+        if (next === this.moduleOffset) return false;
+        this.moduleOffset = next;
+        return true;
+    }
+
+    revealModule(id, units) {
+        const index = units.findIndex(({ address }) => id === 'fault-unit:' + address);
+        if (index < 0) return;
+        const top = index * MODULE_STEP;
+        const bottom = top + MODULE_HEIGHT;
+        if (top < this.moduleOffset) this.setModuleOffset(top, units.length);
+        else if (bottom > this.moduleOffset + MODULE_LIST.h) this.setModuleOffset(bottom - MODULE_LIST.h, units.length);
     }
 
     update(view) {
-        const key = JSON.stringify(view);
+        if (view.content && view.content.faults) this.setModuleOffset(this.moduleOffset, view.content.faults.units.length);
+        const key = JSON.stringify(view) + '/' + this.moduleOffset;
         if (key === this.last) return false;
         const canvas = this.recording.reset().clear();
         canvas.fillRect(0, APP.y, SCREEN.w, APP.h, COLOR.background);
@@ -419,14 +505,17 @@ class ContentGrid {
             const statusX = canScan ? GRID.x + canvas.textWidth(ready, size) + 40 : GRID.x;
             let history = '—';
             if (lastScan) {
-                const { at, count, modules } = lastScan;
+                const { at, count, modules, codeCount } = lastScan;
                 const date = new Date(at).toISOString().slice(0, 16).replace('T', ' ');
-                history = t(`${count} codes · ${modules} modules read · ${date} UTC`);
+                let total = count !== null ? faultCountSummary(lastScan, !!content.faults.showAllEntries) : '';
+                if (count === null && content.faults.showAllEntries) total = codeCount === 1 ? '1 code' : codeCount + ' codes';
+                history = t([total, modules + ' modules read', date + ' UTC'].filter(Boolean).join(' · '));
             }
             const right = GRID.x + GRID.w;
-            const historyX = right - canvas.textWidth(history, size, VALUE_FONT);
+            const historySize = sizeToFit(canvas, history, GRID.w / 2, size, VALUE_FONT);
+            const historyX = right - canvas.textWidth(history, historySize, VALUE_FONT);
             const labelX = historyX - 22;
-            canvas.text(history, historyX, 166, size, WHITE, VALUE_FONT);
+            canvas.text(history, historyX, 166, historySize, WHITE, VALUE_FONT);
             const lastScanLabel = t('Last scan');
             canvas.text(lastScanLabel, labelX, 166, size, pageColor, { align: 'right' });
             if (content.subtitle) {
@@ -449,7 +538,7 @@ class ContentGrid {
             if (!control.disabled) this.targets.push(Object.assign({ id: control.id }, box));
         });
         if (content.faults) {
-            drawFaults(canvas, content.faults, pageColor, this.targets, t);
+            drawFaults(canvas, content.faults, pageColor, this.targets, t, this.moduleOffset);
         } else if (content.overlays) {
             drawOverlays(canvas, content.overlays, this.targets, t);
         } else if (content.settings) {
@@ -463,4 +552,4 @@ class ContentGrid {
     }
 }
 
-module.exports = { ContentGrid, drawTabs, drawEngineStrip, drawControllerFocus, SCREEN, APP };
+module.exports = { ContentGrid, drawTabs, drawEngineStrip, drawControllerFocus, SCREEN, APP, MODULE_LIST, CODE_LIST };

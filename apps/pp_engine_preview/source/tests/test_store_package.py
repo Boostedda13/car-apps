@@ -9,6 +9,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -44,6 +45,13 @@ class StorePackageTest(unittest.TestCase):
 
             listing = read_json(store / "mgu-repo.json")
             self.assertEqual(listing["apps"]["path"], "apps/*")
+            recipe = listing["apps"]["build"]
+            self.assertEqual(recipe["args"], ["{dir}/{id}@{version}.tgz"])
+            self.assertEqual(recipe["network"], [app["id"]])
+            self.assertEqual(recipe["shared"], ["tools/prepare-fault-catalog.py"])
+            self.assertEqual(recipe["python"], "tools/store-fault-catalog.py")
+            for script in [recipe["python"], *recipe["shared"]]:
+                self.assertEqual((store / script).read_bytes(), (ROOT / "tools/dev" / Path(script).name).read_bytes())
             tool, = listing["tools"]
             self.assertEqual(tool["id"], companion["id"])
             app_dir = store / "apps" / app["id"]
@@ -85,6 +93,21 @@ class StorePackageTest(unittest.TestCase):
                 self.assertIn("package/renderer/kit/fonts/label.json", members)
                 rhmi = json.load(archive.extractfile("package/rhmiData/application.json"))["application"]
                 self.assertEqual(rhmi["entryPoints"][0]["icon"], app["icon"])
+                id8 = "package/rhmiData/uiDescriptions/ID8/"
+                components = json.load(archive.extractfile(id8 + "uiDescription.json"))["containers"]["1"]["components"]
+                slots = {int(key): button["name"] for key, button in components.items()
+                         if button["name"].startswith("CONTROL_")}
+                # One knob target for each UDS source byte and all six Fault Codes actions.
+                self.assertEqual(slots, {100 + i: f"CONTROL_{i}" for i in range(256 + 6)})
+                xml = ET.parse(archive.extractfile(id8 + "application.xml"))
+                native_ids = [node.attrib["id"] for node in xml.iter()
+                              if node.tag in ("layoutGroup", "component", "container")]
+                self.assertEqual(len(native_ids), len(set(native_ids)))
+                native = {int(node.attrib["id"]): node for node in xml.findall(".//component")}
+                for key in slots:
+                    self.assertEqual(native[key].attrib["type"], "button")
+                    self.assertEqual({prop.attrib["id"]: prop.attrib["value"] for prop in native[key].findall("property")},
+                                     {"2": "0", "3": "3"})
                 packed_icon = "package/rhmiData/variantGroups/Common/images/" + app["icon"]
                 self.assertEqual(archive.extractfile(packed_icon).read(), icon)
                 for name in members:

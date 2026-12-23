@@ -141,18 +141,19 @@ class ReadOnlyDiag {
         this.faultSignal = null;
     }
 
-    scanFaults(beforeSend) {
-        return this.faultRequest(0x19, FAULTS, beforeSend);
+    scanFaults(beforeSend, onReport) {
+        return this.faultRequest(0x19, FAULTS, beforeSend, onReport);
     }
 
-    identifyFaultUnits(beforeSend) {
-        return this.faultRequest(0x22, DISCOVER, beforeSend);
+    identifyFaultUnits(beforeSend, onReport) {
+        return this.faultRequest(0x22, DISCOVER, beforeSend, onReport);
     }
 
-    faultRequest(sid, data, beforeSend) {
+    faultRequest(sid, data, beforeSend, onReport) {
         try { check(ALL, sid, data, true); } catch (e) { return this.blocked(e); }
         return this.queueFault(beforeSend, (diag, opts) => {
             opts.collectDtcReports = sid === 0x19;
+            opts.onReport = onReport;
             return diag.functional(sid, data, opts);
         });
     }

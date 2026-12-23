@@ -7,7 +7,7 @@ const path = require('node:path');
 const test = require('node:test');
 const { PAGES } = require('../package/data/catalog');
 const Faults = require('../package/data/faults');
-const { ContentGrid } = require('../package/renderer/pages');
+const { ContentGrid, MODULE_LIST } = require('../package/renderer/pages');
 const { SIZE } = require('../package/renderer/theme');
 
 // The upstream demonstration uses real codes from several vehicle configurations.
@@ -63,13 +63,14 @@ async function verifyScreen(t, cases, identities = new Map(), headings = new Map
     await start.mock.calls[0].result;
 
     const seen = new Set();
-    let pageCount = 0;
+    const inspected = new Set();
     do {
         paint();
-        pageCount++;
-        const units = grid.targets.filter(({ id }) => id.startsWith('fault-unit:'));
+        const units = grid.targets.filter(({ id, offscreen }) => id.startsWith('fault-unit:') && !offscreen);
         assert.ok(units.length, 'module selections should be reachable from the scan result');
         for (const { id } of units) {
+            if (inspected.has(id)) continue;
+            inspected.add(id);
             faults.action(id);
             const address = Number(id.slice('fault-unit:'.length));
             const expected = new Map(cases.filter((entry) => entry[0] === address).map(([, code, match]) => [code, match]));
@@ -91,16 +92,12 @@ async function verifyScreen(t, cases, identities = new Map(), headings = new Map
             } while (true);
             assert.equal(expected.size, 0, id + ' missing code or unreachable detail page');
         }
-        const next = grid.targets.find(({ id }) => id === 'unit-next');
-        if (!next) break;
-        assert.ok(pageCount < replies.size, 'module pagination must advance and terminate');
-        faults.action(next.id);
-    } while (true);
-    assert.equal(pageCount, Math.ceil(replies.size / 6));
+    } while (grid.setModuleOffset(grid.moduleOffset + MODULE_LIST.h / 2, faults.view(Date.now()).faults.units.length));
+    assert.equal(inspected.size, replies.size, 'every reporting module is reachable by scrolling');
     assert.equal(seen.size, cases.length);
 }
 
-test('Fault Codes renders each reference scan code with its module-specific meaning on both unit pages', async (t) => {
+test('Fault Codes renders each reference scan code with its module-specific meaning while scrolling the roster', async (t) => {
     await verifyScreen(t, referenceCases);
 });
 
@@ -117,7 +114,7 @@ test('short fault labels keep the condition, direction and affected cylinder vis
     ]);
 });
 
-test('BMW bulletin codes render through module and fault pagination without an external catalog', async (t) => {
+test('BMW bulletin codes render through the scrolling roster and fault pagination without an external catalog', async (t) => {
     // The codes were transcribed from the BMW/NHTSA bulletins cited next to the runtime definitions.
     // 0x29 has five results so the fourth wheel-sensor definition is reached through the code pager.
     const cases = [
@@ -141,5 +138,5 @@ test('BMW bulletin codes render through module and fault pagination without an e
 
 test('440105 in the LMV G70 transfer case has its own meaning and an unidentified module cannot inherit it', async (t) => {
     await verifyScreen(t, [[0x19, '440105', /internal monitor/i]], new Map([[0x19, '0F29E0']]));
-    await verifyScreen(t, [[0x19, '440105', /^Transfer case - confirmed fault$/i]]);
+    await verifyScreen(t, [[0x19, '440105', /^Description unavailable$/i]]);
 });
