@@ -204,7 +204,7 @@ function drawEngineStrip(canvas, mhd, targets, language) {
         });
     });
     if (language === 'es') {
-        canvas.text("Jomar's G80", nameCenter, y + 39, SIZE.section, PAGE_COLORS.details, { align: 'center' });
+        canvas.text("Jomar's G80", nameCenter, y + 39, SIZE.section, COLOR.engineTitle, { align: 'center' });
     }
     if (mhd) mhd.groups.forEach(({ status }, index) => {
         const [message, tint] = MHD_STATUS[status.state];

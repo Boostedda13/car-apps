@@ -6,6 +6,7 @@ const PALETTE = {
     blue: '#529aff', teal: '#00d6b7', green: '#00e676', pink: '#ff3b9e',
     amber: '#ffb000', orange: '#ff7a00', red: '#ff303b', alarm: '#ff3030',
     yellow: '#f5f000', warning: '#ffe100', gold: '#e5ad33', brightGold: '#ffcf58',
+    isleOfManGreen: '#2ba36d',
     border: '#282828', track: '#292929', rowBorder: '#8c8c8c', disabled: '#888888',
 };
 
@@ -21,7 +22,7 @@ const SIZE = {
 const COLOR = {
     background: PALETTE.black, text: PALETTE.white, border: PALETTE.border, rowBorder: PALETTE.rowBorder,
     disabled: PALETTE.disabled, track: PALETTE.track, map: PALETTE.gold, mapSelected: PALETTE.brightGold,
-    selected: PALETTE.violet, tabFocus: PALETTE.brightGold,
+    selected: PALETTE.violet, tabFocus: PALETTE.brightGold, engineTitle: PALETTE.isleOfManGreen,
 };
 
 const METRIC_COLORS = {

@@ -8,6 +8,7 @@ const { TasuRefusal } = require('../package/data/kit/diag');
 const { ReadOnlyDiag } = require('../package/data/kit/readonly-diag');
 const { Recorder } = require('../package/renderer/kit/record');
 const { drawEngineStrip, SCREEN, APP } = require('../package/renderer/pages');
+const { COLOR } = require('../package/renderer/theme');
 
 const study = (mhd, group = 0) => mhd.view().groups[group];
 const selected = (mhd, group = 0) => study(mhd, group).controls.find(({ active }) => active)?.label;
@@ -199,7 +200,7 @@ test('DME statuses fit between Exhaust and Max Cooling in both languages without
         const drawn = new Map();
         const text = canvas.text.bind(canvas);
         canvas.text = (label, x, y, size, tint, opts) => {
-            drawn.set(label, { x, y, size, width: canvas.textWidth(label, size, opts) });
+            if (!drawn.has(label)) drawn.set(label, { x, y, size, tint, width: canvas.textWidth(label, size, opts) });
             return text(label, x, y, size, tint, opts);
         };
         const targets = [];
@@ -213,7 +214,15 @@ test('DME statuses fit between Exhaust and Max Cooling in both languages without
             assert(box.x > exhaust.x + exhaust.w && box.x + box.width < cooling.x, label);
             assert(box.y - box.size > APP.y + 58 && box.y + 5 < APP.y + 126, label);
         }
-        assert.equal(drawn.has("Jomar's G80"), language === 'es');
+        const title = drawn.get("Jomar's G80");
+        assert.equal(!!title, language === 'es');
+        if (title) {
+            const lastMap = targets.find(({ id }) => id === 'mhd:1:3');
+            const exhaustLabel = drawn.get('Escape');
+            assert.equal(title.tint, COLOR.engineTitle);
+            assert(title.x - title.width / 2 > lastMap.x + lastMap.w);
+            assert(title.x + title.width / 2 < exhaustLabel.x);
+        }
         assert.equal(display.action('settings:spanish'), true);
     }
     assert.equal(display.language, 'en');
