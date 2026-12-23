@@ -315,6 +315,17 @@ done
 
 You can repeat the build to another temporary directory and compare both archive hashes. The local archive validator and Python test do not link the car's donor or perform a MainApp installation. If a shell is already authorized on the target unit, the installed `mgu-deploy.sh check --artifact <app.tgz> --artifact <tool.tgz>` is the upstream read-only preflight for that environment. [MGU Store publishing guide](https://github.com/robertnisipeanu/mgu-store/blob/main/docs/PUBLISHING.md)
 
+## Verify iDrive launch
+
+Run the linked launcher on each deploy checkout before publishing. Supply the Store-built archive with the offline catalog and the path to a Node 8 executable. The test uses an isolated installation, a simulated SDK donor, the upstream linker and the ID8 repack. It executes the installed runner and checks Engine drawing, cold and warm tile requests, deferred setup, expired entries, and cancellations.
+
+```sh
+node tools/dev/verify-id8-launch.cjs "$pp_release_dir/deploy-min" "$pp_store_archive" "$pp_node8"
+node tools/dev/verify-id8-launch.cjs "$pp_release_dir/deploy-current" "$pp_store_archive" "$pp_node8"
+```
+
+On the head unit, check a cold start from Apps and a second launch from the PP shortcut after leaving the app.
+
 ## Publish to the personal Store
 
 1. Compare local `main` with both remote branches and confirm both push URLs are under `Boostedda13`. Incorporate remote changes without overwriting them. Review the scope, tests, and candidate. Commit the source and notes and push development `main`. The user installs from the Store's `main`, so complete the Store publish in the same task for approved runtime changes.

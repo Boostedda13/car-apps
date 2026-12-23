@@ -1,5 +1,13 @@
 # PP DATA handoff
 
+## PP DATA 0.2.56 iDrive launch
+
+PP DATA now retains a tile tap during initialization and reads the launch UUID after acknowledging the SDK. An explicit foreground launch can open the registered Engine state directly if the loading window expires with `INVALID_UUID`. A dismissal cancels that recovery. The optional dial editor and active status response can complete independently. [Upstream launch behavior](https://github.com/robertnisipeanu/mgu-store/blob/8ce0caf70da1b34b8d794b99980497245caf7d90/apps/robertn_store/src/store.js#L2045-L2065)
+
+The ID8 XML and JSON match 0.2.53 again. The 64 native button slots serve all 256 possible module addresses by reusing slots on long lists. At the edge of a large group the knob offers Scroll up or Scroll down. Touch scrolling stays continuous. Overlays 0.1.27 still launches the same app ID.
+
+The 0.2.55 installed runner missed early taps, late UUIDs, foreground starts without UUIDs and expired tile requests in offline tests. These failures are reproducible with an SDK fixture. The exact vehicle failure needs an on-car check from both Apps and the shortcut. [Launch gate](WORKFLOW.md#verify-idrive-launch)
+
 ## PP DATA 0.2.55 MHD status and map readback
 
 The Engine page shows one small status LED and one latest message at the far right of Max Cooling. Returning to Engine starts a fresh active-map read. On identical simulated replies, the published 0.2.54 failed to read the slot after a Fuel gauge backoff, on software `00005C64`, and when `00005D55` took 3.1 seconds to finish a pending identity response. Version 0.2.55 read Map 3 in each case. The Overlays companion version is 0.1.27. [MHD readback and command feedback](#mhd-map-readback-and-command-feedback)

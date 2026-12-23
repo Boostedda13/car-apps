@@ -97,8 +97,8 @@ class StorePackageTest(unittest.TestCase):
                 components = json.load(archive.extractfile(id8 + "uiDescription.json"))["containers"]["1"]["components"]
                 slots = {int(key): button["name"] for key, button in components.items()
                          if button["name"].startswith("CONTROL_")}
-                # One knob target for each UDS source byte and all six Fault Codes actions.
-                self.assertEqual(slots, {100 + i: f"CONTROL_{i}" for i in range(256 + 6)})
+                # Keep the native state bounded even when hundreds of modules respond.
+                self.assertEqual(slots, {100 + i: f"CONTROL_{i}" for i in range(64)})
                 xml = ET.parse(archive.extractfile(id8 + "application.xml"))
                 native_ids = [node.attrib["id"] for node in xml.iter()
                               if node.tag in ("layoutGroup", "component", "container")]

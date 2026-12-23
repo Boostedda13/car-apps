@@ -179,6 +179,8 @@ const ES = new Map(Object.entries({
     'Warn': 'Aviso',
     'Alarm': 'Alarma',
     'Target': 'Objetivo',
+    'Scroll up': 'Desplazar arriba',
+    'Scroll down': 'Desplazar abajo',
     'Previous': 'Anterior',
     'Next': 'Siguiente',
     '5-minute history': 'Historial de 5 minutos',

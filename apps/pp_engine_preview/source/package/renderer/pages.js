@@ -543,6 +543,11 @@ class ContentGrid {
         });
         if (content.faults) {
             drawFaults(canvas, content.faults, pageColor, this.targets, t, this.moduleOffset);
+            if (view.controlFocus === 'modules-up' || view.controlFocus === 'modules-down') {
+                const label = view.controlFocus === 'modules-up' ? 'Scroll up' : 'Scroll down';
+                canvas.text(t(label), MODULE_LIST.x + MODULE_LIST.w - 12, GRID.y + 49, SIZE.label,
+                    COLOR.mapSelected, { align: 'right' });
+            }
         } else if (content.overlays) {
             drawOverlays(canvas, content.overlays, this.targets, t);
         } else if (content.settings) {

@@ -12,12 +12,20 @@ const FOCUS_GRACE_MS = 300;
 const RENDERER_RESUME_MS = FOCUS_GRACE_MS + 100;
 const DIAL_EDITOR = 'DIAL_EDITOR';
 const DIAL_FOCUS_TIMEOUT_MS = 1800;
+const FOREGROUND_STARTS = ['ENTRY_POINT', 'BOOKMARK', 'LUM', 'START_WIDGET', 'TRIGGER_HMI', 'SPEECH_COMMAND'];
 
 class EnginePage extends OnlineApp {
     constructor() {
         super();
         this.initialization = null;
         this.entryUuid = null;
+        this.requestedEntry = null;
+        this.opening = null;
+        this.dismissals = 0;
+        this.sdkStarted = false;
+        this.sdkAcknowledged = false;
+        this.engineHost = null;
+        this.launchReady = false;
         this.stopping = false;
         this.appVisible = true;
         this.screenVisible = false;
@@ -34,18 +42,29 @@ class EnginePage extends OnlineApp {
         this.latest = null;
         this.telemetry = new Telemetry(connect, (raw, now) => this.paint(raw, now));
         this.on('initialized', () => {
-            if (this.initialization) return;
-            this.initialization = this.setup().catch((error) => console.error('PP DATA setup:', error.message));
+            this.sdkStarted = true;
+            this.beginSetup();
         });
         this.on('entryPointExecute', (uuid) => {
-            if (!this.initialization) return;
-            this.initialization.then(() => this.open(uuid))
-                .catch((error) => console.error('PP DATA open:', error.message));
+            if (!uuid || this.stopping) return;
+            const descriptor = this.entryDescriptor();
+            if (descriptor && descriptor.uuid !== uuid) return;
+            if (this.launchReady) {
+                this.open(uuid, true).catch((error) => console.error('PP DATA open:', error.message));
+            } else {
+                // The tile can execute before the SDK has finished registering our state.
+                this.requestedEntry = uuid;
+                if (this.sdkStarted) this.beginSetup();
+            }
         });
         this.on('shutdown', () => this.stop());
         this.on('changeVisibility', (event) => {
             if (!event || event.visible == null) return;
             const visible = flag(event.visible);
+            if (!visible) {
+                this.dismissals++;
+                this.requestedEntry = null;
+            }
             if (visible === this.appVisible) return;
             this.appVisible = visible;
             this.updateTelemetry();
@@ -53,22 +72,73 @@ class EnginePage extends OnlineApp {
         this.on('error', (error) => console.error('PP DATA:', error.message));
     }
 
+    beginSetup() {
+        if (this.initialization || this.stopping) return;
+        this.initialization = this.setup().catch((error) => {
+            console.error('PP DATA setup:', error.message);
+        }).then(() => {
+            this.initialization = null;
+        });
+    }
+
+    entryDescriptor() {
+        const application = this.appDescription && this.appDescription.application;
+        return application && application.entryPoints && application.entryPoints[0];
+    }
+
+    async acknowledgeStart() {
+        if (!this.sdkAcknowledged) {
+            await this.initialized();
+            this.sdkAcknowledged = true;
+        }
+    }
+
     async setup() {
         const rhmi = this.rhmiApplication;
-        if (!rhmi) return this.initialized();
-
-        const screen = rhmi.getByName('ENGINE');
-        if (!screen) throw new Error('ENGINE state unavailable');
-        await screen.updateResources();
-        this.dialHost = rhmi.getByName(DIAL_EDITOR);
-        if (this.dialHost) {
-            try {
-                await this.dialHost.updateResources();
-            } catch (error) {
-                console.warn('PP DATA dial editor unavailable:', error.message);
-                this.dialHost = null;
-            }
+        if (!rhmi) return this.acknowledgeStart();
+        if (!this.engineHost) {
+            const screen = rhmi.getByName('ENGINE');
+            if (!screen) throw new Error('ENGINE state unavailable');
+            await screen.updateResources();
+            this.bindScreen(rhmi, screen);
+            this.engineHost = screen;
         }
+
+        await this.registerEntry();
+        const visibility = this.getVisibilityData && this.getVisibilityData();
+        const foreground = FOREGROUND_STARTS.indexOf((visibility && visibility.reason) || this.startReason) >= 0;
+        const lastEntry = () => this.getLastExecutedEntryPointUuid && this.getLastExecutedEntryPointUuid();
+        if (foreground || this.requestedEntry || lastEntry() || (visibility && flag(visibility.visible))) {
+            Promise.resolve().then(() => this.registerActive()).catch((error) => {
+                console.warn('PP DATA active status:', error.message);
+            });
+        }
+        await this.acknowledgeStart();
+        if (this.stopping) return;
+        this.launchReady = true;
+        if (this.dialHost && this.dial) {
+            // The optional numeric editor can initialize after the Apps tile is ready.
+            Promise.resolve().then(() => this.dialHost.updateResources())
+                .then(() => { if (!this.stopping) return this.dial.start(); })
+                .then(() => {
+                    const dashboard = this.dashboard;
+                    if (dashboard.rendered && dashboard.onTargets && this.isActive()) {
+                        dashboard.onTargets(dashboard.rendered.targets, dashboard.frame);
+                    }
+                }).catch((error) => console.warn('PP DATA dial edit unavailable:', error.message));
+        }
+
+        // Some SDKs publish the cold-start UUID during initialized(). A foreground
+        // start with no UUID still belongs to the single registered PP DATA tile.
+        const descriptor = this.entryDescriptor();
+        const requested = descriptor && this.requestedEntry === descriptor.uuid ? this.requestedEntry : null;
+        this.requestedEntry = null;
+        const uuid = requested || lastEntry() || (foreground && descriptor && descriptor.uuid);
+        if (uuid && (requested || !this.dismissals)) await this.open(uuid, !!requested || foreground);
+    }
+
+    bindScreen(rhmi, screen) {
+        this.dialHost = rhmi.getByName(DIAL_EDITOR);
         try {
             // The Store links this file into javascript/app.js. The renderer is loaded from the installed package.
             const { EngineDashboard } = require(path.join(SOURCE, 'renderer', 'dashboard.js'));
@@ -174,46 +244,45 @@ class EnginePage extends OnlineApp {
                 this.setScreenFocus(focused);
             });
         }
-
-        const descriptor = this.appDescription.application.entryPoints[0];
-        const entry = this.getEntryPoints().find((item) => item.getDescription().uuid === descriptor.uuid);
-        if (entry) {
-            await entry.init();
-            await rhmi.mapEntryState(descriptor.uuid, screen);
-            try {
-                await entry.entryPoint.setText(descriptor.textId);
-                await entry.entryPoint.setIcon(descriptor.icon);
-            } catch (error) {
-                console.warn('PP DATA tile resources:', error.message);
-            }
-            await entry.setAvailability('ENABLED');
-            this.entryUuid = descriptor.uuid;
-        }
-
-        const lastEntry = this.getLastExecutedEntryPointUuid && this.getLastExecutedEntryPointUuid();
-        const visibility = this.getVisibilityData && this.getVisibilityData();
-        if (lastEntry || (visibility && visibility.visible)) {
-            try {
-                await this.registerActive();
-            } catch (error) {
-                console.warn('PP DATA active status:', error.message);
-            }
-        }
-        await this.initialized();
-        if (this.dialHost && this.dial) {
-            this.dial.start().then(() => {
-                const dashboard = this.dashboard;
-                if (dashboard.rendered && dashboard.onTargets && this.isActive()) {
-                    dashboard.onTargets(dashboard.rendered.targets, dashboard.frame);
-                }
-            }).catch((error) => console.warn('PP DATA dial edit unavailable:', error.message));
-        }
-        if (lastEntry) await this.open(lastEntry);
     }
 
-    async open(uuid) {
-        if (this.stopping || !this.entryUuid || uuid !== this.entryUuid) return;
-        await this.rhmiApplication.openEntryState(uuid);
+    async registerEntry() {
+        if (this.entryUuid) return;
+        const descriptor = this.entryDescriptor();
+        if (!descriptor || !descriptor.uuid) return;
+        const entry = this.getEntryPoints().find((item) => item.getDescription().uuid === descriptor.uuid);
+        if (!entry) return;
+        await entry.init();
+        await this.rhmiApplication.mapEntryState(descriptor.uuid, this.engineHost);
+        // iDrive provisions the public tile name and icon from application.json.
+        await entry.setAvailability('ENABLED');
+        this.entryUuid = descriptor.uuid;
+    }
+
+    async open(uuid, foregroundLaunch) {
+        const descriptor = this.entryDescriptor();
+        if (this.stopping || !this.engineHost || !descriptor || uuid !== descriptor.uuid) return;
+        const generation = this.dismissals;
+        if (this.opening && this.opening.generation === generation) return this.opening.done;
+        // Entry registration may arrive later than the RHMI screen on a cold start.
+        const done = this.registerEntry().then(async () => {
+            if (this.stopping || generation !== this.dismissals) return;
+            if (this.entryUuid !== uuid) throw new Error('PP DATA tile is not registered by iDrive');
+            try {
+                await this.rhmiApplication.openEntryState(uuid);
+            } catch (error) {
+                // iDrive expires the entry UUID when its Loading app window closes.
+                if (!foregroundLaunch || !/\bINVALID_UUID\b/.test(String(error && (error.message || error)))) throw error;
+                if (!this.stopping && generation === this.dismissals) await this.rhmiApplication.openState(this.engineHost);
+            }
+        });
+        const opening = { generation, done };
+        this.opening = opening;
+        try {
+            await done;
+        } finally {
+            if (this.opening === opening) this.opening = null;
+        }
     }
 
     setScreenVisible(visible) {

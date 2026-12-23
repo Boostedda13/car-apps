@@ -7,20 +7,24 @@ const path = require('node:path');
 const Module = require('node:module');
 const { createHash } = require('node:crypto');
 
-function validate(deployFile, output) {
+function deployApi(deployFile, methods) {
     const entryPoint = /\n(?:process\.exit\(main\(\)\);\s*$|process\.exitCode = main\(\);\n\[process\.stdout, process\.stderr\]\.forEach\()/;
     const original = fs.readFileSync(deployFile, 'utf8');
     const start = original.search(entryPoint);
     assert.ok(start >= 0, 'mgu-deploy entry point changed; review its validation API');
-    const source = original.slice(0, start) + '\nmodule.exports = validateArtifact;\n';
+    const source = original.slice(0, start) + '\nmodule.exports = {' + methods.join(', ') + '};\n';
 
     // Run the upstream archive validator without invoking the deploy CLI or preparing an install.
     const upstream = new Module(deployFile, module);
     upstream.filename = deployFile;
     upstream.paths = Module._nodeModulePaths(path.dirname(deployFile));
     upstream._compile(source, deployFile);
-    assert.equal(typeof upstream.exports, 'function');
+    for (const method of methods) assert.equal(typeof upstream.exports[method], 'function');
+    return upstream.exports;
+}
 
+function validate(deployFile, output) {
+    const { validateArtifact } = deployApi(deployFile, ['validateArtifact']);
     const { components } = JSON.parse(fs.readFileSync(path.join(output, 'catalog.json'), 'utf8'));
     assert.deepEqual(components.map(({ id, kind }) => [id, kind]), [
         ['pp_engine_preview', 'app'],
@@ -34,7 +38,7 @@ function validate(deployFile, output) {
             const bytes = fs.readFileSync(file);
             assert.equal(bytes.length, artifact.size);
             assert.equal(createHash('sha256').update(bytes).digest('hex'), artifact.sha256);
-            const result = upstream.exports(file, stage);
+            const result = validateArtifact(file, stage);
             assert.deepEqual([result.id, result.kind, result.version], [id, kind, version]);
             console.log('Validated ' + id + ' ' + version);
         }
@@ -43,9 +47,13 @@ function validate(deployFile, output) {
     }
 }
 
-if (process.argv.length !== 4) {
-    console.error('Usage: node tools/dev/validate-deploy.cjs <mgu-deploy.js> <artifact-directory>');
-    process.exitCode = 2;
-} else {
-    validate(path.resolve(process.argv[2]), path.resolve(process.argv[3]));
+if (require.main === module) {
+    if (process.argv.length !== 4) {
+        console.error('Usage: node tools/dev/validate-deploy.cjs <mgu-deploy.js> <artifact-directory>');
+        process.exitCode = 2;
+    } else {
+        validate(path.resolve(process.argv[2]), path.resolve(process.argv[3]));
+    }
 }
+
+module.exports = { deployApi };

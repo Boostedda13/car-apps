@@ -1,7 +1,8 @@
 'use strict';
 
-// One focus slot per UDS source byte, plus scan/clear actions, code navigation and the entry filter.
-const MAX_CONTROLS = 256 + 6;
+// Keep the original 64 native buttons. Reserve six actions and two scroll targets.
+const MAX_CONTROLS = 64;
+const MODULE_WINDOW = MAX_CONTROLS - 8;
 const PRESS_DEDUPE_MS = 150;
 
 function isFocused(value) {
@@ -16,6 +17,7 @@ function bindControls(rhmi, pages, options) {
     let context;
     let mapped = '';
     let lastPress;
+    let moduleStart = 0;
 
     function pressed(entry, raw) {
         const target = entry.target;
@@ -33,7 +35,11 @@ function bindControls(rhmi, pages, options) {
             const armed = !entry.proxy || entry.focused;
             entry.focused = true;
             focus(target.id);
-            if (armed) select(target);
+            if (!armed) return;
+            if (target.scrollTo !== undefined) {
+                moduleStart = target.scrollTo;
+                focus(target.reveal);
+            } else select(target);
         }
     }
 
@@ -84,6 +90,19 @@ function bindControls(rhmi, pages, options) {
                 (editAvailable ? !adjustment : !knobOnly));
             items.sort((a, b) => (a.knobGroup || 0) - (b.knobGroup || 0) ||
                 (a.knobOrder || 0) - (b.knobOrder || 0) || a.y - b.y || a.x - b.x);
+            const modules = items.filter((target) => target.id.startsWith('fault-unit:'));
+            if (context !== nextContext || moduleStart >= modules.length || modules.length <= MODULE_WINDOW) moduleStart = 0;
+            if (modules.length > MODULE_WINDOW) {
+                const end = moduleStart + MODULE_WINDOW;
+                const window = modules.slice(moduleStart, end);
+                if (moduleStart) window.unshift({
+                    id: 'modules-up', scrollTo: moduleStart - MODULE_WINDOW, reveal: modules[moduleStart - 1].id,
+                });
+                if (end < modules.length) window.push({
+                    id: 'modules-down', scrollTo: end, reveal: modules[end].id,
+                });
+                items.splice(0, modules.length, ...window);
+            }
             while (nextProxy < items.length && nextProxy < MAX_CONTROLS) {
                 const proxy = bind('CONTROL_' + nextProxy++, null, true);
                 if (proxy) proxies.push(proxy);

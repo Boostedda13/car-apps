@@ -94,11 +94,17 @@ test('touch and native knob can alternate across every source address, detail fi
     dashboard.onTargets = map;
     map(dashboard.rendered.targets);
     await Promise.resolve();
-    assert.equal(slots.length, 262, 'one native target per address and each enabled action');
+    assert.equal(slots.length, 63, '56 modules, scroll down and six actions');
     const ids = view.content.faults.units.map(({ address }) => 'fault-unit:' + address);
     const fullRowHeight = dashboard.rendered.targets.find(({ id }) => id === ids[0]).h;
     for (const index of ids.keys()) {
-        slots[index].emit('focus', { value: true });
+        if (index && index % 56 === 0) {
+            const scroll = slots[index === 56 ? 56 : 57];
+            scroll.emit('focus', { value: true });
+            assert.equal(dashboard.controlFocus, 'modules-down');
+            scroll.emit('action');
+        }
+        slots[index % 56 + Number(index >= 56)].emit('focus', { value: true });
         const box = dashboard.rendered.targets.find(({ id }) => id === dashboard.controlFocus);
         assert.equal(box.id, ids[index]);
         assert(box.h === fullRowHeight && box.y >= MODULE_LIST.y && box.y + box.h <= MODULE_LIST.y + MODULE_LIST.h);
@@ -111,13 +117,22 @@ test('touch and native knob can alternate across every source address, detail fi
     assert(dashboard.content.moduleOffset < endOffset);
     // The physical knob was already focused on the last slot before the swipe.
     // A press without a new FOCUS event must reveal that same module before selecting it.
-    rhmi.emit('userEvent', { eventType: 'ACTION', sourceId: 355 });
+    rhmi.emit('userEvent', { eventType: 'ACTION', sourceId: 132 });
     assert.equal(dashboard.content.moduleOffset, endOffset);
-    for (let index = 254; index >= 0; index--) slots[index].emit('focus', { value: true });
+    assert.equal(slots.length, 64);
+    for (let index = 254; index >= 0; index--) {
+        if (index % 56 === 55) {
+            slots[0].emit('focus', { value: true });
+            assert.equal(dashboard.controlFocus, 'modules-up');
+            slots[0].emit('action');
+        }
+        slots[index % 56 + Number(index >= 56)].emit('focus', { value: true });
+        assert.equal(dashboard.controlFocus, ids[index]);
+    }
     slots[0].emit('action');
     assert.deepEqual(actions, ['fault-unit:255', 'fault-unit:0']);
     assert.equal(dashboard.content.moduleOffset, 0);
-    for (let index = 256; index < slots.length; index++) {
+    for (let index = 57; index < 63; index++) {
         rhmi.emit('userEvent', { eventType: 'FOCUS', sourceId: 100 + index, parameterMap: { 0: '1' } });
         slots[index].emit('action');
     }
@@ -126,7 +141,7 @@ test('touch and native knob can alternate across every source address, detail fi
     dashboard.update(view);
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(slots.filter((slot) => slot.visible).length, 31, 'slots for the old roster are hidden');
-    rhmi.emit('userEvent', { eventType: 'ACTION', sourceId: 361 });
+    rhmi.emit('userEvent', { eventType: 'ACTION', sourceId: 162 });
     assert.equal(actions.length, 8, 'a late press on a removed native target cannot trigger any action');
 });
 
