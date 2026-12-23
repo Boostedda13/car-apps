@@ -198,7 +198,7 @@ test('DME statuses fit between Exhaust and Max Cooling in both languages without
         assert.equal(display.language, language);
         const canvas = new Recorder(SCREEN.w, SCREEN.h);
         const drawn = new Map();
-        const picture = { imageId: 42 };
+        const picture = { imageId: 42, w: 224, h: 104 };
         const images = [];
         canvas.image = (...args) => images.push(args);
         const text = canvas.text.bind(canvas);
@@ -229,7 +229,8 @@ test('DME statuses fit between Exhaust and Max Cooling in both languages without
             const [[source, x, y, w, h]] = images;
             assert.equal(source, picture);
             assert.equal(x, title.x + title.width + 18);
-            assert.deepEqual([w, h], [112, 52]);
+            assert.equal(h, 64);
+            assert(Math.abs(w / picture.w - h / picture.h) < 1e-9);
             assert(x + w < exhaustLabel.x);
             assert(y > APP.y + 58 && y + h < APP.y + 126);
         } else {

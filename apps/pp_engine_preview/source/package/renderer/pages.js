@@ -151,6 +151,7 @@ function drawControllerFocus(canvas, targets, focus, editing) {
 }
 
 const MHD_STATUS_SIZE = 21;
+const ENGINE_TITLE_PICTURE_HEIGHT = 64;
 const MHD_STATUS = {
     unknown: ['Unknown', WHITE],
     checking: ['Checking DME', THRESHOLD_COLORS.warn],
@@ -206,11 +207,12 @@ function drawEngineStrip(canvas, mhd, targets, language, titlePicture) {
     if (language === 'es') {
         const title = "Jomar's";
         const titleWidth = canvas.textWidth(title, labelSize);
-        const pictureWidth = titlePicture ? 112 : 0;
+        const pictureHeight = ENGINE_TITLE_PICTURE_HEIGHT;
+        const pictureWidth = titlePicture ? titlePicture.w * (pictureHeight / titlePicture.h) : 0;
         const gap = titlePicture ? 18 : 0;
         const left = nameCenter - (titleWidth + gap + pictureWidth) / 2;
         canvas.text(title, left, y + 39, labelSize, COLOR.engineTitle);
-        if (titlePicture) canvas.image(titlePicture, left + titleWidth + gap, y + 5, pictureWidth, 52);
+        if (titlePicture) canvas.image(titlePicture, left + titleWidth + gap, y + 31 - pictureHeight / 2, pictureWidth, pictureHeight);
     }
     if (mhd) mhd.groups.forEach(({ status }, index) => {
         const [message, tint] = MHD_STATUS[status.state];
