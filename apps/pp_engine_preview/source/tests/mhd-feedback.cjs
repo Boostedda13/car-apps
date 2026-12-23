@@ -6,7 +6,9 @@ const DisplaySettings = require('../package/data/display-settings');
 const { Mhd } = require('../package/data/mhd');
 const { TasuRefusal } = require('../package/data/kit/diag');
 const { ReadOnlyDiag } = require('../package/data/kit/readonly-diag');
-const { Recorder } = require('../package/renderer/kit/record');
+const { Recorder, play } = require('../package/renderer/kit/record');
+const { Canvas, rgba } = require('../package/renderer/kit/canvas');
+const { createTitleArtwork } = require('../package/renderer/shift-artwork');
 const { drawEngineStrip, SCREEN, APP } = require('../package/renderer/pages');
 const { COLOR } = require('../package/renderer/theme');
 
@@ -14,7 +16,7 @@ const study = (mhd, group = 0) => mhd.view().groups[group];
 const selected = (mhd, group = 0) => study(mhd, group).controls.find(({ active }) => active)?.label;
 const state = (mhd, group = 0) => study(mhd, group).status.state;
 
-test('startup map remains unknown until an in-range DME read, and each visit reads once', async () => {
+test('startup map remains unknown until an in-range DME read, and each visit keeps its own result', async () => {
     let finish;
     let calls = 0;
     let visible = false;
@@ -37,6 +39,8 @@ test('startup map remains unknown until an in-range DME read, and each visit rea
     await first;
     assert.equal(state(mhd), 'read');
     assert.equal(selected(mhd), '3');
+    await mhd.checkMap();
+    assert.equal(calls, 1, 'a confirmed startup map is not polled');
 
     mhd.leave();
     assert.equal(state(mhd), 'unknown');
@@ -53,6 +57,99 @@ test('startup map remains unknown until an in-range DME read, and each visit rea
     reopened(0);
     await resumed;
     assert.equal(state(mhd), 'unknown', 'a closed visit must never highlight a late reply');
+});
+
+test('a slow DME startup retries with capped backoff until a map is read in the same visit', async t => {
+    let now = 1000;
+    t.mock.method(Date, 'now', () => now);
+    let attempts = 0;
+    let visible = true;
+    const diagnostics = {
+        mhdReadyAt: 0, mhdMapReadyAt: 0,
+        async readMhdMap(beforeSend) {
+            beforeSend();
+            attempts++;
+            if (attempts === 1) throw new TasuRefusal('APP_REQUEST_TEMPORARILY_NOT_ACCEPTED');
+            if (attempts === 7) return 0;
+        },
+    };
+    const mhd = new Mhd(diagnostics, () => visible);
+    await mhd.checkMap();
+    for (const delay of [2000, 4000, 8000, 16000, 30000, 30000]) {
+        const calls = attempts;
+        assert.equal(state(mhd), 'unknown');
+        assert.equal(selected(mhd), undefined);
+        now += delay - 1;
+        await mhd.checkMap();
+        assert.equal(attempts, calls, 'no read before its backoff expires');
+        now++;
+        visible = false;
+        await mhd.checkMap();
+        assert.equal(attempts, calls, 'an elapsed retry cannot run in the background');
+        visible = true;
+        await mhd.checkMap();
+        assert.equal(attempts, calls + 1);
+    }
+    assert.equal(selected(mhd), '1', 'zero is a valid DME reply');
+    assert.equal(state(mhd), 'read');
+    now += 60000;
+    await mhd.checkMap();
+    assert.equal(attempts, 7);
+});
+
+test('read retries respect the transport reply window and manual map status owns the visit', async t => {
+    let now = 1000;
+    t.mock.method(Date, 'now', () => now);
+    let attempts = 0;
+    const diagnostics = {
+        mhdReadyAt: 0, mhdMapReadyAt: 0,
+        async readMhdMap(beforeSend) {
+            beforeSend();
+            attempts++;
+            if (attempts === 1) diagnostics.mhdMapReadyAt = now + 13000;
+            else return null;
+        },
+        async adjustMhd(selector, value, beforeSend) {
+            beforeSend();
+            return [0x6f, selector, value];
+        },
+    };
+    const mhd = new Mhd(diagnostics, () => true);
+    await mhd.checkMap();
+    now += 12999;
+    await mhd.checkMap();
+    assert.equal(attempts, 1);
+    now++;
+    await mhd.checkMap();
+    assert.equal(attempts, 2);
+    assert.equal(state(mhd), 'readUnavailable');
+    assert.equal(selected(mhd), undefined);
+    now += 60000;
+    await mhd.checkMap();
+    assert.equal(attempts, 2, 'a definitive negative read is not polled');
+    assert(study(mhd).controls.every(({ enabled }) => enabled));
+    await mhd.action('mhd:1:1');
+    assert.equal(state(mhd), 'accepted');
+    assert.equal(selected(mhd), '2');
+    await mhd.checkMap();
+    assert.equal(attempts, 2);
+    mhd.leave();
+    await mhd.checkMap();
+    assert.equal(attempts, 3);
+});
+
+test('leaving during startup backoff allows a fresh read on re-entry', async t => {
+    t.mock.method(Date, 'now', () => 1000);
+    let attempts = 0;
+    const mhd = new Mhd({ mhdReadyAt: 0, mhdMapReadyAt: 0, async readMhdMap() {
+        if (++attempts === 2) return 3;
+    } }, () => true);
+    await mhd.checkMap();
+    await mhd.checkMap();
+    assert.equal(attempts, 1);
+    mhd.leave();
+    await mhd.checkMap();
+    assert.equal(selected(mhd), '4');
 });
 
 test('matching DME echo, DME refusal, TASU refusal and missing confirmation stay distinct', async () => {
@@ -129,6 +226,7 @@ test('a late startup snapshot cannot overwrite a map command, and cancellation i
 
 function fakeTasu(software, mapBytes) {
     const calls = [];
+    const messages = [];
     let response;
     const link = new ReadOnlyDiag({
         proxy: async () => ({}),
@@ -144,36 +242,56 @@ function fakeTasu(software, mapBytes) {
             }
             return 'REQUEST_PENDING';
         },
-    }, { info() {}, warn() {}, error() {} }, { gapMs: 1 });
-    return { link, calls };
+    }, { info(message) { messages.push(message); }, warn() {}, error() {} }, { gapMs: 1 });
+    return { link, calls, messages };
 }
 
-const software = (id) => [0x62, 0xf1, 1, ...Array(17).fill(0), 8, 0, 0, 0x5d, id, 1, 0, 0];
+const program = (family, id) => [8, 0, 0, family, id, 1, 0, 0];
+const software = (...entries) => [0x62, 0xf1, 1, ...Array(17).fill(0), ...entries.flat()];
+const supportedProgram = program(0x5d, 0x55);
+const calibration = [0x0d, 0, 0, 0x5d, 0x55, 1, 0, 0];
 const softwareRequest = [0x12, 0x22, 0xf1, 1];
 const mapRequest = [0x12, 0x23, 0x24, 0xb0, 0, 0x60, 0xfd, 0, 1];
 
-test('only the exact supported firmware entry allows the fixed one-byte map transaction', async () => {
-    for (const [reply, expected] of [
-        [software(0x55), [softwareRequest, mapRequest]],
-        [software(0x64), [softwareRequest]],
-        [software(0x55).slice(0, -3), [softwareRequest]],
-        [[...software(0x55).slice(0, 20), 0, ...software(0x55).slice(20)], [softwareRequest]],
+test('DME software identification distinguishes an unsupported program from an unreadable list', async () => {
+    for (const [reply, result, loggedIds] of [
+        [software(program(0x5c, 0x64)), null, '00005C64'],
+        [software(program(0x5d, 0x54), calibration, program(0x5d, 0x53)), null, '00005D54, 00005D53'],
+        [software(supportedProgram).slice(0, -3), undefined],
+        [software(program(0x5c, 0x64), [8, 0]), undefined],
+        [software([0], supportedProgram), undefined],
+        [software(calibration), undefined],
     ]) {
-        const { link, calls } = fakeTasu(reply, [0x63, 2]);
+        const { link, calls, messages } = fakeTasu(reply, [0x63, 2]);
         await link.init();
-        assert.equal(await link.readMhdMap(() => {}), expected.length === 2 ? 2 : undefined);
-        assert.deepEqual(calls, expected);
+        assert.equal(await link.readMhdMap(() => {}), result);
+        assert.deepEqual(calls, [softwareRequest], 'an unverified program must never unlock the slot read');
+        assert.deepEqual(messages.filter((line) => line.startsWith('MHD')),
+            loggedIds ? ['MHD map read unavailable for DME program ' + loggedIds] : []);
     }
-    const { link, calls } = fakeTasu(software(0x55), [0x63, 4]);
-    await link.init();
-    assert.equal(await link.readMhdMap(() => {}), undefined, 'out-of-range slots stay unknown');
-    assert.equal(await link.readMhdMap(() => {}), undefined, 'a late read cannot become the next check');
-    assert.deepEqual(calls, [softwareRequest, mapRequest]);
-    await assert.rejects(link.physical(0x12, 0x23, mapRequest.slice(2)), /not allowed/);
+});
+
+test('the fixed read returns all four zero-based slots, distinguishes refusals and isolates late replies', async () => {
+    // A complete matching program remains identifiable with subsequent unparsed bytes.
+    const list = software(calibration, supportedProgram, [8, 0]);
+    for (const [reply, result] of [
+        [[0x63, 0], 0], [[0x63, 1], 1], [[0x63, 2], 2], [[0x63, 3], 3],
+        [[0x63, 4], undefined], [[0x7f, 0x23, 0x21], undefined], [[0x7f, 0x23, 0x22], undefined],
+        [[0x7f, 0x23, 0x11], null], [[0x7f, 0x23, 0x31], null],
+    ]) {
+        const { link, calls } = fakeTasu(list, reply);
+        await link.init();
+        assert.equal(await link.readMhdMap(() => {}), result);
+        if (!Number.isInteger(result)) {
+            assert.equal(await link.readMhdMap(() => {}), undefined, 'reserve the reply window after an unconfirmed read');
+        }
+        assert.deepEqual(calls, [softwareRequest, mapRequest]);
+        await assert.rejects(link.physical(0x12, 0x23, mapRequest.slice(2)), /not allowed/);
+    }
 });
 
 test('losing foreground eligibility between the two reads prevents the map request', async () => {
-    const { link, calls } = fakeTasu(software(0x55), [0x63, 0]);
+    const { link, calls } = fakeTasu(software(supportedProgram), [0x63, 0]);
     await link.init();
     let checks = 0;
     await assert.rejects(link.readMhdMap(() => {
@@ -182,7 +300,27 @@ test('losing foreground eligibility between the two reads prevents the map reque
     assert.deepEqual(calls, [softwareRequest]);
 });
 
-test('DME statuses fit between Exhaust and Max Cooling in both languages without new hit areas', async () => {
+function renderStrip(mhd, language, picture, scale = 1) {
+    const canvas = new Recorder(SCREEN.w, SCREEN.h, { textScale: scale });
+    const labels = [];
+    const images = [];
+    const targets = [];
+    const text = canvas.text.bind(canvas);
+    canvas.text = (label, x, y, size, tint, opts) => {
+        const width = text(label, x, y, size, tint, opts);
+        labels.push({ label, x, y, size, tint, width });
+        return width;
+    };
+    const image = canvas.image.bind(canvas);
+    canvas.image = (source, x, y, w, h) => {
+        images.push({ source, x, y, w, h });
+        return image(source, x, y, w, h);
+    };
+    drawEngineStrip(canvas, mhd, targets, language, picture);
+    return { labels, images, targets, canvas };
+}
+
+test('the three read-only DME statuses fit to the right of both Max Cooling buttons', async () => {
     const mhd = new Mhd({ mhdReadyAt: 0, readMhdMap: async () => 3, async adjustMhd(selector, value, beforeSend) {
         beforeSend();
         return selector === 2 ? [0x7f, 0x2f, 0x33] : null;
@@ -191,52 +329,87 @@ test('DME statuses fit between Exhaust and Max Cooling in both languages without
     await mhd.action('mhd:2:2');
     await mhd.action('mhd:3:1');
     const display = new DisplaySettings({});
-    for (const [language, labels] of [
+    for (const [language, messages] of [
         ['en', ['DME read', 'DME rejected 0x33', 'No DME reply']],
         ['es', ['Leído del DME', 'DME rechazó 0x33', 'DME sin respuesta']],
     ]) {
         assert.equal(display.language, language);
-        const canvas = new Recorder(SCREEN.w, SCREEN.h);
-        const drawn = new Map();
-        const picture = { imageId: 42, w: 224, h: 104 };
-        const images = [];
-        canvas.image = (...args) => images.push(args);
-        const text = canvas.text.bind(canvas);
-        canvas.text = (label, x, y, size, tint, opts) => {
-            if (!drawn.has(label)) drawn.set(label, { x, y, size, tint, width: canvas.textWidth(label, size, opts) });
-            return text(label, x, y, size, tint, opts);
-        };
-        const targets = [];
-        drawEngineStrip(canvas, mhd.view(), targets, display.language, picture);
-        assert.equal(targets.length, 9);
-        const exhaust = targets.find(({ id }) => id === 'mhd:2:2');
-        const cooling = drawn.get(language === 'es' ? 'Enfriamiento máx.' : 'Max Cooling');
-        for (const label of labels) {
-            const box = drawn.get(label);
-            assert(box, label);
-            assert(box.x > exhaust.x + exhaust.w && box.x + box.width < cooling.x, label);
-            assert(box.y - box.size > APP.y + 58 && box.y + 5 < APP.y + 126, label);
+        for (const width of [2880, 1920, 1280]) {
+            const { labels, targets } = renderStrip(mhd.view(), display.language, null, width / SCREEN.w);
+            assert.equal(targets.length, 9);
+            for (let i = 1; i < targets.length; i++) assert(targets[i].x > targets[i - 1].x + targets[i - 1].w);
+            const last = targets[targets.length - 1];
+            assert.equal(last.id, 'mhd:3:1');
+            const status = labels.filter(box => box.x > last.x + last.w);
+            assert.equal(status.length, 6, 'three group names and three messages after the last hit target');
+            assert.deepEqual(status.filter((_, i) => i % 2 === 1).map(box => box.label), messages);
+            for (const box of status) {
+                assert(box.x + box.width <= SCREEN.w - 40, box.label);
+                assert(box.y - box.size > APP.y + 58 && box.y + 5 < APP.y + 126, box.label);
+            }
+            const unsupported = new Mhd({ mhdReadyAt: 0, readMhdMap: async () => null }, () => true);
+            await unsupported.checkMap();
+            const reading = renderStrip(unsupported.view(), language, null, width / SCREEN.w).labels;
+            const message = reading.find(box => box.label === (language === 'es' ? 'Lectura no disponible' : 'Read unavailable'));
+            assert(message && message.x > last.x + last.w && message.x + message.width <= SCREEN.w - 40);
         }
-        const title = drawn.get("Jomar's");
-        assert.equal(drawn.has("Jomar's G80"), false);
-        assert.equal(!!title, language === 'es');
-        if (title) {
-            const lastMap = targets.find(({ id }) => id === 'mhd:1:3');
-            const exhaustLabel = drawn.get('Escape');
-            assert.equal(title.tint, COLOR.engineTitle);
-            assert(title.x > lastMap.x + lastMap.w);
-            assert.equal(images.length, 1);
-            const [[source, x, y, w, h]] = images;
-            assert.equal(source, picture);
-            assert.equal(x, title.x + title.width + 18);
-            assert.equal(h, 64);
-            assert(Math.abs(w / picture.w - h / picture.h) < 1e-9);
-            assert(x + w < exhaustLabel.x);
-            assert(y > APP.y + 58 && y + h < APP.y + 126);
-        } else {
-            assert.equal(images.length, 0);
-        }
-        assert.equal(display.action('settings:spanish'), true);
+        display.action('settings:spanish');
     }
-    assert.equal(display.language, 'en');
+});
+
+test('all enabled idle DME buttons have a bright three-pixel outline and the selected map keeps its gold outline', async () => {
+    const mhd = new Mhd({ mhdReadyAt: 0, readMhdMap: async () => 3 }, () => true);
+    await mhd.checkMap();
+    const { canvas, targets } = renderStrip(mhd.view(), 'en');
+    const scene = play(canvas.words(), new Canvas(SCREEN.w, 220));
+    const pixel = (x, y) => Array.from(scene.d.subarray((Math.floor(y) * scene.w + Math.floor(x)) * 4,
+        (Math.floor(y) * scene.w + Math.floor(x)) * 4 + 4));
+    assert.equal(targets.length, 9);
+    for (const { id, x, y, w, h } of targets) {
+        const selected = id === 'mhd:1:3';
+        const edge = pixel(x + w / 2, y + (selected ? 3 : 2));
+        assert.deepEqual(edge, rgba(selected ? COLOR.mapSelected : COLOR.rowBorder), id);
+        if (!selected) assert(Math.min(...edge.slice(0, 3)) >= 120, id + ' outline stands out on black');
+        assert.deepEqual(pixel(x + w / 2, y + h - 2), edge, id);
+    }
+});
+
+test("the visible bottom of Jomar's lines up with the tires in both Spanish Engine layouts", async (t) => {
+    const artwork = createTitleArtwork();
+    t.after(() => artwork.close());
+    await artwork.load(0);
+    const picture = artwork.picture(0);
+    assert(picture);
+    const mhd = new Mhd({ mhdReadyAt: 0 }, () => true).view();
+    for (const controls of [mhd, null]) {
+        const { labels, images, targets, canvas } = renderStrip(controls, 'es', picture);
+        const title = labels.find(box => box.label === "Jomar's");
+        assert.equal(title.tint, COLOR.engineTitle);
+        assert.equal(images.length, 1);
+        const car = images[0];
+        assert.equal(car.source, picture);
+        assert.equal(car.x, title.x + title.width + 18);
+        assert.equal(car.h, 64);
+        assert(Math.abs(car.w / picture.w - car.h / picture.h) < 1e-9);
+        assert(car.y > APP.y + 58 && car.y + car.h < APP.y + 126);
+        if (controls) {
+            const lastMap = targets.find(({ id }) => id === 'mhd:1:3');
+            assert(title.x > lastMap.x + lastMap.w);
+            assert(car.x + car.w < labels.find(box => box.label === 'Escape').x);
+        }
+        const scene = play(canvas.words(), new Canvas(SCREEN.w, 220));
+        function bottomOfInk(left, right) {
+            for (let y = Math.ceil(car.y + car.h); y >= Math.floor(car.y); y--) {
+                for (let x = Math.floor(left); x < Math.ceil(right); x++) {
+                    if (scene.d[(y * scene.w + x) * 4 + 3] >= 48) return y;
+                }
+            }
+            assert.fail('expected visible artwork');
+        }
+        assert(Math.abs(bottomOfInk(title.x - 2, title.x + title.width) - bottomOfInk(car.x, car.x + car.w)) <= 1);
+    }
+    assert.equal(renderStrip(mhd, 'en', picture).images.length, 0);
+    const textOnly = renderStrip(null, 'es', null);
+    assert.equal(textOnly.images.length, 0);
+    assert.equal(textOnly.labels[0].label, "Jomar's");
 });

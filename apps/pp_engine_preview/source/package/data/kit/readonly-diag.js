@@ -74,13 +74,19 @@ function check(target, sid, data, functional) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-function supportsMhdMap(reply) {
-    if (!reply || reply[0] !== 0x62 || reply[1] !== 0xF1 || reply[2] !== 0x01) return false;
-    // The software list contains eight-byte entries from byte 20. Match the
-    // program class and ID at an entry boundary, never a substring in other data.
-    for (let at = 20; at + 8 <= reply.length; at += 8) {
+function supportsMhdMap(reply, log) {
+    const firstEntry = 20, entrySize = 8;
+    if (!reply || reply[0] !== 0x62 || reply[1] !== 0xF1 || reply[2] !== 0x01 ||
+        reply.length < firstEntry + entrySize) return undefined;
+    const programs = new Set();
+    for (let at = firstEntry; at + entrySize <= reply.length; at += entrySize) {
+        if (reply[at] !== MHD_MAP_ROM[0]) continue;
         if (MHD_MAP_ROM.every((value, index) => reply[at + index] === value)) return true;
+        programs.add(reply.slice(at + 1, at + 5).map((value) => hex(value)).join(''));
     }
+    // A verified record suffices for a match. An incomplete list cannot establish a mismatch.
+    if (!programs.size || (reply.length - firstEntry) % entrySize) return undefined;
+    log.info('MHD map read unavailable for DME program ' + Array.from(programs).join(', '));
     return false;
 }
 
@@ -191,6 +197,7 @@ class ReadOnlyDiag {
         });
     }
 
+    /** Slot 0–3, null for identified unsupported software/read, undefined for an inconclusive read. */
     readMhdMap(beforeSend) {
         if (typeof beforeSend !== 'function') return this.blocked(new Error('MHD map read requires foreground confirmation'));
         return this.queue(async () => {
@@ -203,21 +210,25 @@ class ReadOnlyDiag {
             try {
                 const software = await diag.physical(0x12, 0x22, MHD_SOFTWARE_DID, 1200,
                     (u) => u[0] === 0x62 && u[1] === 0xF1 && u[2] === 0x01, opts);
-                if (gen !== this.gen || !supportsMhdMap(software)) return undefined;
+                if (gen !== this.gen) return undefined;
+                const supported = supportsMhdMap(software, this.log);
+                if (!supported) return supported === false ? null : undefined;
                 await sleep(this.gapMs);
                 if (gen !== this.gen) return undefined;
                 // A 63 reply has no address echo. Use a fixed address and reserve
                 // the reply window after dispatch, including on timeout or cancellation.
                 const reply = await diag.physical(0x12, 0x23, MHD_MAP_READ, 1200,
-                    (u) => (u[0] === 0x63 && u.length === 2) || (u[0] === 0x7F && u[1] === 0x23),
+                    (u) => (u[0] === 0x63 && u.length === 2) || (u[0] === 0x7F && u[1] === 0x23 && u.length === 3),
                     Object.assign({}, opts, { beforeSend: () => {
                         beforeSend();
                         this.mhdMapReadyAt = Date.now() + MHD_REPLY_WINDOW_MS;
                     } }));
-                if (reply && reply[0] === 0x63 && byte(reply[1]) && reply[1] <= MHD_MAX_VALUE[1]) {
+                if (gen !== this.gen || !reply) return undefined;
+                if (reply[0] === 0x63 && byte(reply[1]) && reply[1] <= MHD_MAX_VALUE[1]) {
                     this.mhdMapReadyAt = 0;
                     return reply[1];
                 }
+                if (reply[0] === 0x7F && (reply[2] === 0x11 || reply[2] === 0x31)) return null;
             } finally {
                 this.mhdMapActive = null;
             }

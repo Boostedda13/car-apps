@@ -159,6 +159,7 @@ const ES = new Map(Object.entries({
     'Checking DME': 'Consultando DME',
     'Waiting for DME': 'Esperando DME',
     'DME read': 'Leído del DME',
+    'Read unavailable': 'Lectura no disponible',
     'DME accepted': 'DME aceptó',
     'DME rejected': 'DME rechazó',
     'TASU refused': 'TASU rechazó',

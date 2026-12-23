@@ -2,6 +2,8 @@
 
 const { TasuRefusal } = require('./kit/diag');
 
+const INITIAL_MAP_RETRY_MS = 2000;
+const MAX_MAP_RETRY_MS = 30000;
 const GROUPS = [
     { name: 'Map', selector: 1, labels: ['1', '2', '3', '4'] },
     { name: 'Exhaust', selector: 2, labels: ['OEM', 'Open', 'Closed'] },
@@ -16,13 +18,13 @@ class Mhd {
         this.unsupported = new Set();
         this.pending = null;
         this.checking = null;
-        this.checked = false;
+        this.nextMapCheckAt = 0;
+        this.mapRetryMs = INITIAL_MAP_RETRY_MS;
     }
 
     cancel() {
         if (this.pending) this.record(this.pending, this.pending.dispatched ? 'uncertain' : 'notSent');
         this.pending = null;
-        if (this.checking) this.checked = false;
         this.checking = null;
     }
 
@@ -30,27 +32,35 @@ class Mhd {
         this.cancel();
         this.selection.length = 0;
         this.outcomes.length = 0;
-        this.checked = false;
+        this.nextMapCheckAt = 0;
+        this.mapRetryMs = INITIAL_MAP_RETRY_MS;
     }
 
     async checkMap() {
-        if (this.checked || this.outcomes[1] || this.pending || !this.canAdjust(false) ||
-            Date.now() < this.diagnostics.mhdMapReadyAt) return;
-        this.checked = true;
+        const now = Date.now();
+        if (this.checking || this.outcomes[1] || this.pending || !this.canAdjust(false) ||
+            now < this.nextMapCheckAt || now < this.diagnostics.mhdMapReadyAt) return;
         const check = {};
         this.checking = check;
+        let slot;
         try {
-            const value = await this.diagnostics.readMhdMap(() => {
+            slot = await this.diagnostics.readMhdMap(() => {
                 if (this.checking !== check || this.pending || !this.canAdjust(false)) throw new Error('Map read cancelled before dispatch');
             });
-            if (this.checking === check && !this.outcomes[1] && !(this.pending && this.pending.selector === 1) &&
-                Number.isInteger(value) && value >= 0 && value < GROUPS[0].labels.length) {
-                this.record({ selector: 1, value }, 'read');
-            }
         } catch (error) {
             if (this.checking === check && !this.pending && this.canAdjust(false)) console.warn('PP DATA MHD map:', error.message);
-        } finally {
-            if (this.checking === check) this.checking = null;
+        }
+        if (this.checking !== check) return;
+        this.checking = null;
+        if (!this.canAdjust(false)) return;
+        if (slot === undefined) {
+            // The link can still be starting when Engine first becomes visible.
+            this.nextMapCheckAt = Date.now() + this.mapRetryMs;
+            this.mapRetryMs = Math.min(2 * this.mapRetryMs, MAX_MAP_RETRY_MS);
+        } else if (Number.isInteger(slot) && slot >= 0 && slot < GROUPS[0].labels.length) {
+            this.record({ selector: 1, value: slot }, 'read');
+        } else {
+            this.record({ selector: 1 }, 'readUnavailable');
         }
     }
 
@@ -89,11 +99,7 @@ class Mhd {
         const { labels } = GROUPS[selector - 1];
         if (value >= labels.length || this.unsupported.has(selector + ':' + value)) return;
         if (!this.canAdjust(selector === 3 && value === 1)) return;
-        if (this.checking) {
-            this.checking = null;
-            this.checked = false;
-        }
-        if (selector === 1) this.checked = true;
+        this.checking = null;
         return this.send({ selector, value, dispatched: false });
     }
 

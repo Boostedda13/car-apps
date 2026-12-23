@@ -19,7 +19,8 @@ SUITES = {
         "m-mode.cjs", "m-mode-worker.cjs",
     ),
     "pp_engine_preview": (
-        "overlays-connection.cjs", "shift-point-preview.cjs", "renderd-image.cjs", "fault-descriptions.cjs", "mhd-feedback.cjs",
+        "overlays-connection.cjs", "shift-point-preview.cjs", "renderd-image.cjs", "fault-descriptions.cjs",
+        "mhd-feedback.cjs", "mhd-startup.cjs",
     ),
 }
 

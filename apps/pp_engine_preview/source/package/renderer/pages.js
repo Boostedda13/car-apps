@@ -13,9 +13,10 @@ const FAULT_RED = THRESHOLD_COLORS.alarm;
 const VALUE_FONT = { font: FONT.value };
 const GRID = { x: 40, y: 177, w: 2800, h: 639, gap: 20 };
 
-function button(canvas, box, label, selected, disabled, color = WHITE, stroke = 2) {
+function button(canvas, box, label, selected, disabled, style = {}) {
     const { x, y, w, h } = box;
-    canvas.strokeRoundRect(x, y, w, h, 9, stroke, selected ? color : BORDER);
+    const { color = WHITE, stroke = 2, idleBorder = BORDER } = style;
+    canvas.strokeRoundRect(x, y, w, h, 9, stroke, selected ? color : idleBorder);
     canvas.text(label, x + w / 2, y + h / 2 + 10, disabled ? SIZE.compact : SIZE.label, color, { align: 'center' });
 }
 
@@ -151,12 +152,16 @@ function drawControllerFocus(canvas, targets, focus, editing) {
 }
 
 const MHD_STATUS_SIZE = 21;
+const MHD_STATUS_WIDTH = 400;
 const ENGINE_TITLE_PICTURE_HEIGHT = 64;
+// The full 224 × 104 G80 artwork has 15 transparent rows below the tires.
+const ENGINE_TITLE_CAR_BOTTOM = 89 / 104;
 const MHD_STATUS = {
     unknown: ['Unknown', WHITE],
     checking: ['Checking DME', THRESHOLD_COLORS.warn],
     pending: ['Waiting for DME', THRESHOLD_COLORS.warn],
     read: ['DME read', FAULT_TONES.ready.text],
+    readUnavailable: ['Read unavailable', WHITE],
     accepted: ['DME accepted', FAULT_TONES.ready.text],
     rejected: ['DME rejected', THRESHOLD_COLORS.alarm],
     transportRefused: ['TASU refused', THRESHOLD_COLORS.alarm],
@@ -172,6 +177,8 @@ function drawEngineStrip(canvas, mhd, targets, language, titlePicture) {
     const labelSize = SIZE.section;
     const labelGap = 16;
     const buttonGap = 7;
+    const statusRight = GRID.x + GRID.w;
+    const statusLeft = statusRight - MHD_STATUS_WIDTH;
     const columns = [
         { width: 68, color: COLOR.map, selectedColor: COLOR.mapSelected },
         { width: 111, color: METRIC_COLORS.intake },
@@ -179,28 +186,26 @@ function drawEngineStrip(canvas, mhd, targets, language, titlePicture) {
     ];
     let nameCenter = SCREEN.w / 2;
     let mapRight;
-    let statusLeft;
-    let statusRight;
     (mhd ? mhd.groups : []).forEach(({ name, controls }, index) => {
         const { width: minWidth, color, selectedColor } = columns[index];
         const groupLabel = t(name);
         const width = Math.max(minWidth, ...controls.map(({ label }) => Math.ceil(canvas.textWidth(t(label), SIZE.label)) + 14));
         const labelWidth = Math.ceil(canvas.textWidth(groupLabel, labelSize));
         const groupWidth = labelWidth + labelGap + controls.length * (width + buttonGap) - buttonGap;
-        const labelX = [GRID.x, (SCREEN.w - groupWidth) / 2, GRID.x + GRID.w - groupWidth][index];
+        const labelX = [GRID.x, (SCREEN.w - groupWidth) / 2, statusLeft - 28 - groupWidth][index];
         const controlX = labelX + labelWidth + labelGap;
         if (index === 0) mapRight = labelX + groupWidth;
-        if (index === 1) {
-            nameCenter = (mapRight + labelX) / 2;
-            statusLeft = labelX + groupWidth + 28;
-        }
-        if (index === 2) statusRight = labelX - 28;
+        if (index === 1) nameCenter = (mapRight + labelX) / 2;
         canvas.text(groupLabel, labelX, y + 39, labelSize, color);
         controls.forEach(({ id, label, active, pending, enabled }, column) => {
             const box = { x: controlX + (width + buttonGap) * column, y: y + 4, w: width, h: 46 };
             const activeColor = active && selectedColor;
             const tint = pending ? THRESHOLD_COLORS.warn : activeColor || (enabled || active ? color : color + '80');
-            button(canvas, box, t(label), active || pending, !enabled, tint, activeColor ? 4 : 2);
+            button(canvas, box, t(label), active || pending, !enabled, {
+                color: tint,
+                stroke: active || pending ? 4 : (enabled ? 3 : 2),
+                idleBorder: enabled ? COLOR.rowBorder : COLOR.rowBorder + 'aa',
+            });
             if (enabled) targets.push(Object.assign({ id }, box));
         });
     });
@@ -211,8 +216,10 @@ function drawEngineStrip(canvas, mhd, targets, language, titlePicture) {
         const pictureWidth = titlePicture ? titlePicture.w * (pictureHeight / titlePicture.h) : 0;
         const gap = titlePicture ? 18 : 0;
         const left = nameCenter - (titleWidth + gap + pictureWidth) / 2;
-        canvas.text(title, left, y + 39, labelSize, COLOR.engineTitle);
-        if (titlePicture) canvas.image(titlePicture, left + titleWidth + gap, y + 31 - pictureHeight / 2, pictureWidth, pictureHeight);
+        const pictureTop = y + 31 - pictureHeight / 2;
+        const baseline = titlePicture ? pictureTop + pictureHeight * ENGINE_TITLE_CAR_BOTTOM : y + 39;
+        canvas.text(title, left, baseline, labelSize, COLOR.engineTitle);
+        if (titlePicture) canvas.image(titlePicture, left + titleWidth + gap, pictureTop, pictureWidth, pictureHeight);
     }
     if (mhd) mhd.groups.forEach(({ status }, index) => {
         const [message, tint] = MHD_STATUS[status.state];
