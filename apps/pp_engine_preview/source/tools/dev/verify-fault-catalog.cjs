@@ -83,7 +83,8 @@ async function checkUnit(Faults, ppData, unit, picture, report) {
             seen.add(row.code);
             const key = [unit.address, unit.index || '--', unit.variant, row.code].join('/');
             const expected = expectedText(unit.table[row.code]);
-            const drawn = lines[pos].join(' ');
+            assert.equal(lines[pos].code, row.code, 'wrong DTC label rendered for ' + key);
+            const drawn = lines[pos].meaning.join(' ');
             report.rows++;
             if (!expected) report.gaps.push(key);
             // Long labels may end in an ellipsis on their second line. The view retains the full meaning.
@@ -134,8 +135,8 @@ async function verify(reference, runtime, standalone) {
     // Observe the text calls made by the real renderer with its own font widths, line wrap, and clipping.
     let lines;
     grid.recording.text = (label, x, y, size, tint, options) => {
-        if (size === SIZE.faultCode) lines.push([]);
-        else if (size === SIZE.description && options && options.font === FONT.value && lines.length) lines.at(-1).push(label);
+        if (size === SIZE.faultCode) lines.push({ code: label, meaning: [] });
+        else if (size === SIZE.description && options && options.font === FONT.value && lines.length) lines.at(-1).meaning.push(label);
     };
     function picture(content) {
         lines = [];
