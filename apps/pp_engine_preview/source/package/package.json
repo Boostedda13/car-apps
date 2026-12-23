@@ -11,7 +11,7 @@
   "mguLocalOnly": true,
   "mguRequires": {
     "mgu-deploy": "0.7.5",
-    "pp-data-overlays": "0.1.26"
+    "pp-data-overlays": "0.1.27"
   },
   "engines": {
     "node": ">=8.7.0"

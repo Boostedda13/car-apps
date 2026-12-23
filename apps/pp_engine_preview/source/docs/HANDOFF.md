@@ -1,5 +1,7 @@
 # PP DATA handoff
 
+PP DATA 0.2.50 adds MHD readback and feedback and shows Jomar's G80 thumbnail in Spanish mode. Overlays 0.1.27 carries the shared palette with the new Engine title color.
+
 ## MHD map readback and command feedback
 
 PP DATA 0.2.50 shows the MHD command outcome in the gap between Exhaust and Max Cooling. The existing Español switch translates the controls and status text. A matching DME echo turns the requested choice into the selection. DME refusals retain their negative response code. TASU refusal, missing DME reply, and interruption after dispatch have distinct outcomes. If a command may have reached the DME without confirmation, its group's previous highlight is cleared. Exhaust and Max Cooling start unknown. Max Cooling On still requires an engine RPM sample above 500 rpm.
