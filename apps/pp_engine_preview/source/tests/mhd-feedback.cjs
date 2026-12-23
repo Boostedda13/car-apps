@@ -2,7 +2,6 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const DisplaySettings = require('../package/data/display-settings');
 const { Mhd } = require('../package/data/mhd');
 const { TasuRefusal } = require('../package/data/kit/diag');
 const { ReadOnlyDiag } = require('../package/data/kit/readonly-diag');
@@ -10,11 +9,11 @@ const { Recorder, play } = require('../package/renderer/kit/record');
 const { Canvas, rgba } = require('../package/renderer/kit/canvas');
 const { createTitleArtwork } = require('../package/renderer/shift-artwork');
 const { drawEngineStrip, SCREEN, APP } = require('../package/renderer/pages');
-const { COLOR } = require('../package/renderer/theme');
+const { COLOR, FAULT_TONES, THRESHOLD_COLORS } = require('../package/renderer/theme');
 
 const study = (mhd, group = 0) => mhd.view().groups[group];
 const selected = (mhd, group = 0) => study(mhd, group).controls.find(({ active }) => active)?.label;
-const state = (mhd, group = 0) => study(mhd, group).status.state;
+const state = (mhd) => mhd.view().status.state;
 
 test('startup map remains unknown until an in-range DME read, and each visit keeps its own result', async () => {
     let finish;
@@ -27,7 +26,7 @@ test('startup map remains unknown until an in-range DME read, and each visit kee
     } }, () => visible);
     await mhd.checkMap();
     assert.equal(calls, 0);
-    assert.equal(state(mhd), 'unknown');
+    assert.equal(state(mhd), 'waiting');
     assert.equal(selected(mhd), undefined);
 
     visible = true;
@@ -43,7 +42,7 @@ test('startup map remains unknown until an in-range DME read, and each visit kee
     assert.equal(calls, 1, 'a confirmed startup map is not polled');
 
     mhd.leave();
-    assert.equal(state(mhd), 'unknown');
+    assert.equal(state(mhd), 'waiting');
     assert.equal(selected(mhd), undefined);
     const second = mhd.checkMap();
     const cancelled = finish;
@@ -56,7 +55,7 @@ test('startup map remains unknown until an in-range DME read, and each visit kee
     mhd.leave();
     reopened(0);
     await resumed;
-    assert.equal(state(mhd), 'unknown', 'a closed visit must never highlight a late reply');
+    assert.equal(state(mhd), 'waiting', 'a closed visit must never highlight a late reply');
 });
 
 test('a slow DME startup retries with capped backoff until a map is read in the same visit', async t => {
@@ -77,7 +76,7 @@ test('a slow DME startup retries with capped backoff until a map is read in the 
     await mhd.checkMap();
     for (const delay of [2000, 4000, 8000, 16000, 30000, 30000]) {
         const calls = attempts;
-        assert.equal(state(mhd), 'unknown');
+        assert.equal(state(mhd), calls === 1 ? 'transportRefused' : 'waiting');
         assert.equal(selected(mhd), undefined);
         now += delay - 1;
         await mhd.checkMap();
@@ -174,7 +173,7 @@ test('matching DME echo, DME refusal, TASU refusal and missing confirmation stay
     response = [0x7f, 0x2f, 0x22];
     await mhd.action('mhd:1:1');
     assert.equal(state(mhd), 'rejected');
-    assert.equal(study(mhd).status.nrc, 0x22);
+    assert.equal(mhd.view().status.nrc, 0x22);
     assert.equal(study(mhd).controls[1].enabled, true);
     assert.equal(selected(mhd), '3');
 
@@ -194,8 +193,8 @@ test('matching DME echo, DME refusal, TASU refusal and missing confirmation stay
 
     response = null;
     await mhd.action('mhd:2:0');
-    assert.equal(state(mhd, 1), 'noReply');
-    assert.equal(state(mhd, 2), 'unknown');
+    assert.deepEqual(mhd.view().status, { state: 'noReply', selector: 2, name: 'Exhaust', label: 'OEM' });
+    assert(mhd.view().groups.every((group) => !Object.hasOwn(group, 'status')));
 });
 
 test('a late startup snapshot cannot overwrite a map command, and cancellation invalidates late acknowledgments', async () => {
@@ -213,6 +212,7 @@ test('a late startup snapshot cannot overwrite a map command, and cancellation i
     completeRead(0);
     await read;
     assert.equal(selected(mhd), undefined);
+    assert.deepEqual(mhd.view().status, { state: 'pending', selector: 1, name: 'Map', label: '4' });
     completeWrite([0x6f, 1, 3]);
     await write;
     assert.equal(selected(mhd), '4');
@@ -222,6 +222,46 @@ test('a late startup snapshot cannot overwrite a map command, and cancellation i
     await abandoned;
     assert.equal(state(mhd), 'uncertain');
     assert.equal(selected(mhd), undefined);
+});
+
+test('one chronological DME status survives a late read from before an exhaust command', async () => {
+    let connected, finishRead, finishCommand;
+    const mhd = new Mhd({
+        mhdReadyAt: 0, mhdMapReadyAt: 0,
+        async readMhdMap(beforeSend, onConnected) {
+            beforeSend();
+            connected = onConnected;
+            return new Promise((resolve) => { finishRead = resolve; });
+        },
+        async adjustMhd(selector, value, beforeSend) {
+            beforeSend();
+            return new Promise((resolve) => { finishCommand = resolve; });
+        },
+    }, () => true);
+    assert.deepEqual(mhd.view().status, { state: 'waiting' });
+    const startup = mhd.checkMap();
+    assert.equal(state(mhd), 'checking', 'having a proxy and a dispatched query does not confirm the DME');
+    connected();
+    assert.deepEqual(mhd.view().status, { state: 'connected' });
+    const exhaust = mhd.action('mhd:2:1');
+    assert.deepEqual(mhd.view().status, { state: 'pending', selector: 2, name: 'Exhaust', label: 'Open' });
+    finishCommand([0x6f, 2, 1]);
+    await exhaust;
+    const accepted = { state: 'accepted', selector: 2, name: 'Exhaust', label: 'Open' };
+    assert.deepEqual(mhd.view().status, accepted);
+    connected();
+    finishRead(0);
+    await startup;
+    assert.deepEqual(mhd.view().status, accepted);
+    assert.equal(selected(mhd, 1), 'Open');
+    assert.equal(selected(mhd), undefined);
+    const cooling = mhd.action('mhd:3:1');
+    finishCommand([0x7f, 0x2f, 0x22]);
+    await cooling;
+    assert.deepEqual(mhd.view().status, { state: 'rejected', selector: 3, name: 'Cooling', label: 'On', nrc: 0x22 });
+    assert.equal(selected(mhd, 1), 'Open', 'showing the latest error preserves confirmed settings for other controls');
+    mhd.leave();
+    assert.deepEqual(mhd.view().status, { state: 'waiting' });
 });
 
 function fakeTasu(software, mapBytes) {
@@ -255,10 +295,9 @@ const mapRequest = [0x12, 0x23, 0x24, 0xb0, 0, 0x60, 0xfd, 0, 1];
 
 test('DME software identification distinguishes an unsupported program from an unreadable list', async () => {
     for (const [reply, result, loggedIds] of [
-        [software(program(0x5c, 0x64)), null, '00005C64'],
         [software(program(0x5d, 0x54), calibration, program(0x5d, 0x53)), null, '00005D54, 00005D53'],
         [software(supportedProgram).slice(0, -3), undefined],
-        [software(program(0x5c, 0x64), [8, 0]), undefined],
+        [software(program(0x5d, 0x54), [8, 0]), undefined],
         [software([0], supportedProgram), undefined],
         [software(calibration), undefined],
     ]) {
@@ -268,6 +307,35 @@ test('DME software identification distinguishes an unsupported program from an u
         assert.deepEqual(calls, [softwareRequest], 'an unverified program must never unlock the slot read');
         assert.deepEqual(messages.filter((line) => line.startsWith('MHD')),
             loggedIds ? ['MHD map read unavailable for DME program ' + loggedIds] : []);
+    }
+});
+
+test('the additional documented program ID returns the map slot from the same fixed read', async () => {
+    const { link, calls } = fakeTasu(software(program(0x5c, 0x64)), [0x63, 2]);
+    await link.init();
+    assert.equal(await link.readMhdMap(() => {}), 2);
+    assert.deepEqual(calls, [softwareRequest, mapRequest]);
+});
+
+test('read-unavailable feedback names only a uniquely identified unsupported program', async () => {
+    const unsupported = program(0x5d, 0x54);
+    for (const [identity, expected] of [
+        [software(unsupported), '00005D54'],
+        [software(unsupported, program(0x5d, 0x53)), undefined],
+        [software(supportedProgram), undefined],
+    ]) {
+        const { link } = fakeTasu(identity, [0x7f, 0x23, 0x31]);
+        await link.init();
+        const mhd = new Mhd({
+            mhdReadyAt: 0, mhdMapReadyAt: 0,
+            readMhdMap: (beforeSend, onConnected) => link.readMhdMap(beforeSend, onConnected),
+        }, () => true);
+        await mhd.checkMap();
+        assert.equal(state(mhd), 'readUnavailable');
+        assert.equal(mhd.view().status.program, expected);
+        assert.equal(selected(mhd), undefined);
+        mhd.leave();
+        assert.equal(mhd.view().status.program, undefined);
     }
 });
 
@@ -305,6 +373,12 @@ function renderStrip(mhd, language, picture, scale = 1) {
     const labels = [];
     const images = [];
     const targets = [];
+    const circles = [];
+    const circle = canvas.circle.bind(canvas);
+    canvas.circle = (x, y, radius, tint) => {
+        circles.push({ x, y, radius, tint });
+        return circle(x, y, radius, tint);
+    };
     const text = canvas.text.bind(canvas);
     canvas.text = (label, x, y, size, tint, opts) => {
         const width = text(label, x, y, size, tint, opts);
@@ -317,44 +391,87 @@ function renderStrip(mhd, language, picture, scale = 1) {
         return image(source, x, y, w, h);
     };
     drawEngineStrip(canvas, mhd, targets, language, picture);
-    return { labels, images, targets, canvas };
+    return { labels, images, targets, circles, canvas };
 }
 
-test('the three read-only DME statuses fit to the right of both Max Cooling buttons', async () => {
-    const mhd = new Mhd({ mhdReadyAt: 0, readMhdMap: async () => 3, async adjustMhd(selector, value, beforeSend) {
-        beforeSend();
-        return selector === 2 ? [0x7f, 0x2f, 0x33] : null;
-    } }, () => true);
-    await mhd.checkMap();
-    await mhd.action('mhd:2:2');
-    await mhd.action('mhd:3:1');
-    const display = new DisplaySettings({});
-    for (const [language, messages] of [
-        ['en', ['DME read', 'DME rejected 0x33', 'No DME reply']],
-        ['es', ['Leído del DME', 'DME rechazó 0x33', 'DME sin respuesta']],
-    ]) {
-        assert.equal(display.language, language);
-        for (const width of [2880, 1920, 1280]) {
-            const { labels, targets } = renderStrip(mhd.view(), display.language, null, width / SCREEN.w);
-            assert.equal(targets.length, 9);
-            for (let i = 1; i < targets.length; i++) assert(targets[i].x > targets[i - 1].x + targets[i - 1].w);
-            const last = targets[targets.length - 1];
-            assert.equal(last.id, 'mhd:3:1');
-            const status = labels.filter(box => box.x > last.x + last.w);
-            assert.equal(status.length, 6, 'three group names and three messages after the last hit target');
-            assert.deepEqual(status.filter((_, i) => i % 2 === 1).map(box => box.label), messages);
-            for (const box of status) {
-                assert(box.x + box.width <= SCREEN.w - 40, box.label);
-                assert(box.y - box.size > APP.y + 58 && box.y + 5 < APP.y + 126, box.label);
+test('one round LED and one complete latest MHD message sit to the right of Max Cooling in both languages', () => {
+    const view = new Mhd({ mhdReadyAt: 0 }, () => true).view();
+    const ready = FAULT_TONES.ready.text, warn = THRESHOLD_COLORS.warn, alarm = THRESHOLD_COLORS.alarm;
+    const map = { name: 'Map', label: '1' }, exhaust = { name: 'Exhaust', label: 'Closed' };
+    const states = [
+        [{ state: 'waiting' }, 'Waiting for DME', 'Esperando al DME', warn],
+        [{ state: 'checking' }, 'Checking DME', 'Consultando DME', warn],
+        [{ state: 'connected' }, 'DME connected', 'DME conectado', ready],
+        [{ state: 'read', ...map }, 'Map 1 read from DME', 'DME informó Mapa 1', ready],
+        [{ state: 'pending', ...map }, 'Waiting for DME on Map 1', 'Mapa 1 espera al DME', warn],
+        [{ state: 'accepted', ...map }, 'Map 1 accepted by DME', 'DME aceptó Mapa 1', ready],
+        [{ state: 'rejected', ...exhaust, nrc: 0x33 }, 'Exhaust Closed rejected by DME 0x33', 'DME rechazó Escape Cerrado 0x33', alarm],
+        [{ state: 'transportRefused', ...map }, 'TASU refused Map 1', 'TASU rechazó Mapa 1', alarm],
+        [{ state: 'noReply', name: 'Cooling', label: 'On' }, 'No DME reply for Cooling On', 'Enfriamiento Sí sin respuesta del DME', warn],
+        [{ state: 'readUnavailable' }, 'Map read unavailable', 'Lectura de mapa no disponible', warn],
+        [{ state: 'readUnavailable', program: '0000ABCD' },
+            'Map unavailable on DME 0000ABCD', 'Mapa no disponible en DME 0000ABCD', warn],
+        [{ state: 'notSent', ...map }, 'Map 1 not sent', 'Mapa 1 sin enviar', warn],
+        [{ state: 'uncertain', ...map }, 'Map 1 unconfirmed', 'Mapa 1 sin confirmar', warn],
+    ];
+    for (const [status, en, es, color] of states) {
+        for (const [lang, expected] of [['en', en], ['es', es]]) {
+            for (const width of [2880, 1920, 1280]) {
+                const { labels, circles, targets } = renderStrip({ ...view, status }, lang, null, width / SCREEN.w);
+                assert.equal(targets.length, 9);
+                for (let i = 1; i < targets.length; i++) assert(targets[i].x > targets[i - 1].x + targets[i - 1].w);
+                const last = targets[targets.length - 1];
+                assert.equal(last.id, 'mhd:3:1');
+                const edge = last.x + last.w;
+                const messages = labels.filter((item) => item.x > edge);
+                assert.equal(messages.length, 1);
+                const [message] = messages;
+                assert.equal(message.label, expected);
+                assert.equal(circles.length, 1);
+                const [led] = circles;
+                assert.equal(led.tint, color);
+                assert.equal(message.tint, color);
+                assert.equal(led.y, last.y + last.h / 2);
+                assert(led.x - led.radius > edge && led.x + led.radius < message.x);
+                assert(message.x + message.width <= SCREEN.w - 40);
+                assert(message.y - message.size >= last.y && message.y + 5 <= last.y + last.h);
             }
-            const unsupported = new Mhd({ mhdReadyAt: 0, readMhdMap: async () => null }, () => true);
-            await unsupported.checkMap();
-            const reading = renderStrip(unsupported.view(), language, null, width / SCREEN.w).labels;
-            const message = reading.find(box => box.label === (language === 'es' ? 'Lectura no disponible' : 'Read unavailable'));
-            assert(message && message.x > last.x + last.w && message.x + message.width <= SCREEN.w - 40);
         }
-        display.action('settings:spanish');
     }
+});
+
+test('an accepted command, a rejection and a timeout replace each other in the visible strip', async () => {
+    let finish;
+    const mhd = new Mhd({ mhdReadyAt: 0,
+        adjustMhd(selector, value, beforeSend) { beforeSend(); return new Promise((resolve) => { finish = resolve; }); },
+    }, () => true);
+    const strip = () => {
+        const { circles, labels, canvas } = renderStrip(mhd.view(), 'en');
+        const [led] = circles;
+        assert.equal(circles.length, 1);
+        const [message, ...more] = labels.filter((part) => part.x > led.x);
+        assert.equal(more.length, 0);
+        const scene = play(canvas.words(), new Canvas(SCREEN.w, 220));
+        const pixel = (x, y) => Array.from(scene.d.subarray((y * scene.w + x) * 4, (y * scene.w + x) * 4 + 4));
+        assert.deepEqual(pixel(led.x, led.y), rgba(message.tint));
+        assert.deepEqual(pixel(led.x - led.radius, led.y - led.radius), [0, 0, 0, 0]);
+        return message.label;
+    };
+    assert.equal(strip(), 'Waiting for DME');
+    const map = mhd.action('mhd:1:0');
+    assert.equal(strip(), 'Waiting for DME on Map 1');
+    finish([0x6f, 1, 0]); await map;
+    assert.equal(strip(), 'Map 1 accepted by DME');
+    const exhaust = mhd.action('mhd:2:2');
+    assert.equal(strip(), 'Waiting for DME on Exhaust Closed');
+    finish([0x7f, 0x2f, 0x33]); await exhaust;
+    assert.equal(strip(), 'Exhaust Closed rejected by DME 0x33');
+    const cooling = mhd.action('mhd:3:1');
+    assert.equal(strip(), 'Waiting for DME on Cooling On');
+    finish(null); await cooling;
+    assert.equal(strip(), 'No DME reply for Cooling On');
+    mhd.leave();
+    assert.equal(strip(), 'Waiting for DME');
 });
 
 test('all enabled idle DME buttons have a bright three-pixel outline and the selected map keeps its gold outline', async () => {

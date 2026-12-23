@@ -190,9 +190,10 @@ class Features {
     }
 
     cancelMhdOperation() {
-        if (!this.mhd.pending && !this.mhd.checking) return;
-        this.mhd.cancel();
-        this.diagnostics.reset();
+        if (this.page !== 'engine' || !this.display.mhdStrip) return;
+        const wasPending = this.mhd.pending || this.mhd.checking;
+        this.mhd.leave();
+        if (wasPending) this.diagnostics.reset();
     }
 
     action(id, held) {
@@ -483,14 +484,16 @@ class Features {
                 if (sample) boostRequest = sample.request;
             }
         }
-        if (!this.mhd.pending) this.diagnostics.tick(this.requests(now), now, [gearRequest, boostRequest], rpmRequest);
+        // Startup map detection has its own foreground and retry checks. A
+        // missing gauge PID or a backoff on another tab must not gate this read.
+        if (this.page === 'engine' && this.display.mhdStrip) this.mhd.checkMap();
+        if (!this.mhd.pending && !this.mhd.checking) this.diagnostics.tick(this.requests(now), now, [gearRequest, boostRequest], rpmRequest);
         const sae = values.sae;
         this.display.sae = sae;
         const frame = { page: this.page, pages: PAGES, language: this.display.language };
         if (this.page === 'engine') {
             frame.engine = this.enginePage(values, raw, now, motion);
             if (this.display.mhdStrip) {
-                if (this.diagnostics.hasRequested(ENGINE_READS[1])) this.mhd.checkMap();
                 frame.engine.mhd = this.mhd.view();
             }
             if (this.simulate && shiftState) frame.engine.simulating = true;

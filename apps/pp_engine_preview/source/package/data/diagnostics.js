@@ -79,7 +79,9 @@ class Diagnostics {
         return this.operation((link) => link.adjustMhd(selector, value, beforeSend));
     }
 
-    readMhdMap(beforeSend) { return this.operation((link) => link.readMhdMap(beforeSend)); }
+    readMhdMap(beforeSend, onConnected) { return this.operation((link) => link.readMhdMap(beforeSend, onConnected)); }
+
+    cancelMhdMap() { if (this.link) this.link.cancelMhdMap(); }
 
     async operation(request) {
         const generation = this.generation;

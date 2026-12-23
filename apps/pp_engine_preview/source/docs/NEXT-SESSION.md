@@ -9,6 +9,8 @@ Use the regular Settings layout I approved in 0.2.34 as the visual reference. Pr
 
 For Fault Codes, open the tab to scan automatically, keep responding modules visible, and scroll the module and code lists independently. Default results and totals include pending or confirmed faults. Keep all raw records accessible in All entries. For a release, run the Store's install-time catalog build and the complete packaged display audit in docs/WORKFLOW.md before publishing.
 
+For MHD, keep one LED and one latest DME status to the right of Max Cooling. Re-read the active map on each visible Engine visit for the documented 5C64 and 5D55 programs. Test tab returns, wake-up and late responses with the production frame and transport paths.
+
 Keep PP DATA modular and page-scoped. Preserve the shared theme, touch and knob behavior, manufacturer safety prerequisites, separate overlay surfaces, and confirmed vehicle state. Use teammates for parallel review where available and cross-check their findings. When the requested work is ready, update the relevant docs, commit and push to my development main, then publish approved app/tool changes to my Store main and verify both. Use the existing checkouts and avoid extra worktrees. For test-only and documentation-only changes, keep the existing package versions. Tell me the published versions, what passed, and what still needs a car check.
 
 My next PP DATA task is: [describe it here]

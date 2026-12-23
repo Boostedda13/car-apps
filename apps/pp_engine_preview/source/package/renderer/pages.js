@@ -171,23 +171,23 @@ function drawControllerFocus(canvas, targets, focus, editing) {
     }
 }
 
-const MHD_STATUS_SIZE = 21;
 const MHD_STATUS_WIDTH = 400;
 const ENGINE_TITLE_PICTURE_HEIGHT = 64;
 // The full 224 × 104 G80 artwork has 15 transparent rows below the tires.
 const ENGINE_TITLE_CAR_BOTTOM = 89 / 104;
 const MHD_STATUS = {
-    unknown: ['Unknown', WHITE],
+    waiting: ['Waiting for DME', THRESHOLD_COLORS.warn],
+    connected: ['DME connected', FAULT_TONES.ready.text],
     checking: ['Checking DME', THRESHOLD_COLORS.warn],
-    pending: ['Waiting for DME', THRESHOLD_COLORS.warn],
-    read: ['DME read', FAULT_TONES.ready.text],
-    readUnavailable: ['Read unavailable', WHITE],
-    accepted: ['DME accepted', FAULT_TONES.ready.text],
-    rejected: ['DME rejected', THRESHOLD_COLORS.alarm],
-    transportRefused: ['TASU refused', THRESHOLD_COLORS.alarm],
-    noReply: ['No DME reply', THRESHOLD_COLORS.warn],
-    notSent: ['Not sent', THRESHOLD_COLORS.warn],
-    uncertain: ['Unconfirmed', THRESHOLD_COLORS.warn],
+    pending: ['Waiting for DME on {choice}', THRESHOLD_COLORS.warn],
+    read: ['{choice} read from DME', FAULT_TONES.ready.text],
+    readUnavailable: ['Map read unavailable', THRESHOLD_COLORS.warn],
+    accepted: ['{choice} accepted by DME', FAULT_TONES.ready.text],
+    rejected: ['{choice} rejected by DME', THRESHOLD_COLORS.alarm],
+    transportRefused: ['TASU refused {choice}', THRESHOLD_COLORS.alarm],
+    noReply: ['No DME reply for {choice}', THRESHOLD_COLORS.warn],
+    notSent: ['{choice} not sent', THRESHOLD_COLORS.warn],
+    uncertain: ['{choice} unconfirmed', THRESHOLD_COLORS.warn],
 };
 
 function drawEngineStrip(canvas, mhd, targets, language, titlePicture) {
@@ -241,16 +241,20 @@ function drawEngineStrip(canvas, mhd, targets, language, titlePicture) {
         canvas.text(title, left, baseline, labelSize, COLOR.engineTitle);
         if (titlePicture) canvas.image(titlePicture, left + titleWidth + gap, pictureTop, pictureWidth, pictureHeight);
     }
-    if (mhd) mhd.groups.forEach(({ status }, index) => {
-        const [message, tint] = MHD_STATUS[status.state];
-        const choice = t(status.name) + (status.label === undefined ? '' : ' ' + t(status.label));
+    if (mhd) {
+        const status = mhd.status;
+        const [pattern, tint] = MHD_STATUS[status.state] || MHD_STATUS.waiting;
+        const choice = [status.name, status.label].filter((part) => part !== undefined).map(t).join(' ');
         const code = status.nrc === undefined ? '' : ' 0x' + status.nrc.toString(16).toUpperCase().padStart(2, '0');
-        const baseline = y + 20 + index * 20;
-        const size = MHD_STATUS_SIZE;
-        const left = statusLeft + canvas.textWidth(choice + '  ', size);
-        canvas.text(choice, statusLeft, baseline, size, columns[index].color);
-        canvas.text(fit(canvas, t(message) + code, statusRight - left, size), left, baseline, size, tint);
-    });
+        const message = status.state === 'readUnavailable' && status.program ?
+            t('Map unavailable on DME {program}').replace('{program}', status.program) :
+            t(pattern).replace('{choice}', choice) + code;
+        const left = statusLeft + 28;
+        const size = sizeToFit(canvas, message, statusRight - left, SIZE.caption);
+        const centerY = y + 27;
+        canvas.circle(statusLeft + 8, centerY, 7, tint);
+        canvas.text(message, left, centerY + size / 3, size, tint);
+    }
 }
 
 function drawCard(canvas, box, card, pageColor, t) {

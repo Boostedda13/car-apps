@@ -47,7 +47,7 @@ const FAULT_GAP_MS = 500;
 const MHD_MAX_VALUE = [undefined, 3, 2, 1];
 const MHD_REPLY_WINDOW_MS = 13000;
 const MHD_SOFTWARE_DID = Object.freeze([0xF1, 0x01]);
-const MHD_MAP_ROM = Object.freeze([0x08, 0, 0, 0x5D, 0x55]);
+const MHD_MAP_PROGRAMS = new Set(['00005D55', '00005C64']);
 const MHD_MAP_READ = Object.freeze([0x24, 0xB0, 0, 0x60, 0xFD, 0, 1]);
 const LINKS = new WeakMap();          // ReadOnlyDiag -> its Diag, out of reach of the app
 
@@ -74,20 +74,21 @@ function check(target, sid, data, functional) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-function supportsMhdMap(reply, log) {
+function mhdMapProfile(reply, log) {
     const firstEntry = 20, entrySize = 8;
     if (!reply || reply[0] !== 0x62 || reply[1] !== 0xF1 || reply[2] !== 0x01 ||
         reply.length < firstEntry + entrySize) return undefined;
     const programs = new Set();
     for (let at = firstEntry; at + entrySize <= reply.length; at += entrySize) {
-        if (reply[at] !== MHD_MAP_ROM[0]) continue;
-        if (MHD_MAP_ROM.every((value, index) => reply[at + index] === value)) return true;
-        programs.add(reply.slice(at + 1, at + 5).map((value) => hex(value)).join(''));
+        if (reply[at] !== 0x08) continue;
+        const program = Array.from(reply.slice(at + 1, at + 5), (value) => hex(value)).join('');
+        if (MHD_MAP_PROGRAMS.has(program)) return { supported: true };
+        programs.add(program);
     }
     // A verified record suffices for a match. An incomplete list cannot establish a mismatch.
     if (!programs.size || (reply.length - firstEntry) % entrySize) return undefined;
     log.info('MHD map read unavailable for DME program ' + Array.from(programs).join(', '));
-    return false;
+    return { supported: false, program: programs.size === 1 ? Array.from(programs)[0] : undefined };
 }
 
 class ReadOnlyDiag {
@@ -128,7 +129,7 @@ class ReadOnlyDiag {
 
     cancel() {
         this.gen++;
-        if (this.mhdMapActive) this.mhdMapActive.emit('cancel');
+        this.cancelMhdMap();
         if (this.mhdActive) {
             const { signal, replyDeadline } = this.mhdActive;
             this.mhdReadyAt = Math.max(this.mhdReadyAt, replyDeadline);
@@ -201,22 +202,28 @@ class ReadOnlyDiag {
         });
     }
 
+    cancelMhdMap() { if (this.mhdMapActive) this.mhdMapActive.emit('cancel'); }
+
     /** Slot 0–3, null for identified unsupported software/read, undefined for an inconclusive read. */
-    readMhdMap(beforeSend) {
+    readMhdMap(beforeSend, onConnected) {
         if (typeof beforeSend !== 'function') return this.blocked(new Error('MHD map read requires foreground confirmation'));
         return this.queue(async () => {
             if (Date.now() < this.mhdMapReadyAt) return undefined;
             const gen = this.gen;
             const diag = LINKS.get(this);
             const signal = new EventEmitter();
-            const opts = { signal, sendDeadlineMs: 1500, hardTimeoutMs: 2000, maxRetries: 0, beforeSend };
+            // Keep silence bounded, but honor a matching ECU response-pending
+            // frame long enough for a waking controller to finish its software list.
+            const opts = { signal, sendDeadlineMs: 1500, hardTimeoutMs: MHD_REPLY_WINDOW_MS, maxRetries: 0, beforeSend };
             this.mhdMapActive = signal;
             try {
                 const software = await diag.physical(0x12, 0x22, MHD_SOFTWARE_DID, 1200,
                     (u) => u[0] === 0x62 && u[1] === 0xF1 && u[2] === 0x01, opts);
                 if (gen !== this.gen) return undefined;
-                const supported = supportsMhdMap(software, this.log);
-                if (!supported) return supported === false ? null : undefined;
+                const profile = mhdMapProfile(software, this.log);
+                if (software && onConnected) onConnected(profile && profile.program);
+                if (!profile) return undefined;
+                if (!profile.supported) return null;
                 await sleep(this.gapMs);
                 if (gen !== this.gen) return undefined;
                 // A 63 reply has no address echo. Use a fixed address and reserve

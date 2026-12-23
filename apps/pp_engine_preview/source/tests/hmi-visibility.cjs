@@ -9,10 +9,12 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 const { EngineDashboard } = require('../package/renderer/dashboard');
-const { CODE_LIST, ContentGrid } = require('../package/renderer/pages');
+const { CODE_LIST, ContentGrid, SCREEN } = require('../package/renderer/pages');
+const { RenderClient } = require('../package/renderer/kit/renderd');
+const { Recorder } = require('../package/renderer/kit/record');
 const Overlays = require('../package/data/overlays');
 
-async function fixture(withDial) {
+async function fixture(withDial, tasu) {
     let app;
     let frameShows = 0;
     let notifyDial;
@@ -23,7 +25,14 @@ async function fixture(withDial) {
     editor.updateResources = async () => {};
     const save = Object.assign(new EventEmitter(), { getId: () => 1002 });
     const rhmi = new EventEmitter();
-    rhmi.getByName = (name) => ({ ENGINE: screen, DIAL_EDITOR: withDial && editor, DIAL_SAVE: withDial && save })[name];
+    const native = { ENGINE: screen, DIAL_EDITOR: withDial && editor, DIAL_SAVE: withDial && save };
+    if (tasu) {
+        const layout = require('../package/rhmiData/uiDescriptions/ID8/uiDescription.json').containers[1].components;
+        for (const [id, component] of Object.entries(layout)) {
+            if (component.name.startsWith('TAB_')) native[component.name] = Object.assign(new EventEmitter(), { getId: () => Number(id) });
+        }
+    }
+    rhmi.getByName = (name) => native[name];
     rhmi.openState = async (name) => { transitions.push(['open', name]); };
     rhmi.closeState = async (name) => { transitions.push(['close', name]); };
     const timers = new Map();
@@ -57,17 +66,18 @@ async function fixture(withDial) {
         clearTimeout(id) { timers.delete(id); },
         require(id) {
             if (id === 'oap-sdk/src/core/OnlineApp.js') return OnlineApp;
-            if (id === 'oap-sdk/src/someip/someipBuilders') return { buildAndInitTypedProxy: async () => ({
+            if (id === 'oap-sdk/src/someip/someipBuilders') return { buildAndInitTypedProxy: async (name) =>
+                tasu && name === 'com.harman.infotainment.systemfunctions.tasu.tasu.InternalTasu' ? tasu : ({
                 statusRotaryEncoderState: {
                     subscribe: async (listener) => { notifyDial = listener; },
                     getValue: async () => ({ frontRotaryEncoderOperation: 0 }),
                 },
             }) };
-            if (id.endsWith('/renderer/dashboard.js')) return { EngineDashboard: Dashboard };
+            if (id.endsWith('/renderer/dashboard.js')) return { EngineDashboard: tasu ? EngineDashboard : Dashboard };
             return load(id);
         },
     }, { filename });
-    app.telemetry = { show() {}, hide() {} };
+    if (!tasu) app.telemetry = { show() {}, hide() {} };
     await app.setup();
     await new Promise(setImmediate);
     const rotate = (knob) => notifyDial({ frontRotaryEncoderOperation: knob });
@@ -118,6 +128,95 @@ async function faultFixture(t) {
     });
     return { ...setup, requests, frames, scans, paints, pulse, flushRepaint };
 }
+
+test('RHMI Settings → Engine and a short foreground interruption both reread the physical DME map', async (t) => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: 100000 });
+    let slot = 0, receive;
+    const requests = [];
+    const tasu = {
+        sendTasuResponse: { subscribe(callback) { receive = callback; } },
+        sendTasuRequest({ targetAddress, serviceID, udsData }) {
+            const bytes = Array.from(udsData);
+            const header = Array(9).fill(0);
+            header[6] = targetAddress;
+            let reply;
+            if (serviceID === 0x22 && bytes.length === 2 && bytes[0] === 0xf1 && bytes[1] === 0x01) {
+                requests.push('software');
+                reply = [0x62, 0xf1, 0x01, ...Array(17).fill(0), 8, 0, 0, 0x5d, 0x55, 1, 0, 0];
+            } else if (serviceID === 0x23) {
+                assert.deepEqual(bytes, [0x24, 0xb0, 0, 0x60, 0xfd, 0, 1]);
+                requests.push('slot ' + slot);
+                reply = [0x63, slot];
+            } else {
+                reply = serviceID === 0x01 ? [0x41, bytes[0], 0] : [0x7f, serviceID, 0x31];
+            }
+            receive({ errorCode: 'NO_ERROR', udsResponse: header.concat(reply) });
+            return 'REQUEST_PENDING';
+        },
+    };
+    t.mock.method(RenderClient.prototype, 'connect', function () {
+        this.version = 3;
+        this.ready = true;
+        this.emit('ready', SCREEN);
+    });
+    const { app, screen } = await fixture(false, tasu);
+    app.features.display.mhdStrip = true;
+    const reads = t.mock.method(app.features.diagnostics, 'readMhdMap');
+    const frames = [];
+    const text = t.mock.method(Recorder.prototype, 'text');
+    t.mock.method(RenderClient.prototype, 'frame', () => {
+        const frame = app.dashboard.frame;
+        const mhd = frame.engine && frame.engine.mhd;
+        frames.push({ page: frame.page, state: mhd && mhd.status.state, reads: reads.mock.callCount(),
+            selected: mhd && mhd.groups[0].controls.filter((c) => c.active).map((c) => c.label) });
+        return true;
+    });
+    t.after(() => {
+        screen.emit('visible', { visible: false });
+        app.dashboard.hide();
+        app.telemetry.hide();
+    });
+    function pressTab(name) {
+        const sourceId = app.rhmiApplication.getByName('TAB_' + name).getId();
+        app.rhmiApplication.emit('userEvent', { eventType: 'FOCUS', sourceId, parameterMap: { 0: '1' } });
+        app.rhmiApplication.emit('userEvent', { eventType: 'ACTION', sourceId });
+    }
+    async function waitForRead(map) {
+        for (let i = 0; i < 40; i++) {
+            await new Promise(setImmediate);
+            t.mock.timers.tick(50);
+            const frame = frames.at(-1);
+            if (frame && frame.page === 'engine' && frame.state === 'read') {
+                assert.deepEqual(frame.selected, [String(map)]);
+                assert(text.mock.calls.some(({ arguments: [message] }) => message === 'Map ' + map + ' read from DME'));
+                return;
+            }
+        }
+        assert.fail('DME map ' + map + ' did not reach the Engine renderer');
+    }
+    screen.emit('visible', { visible: true });
+    await waitForRead(1);
+    pressTab('SETTINGS');
+    assert.equal(frames.at(-1).page, 'settings');
+    slot = 2;
+    const first = frames.length;
+    pressTab('ENGINE');
+    const returning = frames.slice(first).find((frame) => frame.page === 'engine');
+    assert.deepEqual(returning, { page: 'engine', state: 'checking', reads: 2, selected: [] },
+        'the first Engine frame after Settings queues a fresh read and drops the previous highlight');
+    await waitForRead(3);
+    screen.emit('focus', { focus: false });
+    slot = 3;
+    t.mock.timers.tick(50);
+    assert(app.focusTimer, 'the 300 ms focus grace period is still active');
+    assert.equal(reads.mock.callCount(), 2);
+    const reentry = frames.length;
+    screen.emit('focus', { focus: true });
+    await waitForRead(4);
+    assert.deepEqual(frames.slice(reentry).find((frame) => frame.page === 'engine'),
+        { page: 'engine', state: 'checking', reads: 3, selected: [] });
+    assert.deepEqual(requests, ['software', 'slot 0', 'software', 'slot 2', 'software', 'slot 3']);
+});
 
 test('Fault Codes waits for the visible ready dashboard, publishes reply bursts and scans once per visit', async (t) => {
     const { app, screen, timers, requests, frames, scans, pulse, flushRepaint } = await faultFixture(t);
