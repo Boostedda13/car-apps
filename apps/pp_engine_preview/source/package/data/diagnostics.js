@@ -18,6 +18,7 @@ function key({ ecu, service, id }) { return [ecu, service, id].join('/'); }
 class Diagnostics {
     constructor(connect) {
         this.connect = connect;
+        this.enabled = true;
         this.records = new Map();
         this.generation = 0;
         this.pending = false;
@@ -26,6 +27,15 @@ class Diagnostics {
         this.ordinaryNext = 0;
         this.status = 'Not queried';
         this.preferredRuns = 0;
+    }
+
+    setEnabled(enabled) {
+        if (this.enabled === enabled) return;
+        this.enabled = enabled;
+        this.reset();
+        this.records.clear();
+        this.retryAt = 0;
+        this.status = enabled ? 'Not queried' : 'Diagnostics off';
     }
 
     reset() {
@@ -38,6 +48,7 @@ class Diagnostics {
     }
 
     async getLink() {
+        if (!this.enabled) return undefined;
         if (this.link) return this.link;
         if (this.connecting) return this.connecting;
         this.connecting = this.initialize();
@@ -57,7 +68,10 @@ class Diagnostics {
                 subscribed = true;
             },
             onAvailable: (proxy, report) => report(subscribed),
-            call: (proxy, method, args) => proxy[method](args),
+            call: (proxy, method, args) => {
+                if (!this.enabled) throw new Error('Diagnostics off');
+                return proxy[method](args);
+            },
         };
         const link = new ReadOnlyDiag(signals, console, { gapMs: 150, silentAfter: 3 });
         await link.init();
@@ -87,6 +101,7 @@ class Diagnostics {
     cancelMhdMap() { if (this.link) this.link.cancelMhdMap(); }
 
     async operation(request) {
+        if (!this.enabled) return undefined;
         const generation = this.generation;
         const link = await this.getLink();
         if (generation !== this.generation) return undefined;
@@ -96,7 +111,7 @@ class Diagnostics {
     hasRequested(request) { return this.records.has(key(request)); }
 
     tick(requests, now, preferred = [], rpmFallback, widget = false) {
-        if (!widget && now < this.ordinaryNext) return;
+        if (!this.enabled || (!widget && now < this.ordinaryNext)) return;
         if (this.pending || now < this.retryAt || now < this.next || !requests.length) return;
         const candidates = rpmFallback ? [rpmFallback].concat(preferred) : preferred;
         let priority;
@@ -142,6 +157,7 @@ class Diagnostics {
     }
 
     async poll(request, generation, now, widget = false) {
+        if (!this.enabled || generation !== this.generation) return;
         this.pending = true;
         const id = key(request);
         const record = this.records.get(id) || {};
@@ -199,6 +215,7 @@ class Diagnostics {
                 record.replyGeneration = generation;
             }
         } catch (error) {
+            if (generation !== this.generation) return;
             record.replyGeneration = undefined;
             this.status = 'Diagnostic service unavailable';
             if (request.group === IGNITION) this.singleAngles = true;

@@ -16,6 +16,11 @@ function startWidget({ spawn = spawnWorker, open, read = readWidgetSettings, clo
     let fuel = false;
     let current, sample, engine, preview, foreground, timer, artwork, selected = false, closed = false;
     let lastApp = 0, retry = 0, settings = {}, settingsDue = 0, reading = false, visit = 0;
+    let inhibited = false, trustedUntil = 0;
+    function invalidatePermission() {
+        visit++;
+        trustedUntil = settingsDue = 0;
+    }
     const layer = createWidget(open, undefined, undefined, visibility);
     function retire() {
         sample = null;
@@ -51,7 +56,7 @@ function startWidget({ spawn = spawnWorker, open, read = readWidgetSettings, clo
         }
         if (closed || selected === active) return;
         selected = active;
-        visit++;
+        invalidatePermission();
         if (active) {
             settingsDue = retry = 0;
             timer = setInterval(tick, 125);
@@ -80,8 +85,10 @@ function startWidget({ spawn = spawnWorker, open, read = readWidgetSettings, clo
             reading = true;
             settingsDue = now + 5000;
             Promise.resolve().then(read).then(value => {
-                if (visit === generation) settings = value;
-            }).catch(() => {}).then(() => { reading = false; });
+                if (visit !== generation) return;
+                settings = value || {};
+                trustedUntil = settings.diagnosticsEnabled === true ? now + 6000 : 0;
+            }).catch(() => { if (visit === generation) trustedUntil = 0; }).then(() => { reading = false; });
         }
         if (!current && (now >= retry || retry - now > 10000)) start();
         if (current && !current.retiring && (now < current.heard || now - current.heard > 12000)) {
@@ -92,16 +99,18 @@ function startWidget({ spawn = spawnWorker, open, read = readWidgetSettings, clo
         if (foreground && (now < lastApp || now - lastApp >= 5000)) {
             foreground = engine = preview = null;
         }
+        const permitted = !inhibited && now < trustedUntil && trustedUntil - now <= 6000;
+        const background = permitted && !foreground;
         const live = sample && sample.fuel === fuel && now >= sample.at && now - sample.at < 1000 ? sample : {};
         const app = engine && now >= engine.at && now - engine.at < 1200 ? engine.data : null;
         const shift = settings.shiftPointEncouragement && ['both','dash'].includes(settings.shiftDestination);
         if (current && !current.retiring && current.child.connected && !current.writing &&
-            (current.active !== !!foreground || now >= current.next || current.next - now > 500)) {
+            (current.background !== background || now >= current.next || current.next - now > 500)) {
             const session = current;
             session.next = now + 500;
-            session.active = !!foreground;
+            session.background = background;
             session.writing = true;
-            session.child.send({ fuel, shift: !!shift, diagnosticUntil: foreground ? 0 : now + 1000 }, () => { session.writing = false; });
+            session.child.send({ fuel, shift: !!shift, diagnosticUntil: background ? Math.min(trustedUntil, now + 1000) : 0 }, () => { session.writing = false; });
         }
         const sim = preview && now >= preview.at && now - preview.at < 500;
         const frame = sim ? preview.frame : shift &&
@@ -130,6 +139,11 @@ function startWidget({ spawn = spawnWorker, open, read = readWidgetSettings, clo
         offer() { if (!closed) layer.offer(); },
         receive(client, message) {
             const d = message.data;
+            const disable = message.diagnosticsEnabled === false;
+            if (typeof message.diagnosticsEnabled === 'boolean' && inhibited !== disable) {
+                inhibited = disable;
+                invalidatePermission();
+            }
             foreground = client;
             lastApp = clock();
             preview = null;
@@ -147,7 +161,11 @@ function startWidget({ spawn = spawnWorker, open, read = readWidgetSettings, clo
             engine = { at: message.at, data: Object.assign(readings(d), {
                 language: d.language === 'es' ? 'es' : 'en' }) };
         },
-        leave(client) { if (foreground === client) foreground = engine = preview = null; },
+        leave(client) {
+            if (foreground !== client) return;
+            foreground = engine = preview = null;
+            invalidatePermission();
+        },
         close() {
             visibility(false);
             closed = true;

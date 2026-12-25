@@ -156,13 +156,19 @@ test('regular Settings switches units and opens Overlays by touch and iDrive pre
     touch('rpm:alarm:+', 'up');
     assert.equal(features.display.thresholds.rpm.alarm, initial + 100, 'holding the adjacent + applies one coarse step');
     const mapped = knobSlots();
-    assert.deepEqual(Array.from(mapped.keys()).slice(0, 6),
-        [TOGGLE, SIMULATE, 'settings:mhd', 'settings:spanish', 'units:toggle', 'settings:overlays'],
+    assert.deepEqual(Array.from(mapped.keys()).slice(0, 7),
+        [TOGGLE, SIMULATE, 'settings:mhd', 'settings:spanish', 'settings:diagnostics', 'units:toggle', 'settings:overlays'],
         'knob finishes the preference block before moving to gauges');
     assert(!mapped.has('units:metric') && !mapped.has('units:sae'));
     assert(mapped.has('rpm:alarm:on') && mapped.has('edit:rpm:alarm'));
 
     const tap = (id, fraction) => { touch(id, 'down', fraction); touch(id, 'up', fraction); };
+    toggleBox('settings:diagnostics');
+    assert.equal(dashboard.frame.content.settings.diagnosticsEnabled, true);
+    tap('settings:diagnostics');
+    assert.equal(dashboard.frame.content.settings.diagnosticsEnabled, false);
+    press('settings:diagnostics');
+    assert.equal(dashboard.frame.content.settings.diagnosticsEnabled, true);
     const oilMax = () => dashboard.frame.content.settings.cards.find((card) => card.key === 'oil').max.value;
     for (const fraction of [0.05, 0.97]) {
         tap('units:toggle', fraction);

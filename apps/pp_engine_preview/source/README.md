@@ -1,6 +1,6 @@
 # PP DATA development
 
-The personal Store serves PP DATA `0.2.62` with PP DATA Overlays `0.1.32`. In MGU Store, add the full source URL `https://github.com/Boostedda13/PP-ID8-APPS/tree/main` and install PP DATA. The Store installs the companion as a dependency. [Personal Store](https://github.com/Boostedda13/PP-ID8-APPS/tree/main)
+The personal Store serves PP DATA `0.2.63` with PP DATA Overlays `0.1.33`. In MGU Store, add the full source URL `https://github.com/Boostedda13/PP-ID8-APPS/tree/main` and install PP DATA. The Store installs the companion as a dependency. [Personal Store](https://github.com/Boostedda13/PP-ID8-APPS/tree/main)
 
 Development source, tests, and notes live on `main` in `Boostedda13/car-apps`, under `apps/pp_engine_preview/source`. Change the source there and use the separate Store repository for installable packages.
 
@@ -9,6 +9,12 @@ Development source, tests, and notes live on `main` in `Boostedda13/car-apps`, u
 - [Reassign or replace the Shift Encouragement pictures](docs/WORKFLOW.md#reassign-or-replace-shift-encouragement-pictures)
 - [Project handoff and lessons learned](docs/HANDOFF.md)
 - [Prompt for a new Cloud session](docs/NEXT-SESSION.md)
+
+## Pause diagnostics
+
+Before external diagnostics or flashing, park and switch **Settings → Diagnostics** off. Reopen PP DATA and confirm the red Off switch persisted. Allow any request already sent to finish and follow the flashing tool’s readiness checks. PP DATA cannot stop other apps or confirm that the vehicle is ready to flash.
+
+Off stops new PP DATA diagnostic requests, including cluster reads, fault scans and clears, MHD map checks and adjustments. It survives app exit and normal restarts. Passive vehicle signals, shortcut and climate controls remain available. Choose On to resume after the external tool has finished. Existing profiles default to On. Open PP DATA once after installation to finish settings recovery. The companion waits for saved preferences before requesting diagnostic data.
 
 ## PP DATA cluster widget test
 

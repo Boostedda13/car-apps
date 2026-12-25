@@ -14,10 +14,11 @@ function localDocument(file) {
 function object(value) { return !!value && typeof value === 'object' && !Array.isArray(value); }
 
 // Only paths an app action can change may be replayed from the journal.
-const FIELD = /^(?:language|units|mhdStrip|shiftPointEncouragement|shiftDestination|shiftStartRpm|shiftOptimalRpm|fuelScale|scales\.(?:rpm|boost|oil|coolant|intake|heat|power|torque)|thresholds\.(?:rpm|boost|oil|coolant|intake|heat)\.(?:warn|alarm)(?:Off)?)$/;
+const FIELD = /^(?:language|units|mhdStrip|diagnosticsEnabled|shiftPointEncouragement|shiftDestination|shiftStartRpm|shiftOptimalRpm|fuelScale|scales\.(?:rpm|boost|oil|coolant|intake|heat|power|torque)|thresholds\.(?:rpm|boost|oil|coolant|intake|heat)\.(?:warn|alarm)(?:Off)?)$/;
 function validEdit(edit) {
     if (!object(edit) || !Array.isArray(edit.keys) || !edit.keys.every((key) => typeof key === 'string' &&
         key.indexOf('.') < 0) || !FIELD.test(edit.keys.join('.'))) return false;
+    if (edit.keys[0] === 'diagnosticsEnabled') return typeof edit.value === 'boolean';
     if (edit.keys[0] === 'shiftStartRpm') return validRpm(edit.value) && edit.value < MAX_RPM;
     if (edit.keys[0] === 'shiftOptimalRpm') return validRpm(edit.value) && edit.value > 1;
     if (edit.keys[0] === 'shiftDestination') return validShiftDestination(edit.value);
@@ -128,7 +129,8 @@ class SettingsStore {
         }
         const source = local.data || this.document || this.recovered;
         const restoring = !local.data && !!this.recovered && !this.resolved;
-        const changed = this.edits.size > 0 || restoring;
+        // A confirmed fresh profile needs a trusted setting for the companion too.
+        const changed = this.edits.size > 0 || restoring || (!source && this.recovered === null && local.missing);
         const adopt = !!source && (!this.resolved || (local.data &&
             JSON.stringify(local.data) !== JSON.stringify(this.document)));
         const result = changed ? applyEdits(source || defaults(), this.edits) : source;

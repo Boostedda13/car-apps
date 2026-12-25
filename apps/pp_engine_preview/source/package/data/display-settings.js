@@ -48,6 +48,7 @@ class DisplaySettings {
         }
         this.units = saved.units === 'sae' || saved.units === 'metric' ? saved.units : undefined;
         this.language = saved.language === 'es' ? 'es' : 'en';
+        this.diagnosticsEnabled = saved.diagnosticsEnabled === undefined || saved.diagnosticsEnabled === true;
         this.mhdStrip = saved.mhdStrip === true;
         this.shiftPointEncouragement = saved.shiftPointEncouragement === true;
         this.shiftDestination = validShiftDestination(saved.shiftDestination) ? saved.shiftDestination : 'head-unit';
@@ -60,6 +61,7 @@ class DisplaySettings {
 
     saved() {
         return { scales: this.scales, thresholds: this.thresholds, units: this.units, mhdStrip: this.mhdStrip,
+            diagnosticsEnabled: this.diagnosticsEnabled,
             language: this.language, shiftPointEncouragement: this.shiftPointEncouragement, shiftDestination: this.shiftDestination,
             shiftStartRpm: this.shiftStartRpm, shiftOptimalRpm: this.shiftOptimalRpm };
     }
@@ -117,6 +119,10 @@ class DisplaySettings {
     action(id, held = false, simulate = false) {
         if (id === 'settings:spanish') {
             this.language = this.language === 'es' ? 'en' : 'es';
+            return true;
+        }
+        if (id === 'settings:diagnostics') {
+            this.diagnosticsEnabled = !this.diagnosticsEnabled;
             return true;
         }
         if (id === 'settings:mhd') {
@@ -179,7 +185,8 @@ class DisplaySettings {
             return this.card(key, label, unit, { value: display(value, unit, this.sae, key === 'heat'), canMinus: value > min, canPlus: value < max });
         });
         const ordered = cards.filter(({ limits }) => limits.length).concat(cards.filter(({ limits }) => !limits.length));
-        const view = { sae: this.sae, cards: ordered, mhdStrip: this.mhdStrip, shiftPointEncouragement: this.shiftPointEncouragement };
+        const view = { sae: this.sae, cards: ordered, diagnosticsEnabled: this.diagnosticsEnabled,
+            mhdStrip: this.mhdStrip, shiftPointEncouragement: this.shiftPointEncouragement };
         if (this.shiftPointEncouragement) {
             const canNarrow = this.shiftStartRpm + 1 < this.shiftOptimalRpm;
             view.shiftDestination = this.shiftDestination;

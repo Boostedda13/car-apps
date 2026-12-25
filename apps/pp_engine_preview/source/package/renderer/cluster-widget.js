@@ -5,16 +5,16 @@
 const net = require('net');
 function createWidget(connect = () => net.createConnection('/run/pp-data-overlays/ctl.sock'),
     clock = () => process.uptime() * 1000) {
-    let socket, target, expires = 0, due = 0;
+    let socket, target, enabled, expires = 0, due = 0;
     function close() {
         if (socket) socket.destroy();
         target = socket = null;
         due = 0;
     }
-    function update(data) {
+    function update(data, diagnosticsEnabled = true) {
         if (data == null) return close();
         const now = clock();
-        if (now < due) return;
+        if (enabled === diagnosticsEnabled && now < due) return;
         due = now + 250;
         try {
             if (!socket) {
@@ -44,7 +44,8 @@ function createWidget(connect = () => net.createConnection('/run/pp-data-overlay
                 current.resume();
             }
             if (!socket.destroyed && !socket.bufferSize) {
-                socket.write(JSON.stringify({ op: 'engine-widget', data, at: Date.now() }) + '\n');
+                enabled = diagnosticsEnabled;
+                socket.write(JSON.stringify({ op: 'engine-widget', data, diagnosticsEnabled, at: Date.now() }) + '\n');
             }
         } catch (error) { close(); due = now + 3000; }
     }

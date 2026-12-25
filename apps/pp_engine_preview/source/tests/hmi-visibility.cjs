@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
-const { readFileSync, mkdtempSync, rmSync } = require('node:fs');
+const { readFileSync, writeFileSync, mkdtempSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { createRequire } = require('node:module');
 const path = require('node:path');
@@ -15,6 +15,11 @@ const { Recorder } = require('../package/renderer/kit/record');
 const Overlays = require('../package/data/overlays');
 
 async function fixture(withDial, tasu) {
+    // The real app waits for a trusted preference file or completed recovery
+    // before allowing diagnostics. Keep each test independent of installed data.
+    const dir = mkdtempSync(path.join(tmpdir(), 'pp-rhmi-'));
+    test.after(() => rmSync(dir, { recursive: true, force: true }));
+    writeFileSync(path.join(dir, 'pp-settings.json'), '{}');
     let app;
     let frameShows = 0;
     let notifyDial;
@@ -73,6 +78,12 @@ async function fixture(withDial, tasu) {
                     getValue: async () => ({ frontRotaryEncoderOperation: 0 }),
                 },
             }) };
+            if (id.endsWith('/data/features.js')) {
+                const { Features } = load(id);
+                return { Features: class extends Features {
+                    constructor(connect, _, ...args) { super(connect, dir, ...args); }
+                } };
+            }
             if (id.endsWith('/renderer/dashboard.js')) return { EngineDashboard: tasu ? EngineDashboard : Dashboard };
             return load(id);
         },

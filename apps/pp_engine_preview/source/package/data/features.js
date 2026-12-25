@@ -28,7 +28,7 @@ const OPTIONAL_GEARBOX_ID = Object.assign({ optional: true }, GEARBOX_ID);
 const OPTIONAL_EGS_GEAR = Object.assign({ optional: true }, EGS_GEAR);
 const SHIFT_RPM_REQUEST = Object.assign(obd(0x0c, 5000), { optional: true, successInterval: 1500 });
 const finite = Number.isFinite;
-const DISPLAY_TOGGLES = { spanish: 'language', mhd: 'mhdStrip', 'shift-point-encouragement': 'shiftPointEncouragement' };
+const DISPLAY_TOGGLES = { diagnostics: 'diagnosticsEnabled', spanish: 'language', mhd: 'mhdStrip', 'shift-point-encouragement': 'shiftPointEncouragement' };
 const SHIFT_FIELDS = { start: 'shiftStartRpm', optimal: 'shiftOptimalRpm', destination: 'shiftDestination' };
 const n = (value, unit, digits) => finite(value) ? value.toFixed(digits || 0) + (unit ? ' ' + unit : '') : '—';
 const text = (value) => value === undefined || value === null ? '—' : String(value);
@@ -72,9 +72,10 @@ class Features {
     constructor(connect, directory, faultBlockReason = () => ({ text: 'Open the Fault Codes tab', tone: 'warning' }),
         canAdjustMhd = () => false, settingsOptions = {}, onFaultChange) {
         this.diagnostics = new Diagnostics(connect);
-        this.faults = new Faults(this.diagnostics, directory, faultBlockReason, onFaultChange);
+        this.faults = new Faults(this.diagnostics, directory, (now, parked) =>
+            this.diagnostics.enabled ? faultBlockReason(now, parked) : { text: 'Diagnostics off', tone: 'warning' }, onFaultChange);
         this.faultScanOnEntry = false;
-        this.mhd = new Mhd(this.diagnostics, canAdjustMhd);
+        this.mhd = new Mhd(this.diagnostics, cooling => this.diagnostics.enabled && canAdjustMhd(cooling));
         this.settingsStore = new SettingsStore(path.join(directory, 'pp-settings.json'), settingsOptions,
             (document) => this.adoptSettings(document));
         const saved = this.settingsStore.initialSettings();
@@ -91,6 +92,20 @@ class Features {
         this.lastSae = null;
         this.liveBoostSeen = false;
         if (this.settingsStore.document && this.settingsStore.pending) this.flushSettings();
+        this.syncDiagnostics();
+    }
+
+    syncDiagnostics() {
+        const enabled = !!this.settingsStore.resolved && !this.settingsStore.pending && this.display.diagnosticsEnabled !== false;
+        if (this.diagnostics.enabled === enabled) return;
+        this.diagnostics.setEnabled(enabled);
+        this.faultScanOnEntry = enabled && this.page === 'faults';
+        if (enabled) return;
+        this.mhd.leave();
+        this.faults.cancel();
+        this.resetFuelFlow();
+        this.peaks = {};
+        this.liveBoostSeen = false;
     }
 
     select(page) {
@@ -101,7 +116,7 @@ class Features {
         this.faults.cancel();
         this.mhd.leave();
         this.page = page;
-        this.faultScanOnEntry = page === 'faults';
+        this.faultScanOnEntry = this.diagnostics.enabled && page === 'faults';
         if (this.faultScanOnEntry) this.faults.resetView();
         this.shiftEncouragement.reset();
         this.offset = 0;
@@ -114,7 +129,7 @@ class Features {
     }
 
     pause(keepDialEdit = false) {
-        this.faultScanOnEntry = this.page === 'faults';
+        this.faultScanOnEntry = this.diagnostics.enabled && this.page === 'faults';
         if (this.faultScanOnEntry) this.faults.resetView();
         this.shiftEncouragement.reset();
         if (!keepDialEdit) this.finishDialEdit(false);
@@ -164,11 +179,16 @@ class Features {
     }
 
     saveSettings(recovered) {
-        return this.settingsStore.sync(() => this.currentSettings(), recovered);
+        const saved = this.settingsStore.sync(() => this.currentSettings(), recovered);
+        this.syncDiagnostics();
+        return saved;
     }
 
     refreshSettings() {
-        return this.settingsStore.resolved || this.settingsStore.sync(() => this.currentSettings());
+        if (this.settingsStore.resolved) return true;
+        const resolved = this.settingsStore.sync(() => this.currentSettings());
+        this.syncDiagnostics();
+        return resolved;
     }
 
     currentSettings() {
@@ -206,7 +226,7 @@ class Features {
             if (id === 'scan' && this.faults.operation) this.faultScanOnEntry = false;
             return;
         }
-        if (this.page === 'engine' && this.display.mhdStrip && id.indexOf('mhd:') === 0) { this.mhd.action(id); return; }
+        if (this.diagnostics.enabled && this.page === 'engine' && this.display.mhdStrip && id.indexOf('mhd:') === 0) { this.mhd.action(id); return; }
         if (this.page === 'details' && (id === 'previous' || id === 'next')) {
             const offset = clamp(this.offset + (id === 'next' ? 1 : -1), 0, DETAIL_PAGES.length - 1);
             if (offset !== this.offset) {
@@ -230,6 +250,7 @@ class Features {
         }
         if (this.page === 'settings' && !this.overlays.open && this.display.action(id, held, this.simulate)) {
             this.rememberDisplay(id);
+            if (id === 'settings:diagnostics' && !this.display.diagnosticsEnabled) this.syncDiagnostics();
             if (!held) this.saveSettings();
             return true;
         }
@@ -507,10 +528,10 @@ class Features {
         }
         // Startup map detection has its own foreground and retry checks. A
         // missing gauge PID or a backoff on another tab must not gate this read.
-        if (this.page === 'engine' && this.display.mhdStrip) this.mhd.checkMap();
+        if (this.diagnostics.enabled && this.page === 'engine' && this.display.mhdStrip) this.mhd.checkMap();
         const liveWidget = this.page === 'engine' && !this.simulate &&
             (this.clusterTarget === 'ppdata' || this.clusterTarget === 'ppfuel');
-        if (!this.mhd.pending && !this.mhd.checking) this.diagnostics.tick(this.requests(now), now,
+        if (this.diagnostics.enabled && !this.mhd.pending && !this.mhd.checking) this.diagnostics.tick(this.requests(now), now,
             [gearRequest, boostRequest, liveWidget && this.clusterTarget === 'ppdata' ? REQUESTS[0] : null],
             rpmRequest, liveWidget);
         const sae = values.sae;
@@ -518,7 +539,7 @@ class Features {
         const frame = { page: this.page, pages: PAGES, language: this.display.language };
         if (this.page === 'engine') {
             frame.engine = this.enginePage(values, raw, now, motion);
-            if (this.display.mhdStrip) {
+            if (this.diagnostics.enabled && this.display.mhdStrip) {
                 frame.engine.mhd = this.mhd.view();
             }
             if (this.simulate && shiftState) frame.engine.simulating = true;
@@ -538,7 +559,7 @@ class Features {
         if (this.page === 'transmission') frame.content = this.transmissionPage(sae, now);
         if (this.page === 'details') frame.content = this.detailsPage(now, raw, sae);
         if (this.page === 'faults') {
-            if (this.faultScanOnEntry && this.faults.canStart(now, false)) {
+            if (this.diagnostics.enabled && this.faultScanOnEntry && this.faults.canStart(now, false)) {
                 this.faultScanOnEntry = false;
                 this.faults.start();
             }

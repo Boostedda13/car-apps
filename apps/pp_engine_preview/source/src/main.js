@@ -179,6 +179,9 @@ class EnginePage extends OnlineApp {
                 const page = this.features.page;
                 const changed = this.features.action(action, held);
                 if (held && !changed) return false;
+                if (action === 'settings:diagnostics' && this.widget) {
+                    this.widget.update(false, this.features.diagnostics.enabled);
+                }
                 if (this.features.page !== page) {
                     if (this.widget) this.widget.update(null);
                     this.telemetry.show(this.features.page);
@@ -475,7 +478,8 @@ class EnginePage extends OnlineApp {
                 catch (error) { this.widgetUnavailable = true; console.warn('PP DATA widget:', error.message); }
             }
             if (this.widget) this.widget.update(view.page === 'engine' &&
-                view.engine && view.engine.widget || false);
+                view.engine && view.engine.widget || false,
+                this.features.diagnostics.enabled);
         }
         if (this.dashboard && this.dashboard.update(view)) return;
         if (this.painting) return;

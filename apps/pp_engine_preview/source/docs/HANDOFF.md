@@ -2,7 +2,9 @@
 
 ## Current release and next vehicle check
 
-PP DATA 0.2.62 and Overlays 0.1.32 request the Store’s native **Restart pending** notice for the companion when the renderer status lacks the exact loaded widget registration. Missing or unreadable status also triggers the precautionary warning. A restart clears the Store marker, so investigate a still-missing widget before restarting again. See [selection instructions](../README.md#pp-data-cluster-widget-test). The G87 showed the old Engine-only widget. Both PP displays vanished after about four minutes with BMW screens still on. Cause unknown. Preserve Store logs and verify independent operation for at least ten minutes.
+**PP DATA 0.2.63 and Overlays 0.1.33** add Settings → Diagnostics. Default On for legacy profiles. Both readers wait for trusted preferences. The app sends its effective permission even on Settings, bypassing the ordinary sample throttle for changes. An Off message vetoes leases until an explicit On and a fresh saved preference. An unreadable file, pending journal, expired read or unresolved recovery prevents background requests. Keep passive signals and shift artwork separate from TASU. Off cannot retract a transmitted command or suspend another app.
+
+PP DATA 0.2.62 and Overlays 0.1.32 introduced the Store’s native **Restart pending** notice for the companion when the renderer status lacks the exact loaded widget registration. Missing or unreadable status also triggers the precautionary warning. A restart clears the Store marker, so investigate a still-missing widget before restarting again. See [selection instructions](../README.md#pp-data-cluster-widget-test). The G87 showed the old Engine-only widget. Both PP displays vanished after about four minutes with BMW screens still on. Cause unknown. Preserve Store logs and verify independent operation for at least ten minutes.
 
 The owner reported missing background data and 5–10 second refreshes with blanks on 0.2.61. The specific on-car cause is unconfirmed. Overlays already forks one diagnostic worker per selection. Version 0.1.32 accepts wrapped native fields and recovers after five seconds of app silence. If CDS RPM is absent for 1.25 seconds it checks physical OBD PID 0C on the same queue. A stopped engine or three consecutive probe failures halt probing until native recovery or a new reader session. Look for `PP DATA widget TASU` in the service journal.
 
@@ -18,8 +20,8 @@ The original PP.Tuned Review Studio PNG lives in Boostedda13/pp_data_log_review_
 
 ## Latest offline verification
 
-- All 411 JavaScript cases across 52 source suites and all 11 Python packaging tests passed. The release replay now covers the 17 suites previously omitted. It blocks missing or duplicate suite assignments, skipped cases and mismatches between source and packaged tests. [Release checks](WORKFLOW.md#tests-and-local-screen-preview)
-- All 409 runtime cases passed again against extracted packages, including 154 app cases, 230 companion cases and 25 paired cases. Two additional source cases test developer tools. Fault Codes and Overlays tests check displayed messages alongside enabled controls in English and Spanish.
+- All 418 JavaScript cases across 52 source suites and all 11 Python packaging tests passed. The release replay now covers the 17 suites previously omitted. It blocks missing or duplicate suite assignments, skipped cases and mismatches between source and packaged tests. [Release checks](WORKFLOW.md#tests-and-local-screen-preview)
+- All 416 runtime cases passed again against extracted packages, including 159 app cases, 232 companion cases and 25 paired cases. Two additional source cases test developer tools. Fault Codes and Overlays tests check displayed messages alongside enabled controls in English and Spanish.
 - All 14 installed-launch scenarios passed on each of two deploy versions under Node 8.16.2. With simulated vehicle replies, the dashboard opened Fault Codes, retried a temporary refusal, displayed the confirmed code and kept Clear disabled while moving. [Installed launch test](WORKFLOW.md#verify-idrive-launch)
 
 ## PP DATA 0.2.57 fault scan retries

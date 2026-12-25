@@ -259,3 +259,36 @@ test('an atomic write failure preserves the last complete file and later retries
     assert.equal(restarted.display.mhdStrip, false);
     assert.equal(restarted.flow.k, saved.fuelScale);
 });
+
+test('Diagnostics defaults on, persists off across restarts and survives unrelated settings edits', t => {
+    const saved = preferences();
+    const { open, read } = fixture(t, saved);
+    const first = open();
+    assert.equal(first.display.diagnosticsEnabled, true);
+    assert.equal(first.action('settings:diagnostics'), true);
+    first.flushSettings();
+    assert.deepEqual(read(), { ...saved, diagnosticsEnabled: false });
+    const second = open();
+    assert.equal(second.display.diagnosticsEnabled, false);
+    second.action('settings:spanish');
+    second.flushSettings();
+    assert.equal(open().display.diagnosticsEnabled, false);
+    assert.equal(second.action('settings:diagnostics'), true);
+    second.flushSettings();
+    assert.equal(open().display.diagnosticsEnabled, true);
+});
+
+test('confirmed fresh install stores a diagnostics preference, queued Off overrides an older backup', t => {
+    const a = fixture(t);
+    assert(a.open().restoreSettings(null));
+    assert.equal(a.read().diagnosticsEnabled,true);
+    const b = fixture(t);
+    const pending = b.open();
+    pending.action('settings:diagnostics');
+    pending.pause();
+    const next = b.open();
+    assert(next.restoreSettings({diagnosticsEnabled:true,language:'es'}));
+    assert.equal(b.read().diagnosticsEnabled,false);
+    assert.equal(next.diagnostics.enabled,false);
+    assert.equal(b.read().language,'es');
+});

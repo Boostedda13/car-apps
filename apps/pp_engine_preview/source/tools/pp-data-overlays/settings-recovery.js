@@ -16,7 +16,7 @@ const TRASH = ID8 + '/trash';
 const PREINSTALLED = '/usr/lib/oap-mainapp21/preinstalled_apps/';
 const VERSION = /^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$/;
 const STAMP = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(\d{3})Z$/;
-const SETTINGS_KEYS = ['language', 'units', 'scales', 'thresholds', 'fuelScale', 'mhdStrip', 'shiftPointEncouragement',
+const SETTINGS_KEYS = ['diagnosticsEnabled', 'language', 'units', 'scales', 'thresholds', 'fuelScale', 'mhdStrip', 'shiftPointEncouragement',
     'shiftDestination', 'shiftStartRpm', 'shiftOptimalRpm'];
 
 const object = (value) => !!value && typeof value === 'object' && !Array.isArray(value);
@@ -153,7 +153,7 @@ function validPackage(pkg) {
 }
 
 async function readCurrentDisplaySettings(options) {
-    const { readEntry, readPackage, readSettings } = appSettingsReader(options);
+    const { io, readEntry, readPackage, readSettings } = appSettingsReader(options);
     try {
         const entry = await readEntry('');
         if (!sameApp(entry)) return undefined;
@@ -162,6 +162,8 @@ async function readCurrentDisplaySettings(options) {
         if (!validPackage(pkg)) return undefined;
         const doc = await readSettings('', uid);
         if (!object(doc)) return undefined;
+        // The primary may predate a pending Off edit following a failed write.
+        if (await io.exists(appHome(uid) + '/data/pp-settings-pending.json', uid)) return undefined;
 
         // An update can replace the registered home while its preferences are being read.
         const active = await readPackage('', uid);

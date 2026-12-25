@@ -4,8 +4,10 @@ const { readCurrentDisplaySettings } = require('./settings-recovery');
 const DisplaySettings = require('../../package/data/display-settings');
 
 async function readWidgetSettings(options) {
-    const display = new DisplaySettings(await readCurrentDisplaySettings(options) || {});
+    const saved = await readCurrentDisplaySettings(options);
+    const display = new DisplaySettings(saved || {});
     return {
+        diagnosticsEnabled: !!saved && (saved.diagnosticsEnabled === undefined || saved.diagnosticsEnabled === true),
         units: display.units,
         language: display.language,
         boostMax: display.scales.boost,

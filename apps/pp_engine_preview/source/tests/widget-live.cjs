@@ -15,7 +15,7 @@ test('Cluster selection owns the reader across app exit, parking and reconnect',
         image(options){assert.equal(options.remember,1);return 1;},
         pixels(ref, rects, pixels){ frames.push(pixels.length);return true; },
     });
-    const widget = startWidget({open:()=>client,read:async()=>({}),spawn(){
+    const widget = startWidget({open:()=>client,read:async()=>({diagnosticsEnabled:true}),spawn(){
         const child=Object.assign(new EventEmitter(),{connected:true, send(m, cb){this.last=m;cb();},
             disconnect(){this.connected=false;},kill(){}});
         children.push(child);return child;
@@ -25,12 +25,17 @@ test('Cluster selection owns the reader across app exit, parking and reconnect',
     client.emit('target','ppdata','shown');
     await settle();
     const child=children[0];
+    assert.equal(child.last.diagnosticUntil,0);
+    t.mock.timers.tick(125);
     assert.ok(child.last.diagnosticUntil>Date.now());
     const app={};
     widget.receive(app,{at:Date.now(),data:{boost:1.6}});
     t.mock.timers.tick(125);
     assert.equal(child.last.diagnosticUntil,0);
     widget.leave(app);
+    t.mock.timers.tick(125);
+    assert.equal(child.last.diagnosticUntil,0);
+    await settle();
     t.mock.timers.tick(125);
     assert.ok(child.last.diagnosticUntil>Date.now());
     assert.equal(child.connected,true);
@@ -244,7 +249,7 @@ async function shiftCluster(t, destination, enabled = true) {
         disconnect(){this.connected=false;}, kill(){},
     });
     const widget = startWidget({open:()=>client, spawn:()=>child, clock:()=>now,
-        read:async()=>({shiftDestination:destination, shiftPointEncouragement:enabled,
+        read:async()=>({diagnosticsEnabled:true, shiftDestination:destination, shiftPointEncouragement:enabled,
             shiftStartRpm:6000, shiftOptimalRpm:7200})});
     const app = {};
     t.after(()=>{ widget.close(); child.emit('close'); });
@@ -411,4 +416,49 @@ test('missing CDS probe stops after three timeouts and never dispatches measurem
     const {advance,calls} = background(t);
     for (let i=0;i<120;i++) await advance(500,null);
     assert.deepEqual(calls, [[1,12],[1,12],[1,12]]);
+});
+
+test('Diagnostics Off wins over late settings reads, app exit and widget changes until saved On', async t => {
+    t.mock.timers.enable({apis:['setInterval','setTimeout','Date'],now:10000});
+    const client = Object.assign(new EventEmitter(), {
+        backend:'id8', targets:'ppdata:2240x896,ppfuel:2240x896',
+        connect(){ this.emit('ready'); }, close(){}, image(o){return o.target;}, pixels(){return true;},
+    });
+    const child = Object.assign(new EventEmitter(),{
+        connected:true, send(m,cb){this.last=m;cb();}, disconnect(){this.connected=false;}, kill(){},
+    });
+    let release;
+    const widget = startWidget({open:()=>client,spawn:()=>child,read:()=>new Promise(resolve=>{ release=resolve; })});
+    t.after(()=>{widget.close(); child.emit('close');});
+    const app = {};
+    const notify = diagnosticsEnabled => widget.receive(app, {at:Date.now(),data:false,diagnosticsEnabled});
+    const tick = async (ms=125) => { t.mock.timers.tick(ms); await settle(); };
+    widget.offer();
+    client.emit('target','ppdata','shown');
+    await tick();
+    assert.equal(child.last.diagnosticUntil,0);
+    notify(false);
+    widget.leave(app);
+    release({diagnosticsEnabled:true});
+    await settle();
+    await tick();
+    assert.equal(child.last.diagnosticUntil,0);
+    client.emit('target','ppfuel','shown');
+    release({diagnosticsEnabled:true});
+    await settle();
+    await tick(5500);
+    assert.equal(child.last.diagnosticUntil,0);
+    notify(true);
+    widget.leave(app);
+    release({diagnosticsEnabled:false});
+    await settle();
+    await tick();
+    assert.equal(child.last.diagnosticUntil,0);
+    release({diagnosticsEnabled:true});
+    await settle();
+    await tick();
+    assert.ok(child.last.diagnosticUntil > Date.now());
+    notify(false);
+    await tick();
+    assert.equal(child.last.diagnosticUntil,0);
 });

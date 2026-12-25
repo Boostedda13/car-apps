@@ -81,6 +81,9 @@ function drawPreferenceRows(canvas, targets, x, y, settings, language, t, editin
         drawShiftDestination(canvas, targets, x + width + gap, y + step, settings.shiftDestination, t);
     }
     row(x, y + 2 * step, width, 'settings:spanish', 'Español', language === 'es', METRIC_COLORS.intake);
+    const diagnostics = settings.diagnosticsEnabled !== false;
+    row(x + width + gap, y + 2 * step, 592, 'settings:diagnostics', 'Diagnostics', diagnostics,
+        diagnostics ? METRIC_COLORS.coolant : METRIC_COLORS.oil);
     row(x, y + 3 * step, width, 'units:toggle', 'Display units', settings.sae, PAGE_COLORS.settings, settings.sae ? 'SAE' : 'Metric');
     y += 4 * step + 12;
     const navHeight = 72;

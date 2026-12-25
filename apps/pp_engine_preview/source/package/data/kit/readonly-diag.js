@@ -298,7 +298,12 @@ class ReadOnlyDiag {
         return this.queue(async () => {
             this.stats.sent++;
             const t0 = Date.now();
-            const uds = await LINKS.get(this).physical(target, sid, d, timeoutMs || 1500, accept);
+            // A busy transport can retry after cancel() and a rapid disable/enable.
+            // Check the originating generation on every attempt, including retries.
+            const generation = this.gen;
+            const uds = await LINKS.get(this).physical(target, sid, d, timeoutMs || 1500, accept, {
+                beforeSend: () => { if (generation !== this.gen) throw new Error('Read cancelled'); },
+            });
             if (uds) { this.stats.ms += Date.now() - t0; this.stats.timed++; }
             if (!uds) {
                 this.stats.missed++;
