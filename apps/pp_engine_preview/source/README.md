@@ -1,6 +1,6 @@
 # PP DATA development
 
-The personal Store serves PP DATA `0.2.57` with PP DATA Overlays `0.1.27`. In MGU Store, add the full source URL `https://github.com/Boostedda13/PP-ID8-APPS/tree/main` and install PP DATA. The Store installs the companion as a dependency. [Personal Store](https://github.com/Boostedda13/PP-ID8-APPS/tree/main)
+The personal Store serves PP DATA `0.2.58` with PP DATA Overlays `0.1.28`. In MGU Store, add the full source URL `https://github.com/Boostedda13/PP-ID8-APPS/tree/main` and install PP DATA. The Store installs the companion as a dependency. [Personal Store](https://github.com/Boostedda13/PP-ID8-APPS/tree/main)
 
 Development source, tests, and notes live on `main` in `Boostedda13/car-apps`, under `apps/pp_engine_preview/source`. Change the source there and use the separate Store repository for installable packages.
 
@@ -9,6 +9,12 @@ Development source, tests, and notes live on `main` in `Boostedda13/car-apps`, u
 - [Reassign or replace the Shift Encouragement pictures](docs/WORKFLOW.md#reassign-or-replace-shift-encouragement-pictures)
 - [Project handoff and lessons learned](docs/HANDOFF.md)
 - [Prompt for a new Cloud session](docs/NEXT-SESSION.md)
+
+## PP DATA cluster widget test
+
+After updating, let iDrive complete a normal full start while parked. Open **PP DATA → Engine** and leave it visible. In the instrument cluster's widget or content menu, use the steering-wheel controls to select **PP DATA**. Try ROAD first. Pick the BMW map again to switch back. The widget only appears while Engine is active with simulation off. BMW controls availability in each layout.
+
+The companion requires **Cluster renderer 0.11.0 or later** from Robert Nisipeanu’s iDrive Apps Store source. Maps on Cluster is unnecessary. The renderer reads the companion's registration at startup. Never manually restart the cluster renderer on iDrive 8.
 
 ## App behavior
 
@@ -25,7 +31,7 @@ Development source, tests, and notes live on `main` in `Boostedda13/car-apps`, u
 - On supported MHD DME software, opening or returning to Engine reads the current map and highlights the confirmed selection. Missed startup replies retry while Engine stays open. Unselected choices have a visible outline. One small LED and the latest status message appear to the right of Max Cooling. [Supported software and validation](docs/HANDOFF.md#mhd-map-readback-and-command-feedback)
 - Each seat button paints its own LED strip. While heat is on the strip is a dark band with one 24 × 8 px LED per level the seat has: red for each confirmed level, dark gray for the rest. The fifth tap turns every LED off on a four-level seat, and about three seconds later the strip is clear. While one of its seat buttons is on the screen, the companion keeps IterioDev Overlays’ button on that spot switched off, so only one tool draws a seat button. [Seat drawing and verification](docs/HEATED-SEAT-DRAWING.md)
 - Settings → Overlays places Shortcuts, M Mode, and Shift lights in three equal-width cards. The M Mode card configures the steering-wheel M1 and M2 buttons. After a vehicle wake it shows which service or reading it is waiting for while the companion reconnects. The companion applies saved ROAD and SPORT mappings on confirmed setup changes, including while PP DATA is closed. If an earlier ROAD request finishes after you have reselected a setup mapped to SPORT, the companion follows the latest confirmed selection during the feedback window. Linking and startup SPORT are opt-in. Select TRACK through BMW M Mode. [M Mode behavior](tools/pp-data-overlays/README.md#m-mode)
-- Shift lights can appear in the cluster and optionally on the HUD of a supported iDrive 8 vehicle. Enable them in Settings → Overlays and choose the start and flash RPM. The feature uses Robert Nisipeanu’s optional Cluster renderer. Cars reporting factory M lights use their own display. [Shift-light settings](tools/pp-data-overlays/README.md#shift-lights)
+- Shift lights can appear in the cluster and optionally on the HUD of a supported iDrive 8 vehicle. Enable them in Settings → Overlays and choose the start and flash RPM. The feature uses Robert Nisipeanu’s Cluster renderer. Cars reporting factory M lights use their own display. [Shift-light settings](tools/pp-data-overlays/README.md#shift-lights)
 
 ## Source map
 

@@ -37,6 +37,7 @@ class StorePackageTest(unittest.TestCase):
             self.assertEqual((companion["id"], companion["version"]), (tool_source["id"], tool_source["version"]))
             self.assertEqual(app["mguHmi"], ["ID8"])
             self.assertEqual(app["requires"][companion["id"]], companion["version"])
+            self.assertEqual(companion["requires"]["cluster-render"], "0.11.0")
             for component in (app, companion):
                 artifact = component["artifact"]
                 data = (artifacts / artifact["name"]).read_bytes()
@@ -118,6 +119,21 @@ class StorePackageTest(unittest.TestCase):
 
             with tarfile.open(artifacts / companion["artifact"]["name"], "r:gz") as archive:
                 members = archive.getnames()
+                packed_tool = json.load(archive.extractfile("component.json"))
+                self.assertEqual(packed_tool["requires"], companion["requires"])
+                widget_path = "cluster-render.d/ppdata.conf"
+                widget_file = archive.getmember("files/" + widget_path)
+                widget = archive.extractfile(widget_file).read()
+                self.assertEqual(widget_file.mode, 0o644)
+                self.assertEqual(widget_file.uid, 0)
+                self.assertIn({"path": widget_path, "mode": "0644", "sha256": hashlib.sha256(widget).hexdigest()},
+                              packed_tool["files"])
+                widget_settings = widget.decode().splitlines()
+                self.assertIn("id8_targets += ppdata", widget_settings)
+                self.assertIn("id8_ppdata_description = PP DATA", widget_settings)
+                self.assertIn("id8_ppdata_focus = 0", widget_settings)
+                self.assertFalse(any(line.startswith("id8_ppdata_layouts") for line in widget_settings))
+                self.assertNotIn("cluster-render.service", packed_tool["restart"])
                 for name in members:
                     self.assertFalse({"tests", "fixtures"}.intersection(Path(name).parts), name)
                 self.assertIn("files/tools/pp-data-overlays/strip.js", members)

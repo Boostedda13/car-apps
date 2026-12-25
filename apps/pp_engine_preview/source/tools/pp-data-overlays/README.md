@@ -1,10 +1,16 @@
 # PP DATA Overlays for iDrive 8
 
-PP DATA `0.2.57` requires the PP DATA Overlays tool `0.1.27` or later. The Store installs or updates the tool as part of installing PP DATA. PP DATA supplies the settings screen and the tool draws the shortcut and heat icons through Robert's mgu-render. The tool uses the installed iDrive firmware for screen navigation and climate requests.
+PP DATA `0.2.58` requires the PP DATA Overlays tool `0.1.28` or later. The Store installs or updates the tool as part of installing PP DATA. PP DATA supplies the settings screen and the tool draws the shortcut and heat icons through Robert's mgu-render. The tool uses the installed iDrive firmware for screen navigation and climate requests.
 
 Settings → Overlays shows three equal-width cards for shortcuts, M Mode mappings, and shift lights. The lower climate bar still shows the live seat and steering-wheel heat icons. Tap a shortcut slot to open its destination and icon controls inline. The picker and assigned slots show the artwork used on the lower bar. App previews load only for visible choices and slots.
 
 The foreground PP DATA app uses fresh measured RPM to select among eight Shift Encouragement pictures between the Start RPM and Optimal shift point RPM set in regular Settings. The separate Simulate button uses fresh zero vehicle speed to play the pictures on a timer for the current app session.
+
+## PP DATA cluster widget test
+
+After updating, let iDrive complete a normal full start while parked. Open **PP DATA → Engine** and leave it visible. In the instrument cluster's widget or content menu, use the steering-wheel controls to select **PP DATA**. Try ROAD first. Pick the BMW map again to switch back. The widget only appears while Engine is active with simulation off. BMW controls availability in each layout.
+
+The companion requires **Cluster renderer 0.11.0 or later** from Robert Nisipeanu’s iDrive Apps Store source. Maps on Cluster is unnecessary. The renderer reads the companion's registration at startup. Never manually restart the cluster renderer on iDrive 8.
 
 ## Settings recovery after a reboot update
 
@@ -12,7 +18,7 @@ An in-place Store update keeps PP DATA’s preferences in its app data directory
 
 ## Shift lights
 
-PP DATA can show eight progressive shift-light segments on each side of the instrument cluster’s upper guide area. The HUD option also shows them above the speed readout on equipped vehicles. Cars reporting factory M shift lights use the BMW display. The custom lights require **Cluster renderer 0.3.6 or later** from Robert Nisipeanu’s iDrive Apps source. The climate strip uses its own renderer and works independently. [Cluster renderer](https://github.com/robertnisipeanu/idrive-apps/tree/main/native/cluster-render)
+PP DATA can show eight progressive shift-light segments on each side of the instrument cluster’s upper guide area. The HUD option also shows them above the speed readout on equipped vehicles. Cars reporting factory M shift lights use the BMW display. The custom lights require **Cluster renderer 0.11.0 or later** from Robert Nisipeanu’s iDrive Apps source. The climate strip uses its own renderer and works independently. [Cluster renderer](https://github.com/robertnisipeanu/idrive-apps/tree/main/native/cluster-render)
 
 In Settings → Overlays, turn on shift lights and choose whether to include the HUD. The feature starts off, with the HUD option selected. Set the first threshold between 2,000 and 9,000 RPM and the flash threshold between 3,000 and 10,000 RPM. Both change in steps of 100 RPM, with a minimum 500 RPM separation. Defaults are 4,500 and 6,500 RPM. All segments flash at the second threshold. The companion draws from fresh engine-speed readings. You can save these settings before installing Cluster renderer, and they persist across restarts. [Reference Overlays release](https://github.com/IterioDev/car-apps/tree/1.1.100/apps/iteriodev_overlays#shift-lights)
 
@@ -45,8 +51,8 @@ The builder writes these files to `--out`. Keep them together under `mgu-repo/` 
 
 | File | Purpose |
 | --- | --- |
-| `pp_engine_preview@0.2.57.tgz` | PP DATA app source package. The Store builds it on the MGU with a stock BMW SDK donor. |
-| `pp-data-overlays@0.1.27.tgz` | Overlay companion. Requires mgu-deploy `0.7.11` or later and mgu-render `0.6.10` or later. |
+| `pp_engine_preview@0.2.58.tgz` | PP DATA app source package. The Store builds it on the MGU with a stock BMW SDK donor. |
+| `pp-data-overlays@0.1.28.tgz` | Overlay companion. Requires mgu-deploy `0.7.11` or later and mgu-render `0.6.10` or later. |
 | `catalog.json` and `PP.png` | Store listing, package sizes, SHA-256 hashes, and PP DATA artwork. |
 
 ## Head-unit integration

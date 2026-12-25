@@ -441,7 +441,10 @@ class Features {
         if (finite(speed) && values.speed === '--') engine.speed = reading(speed, 'km/h', sae);
         engine.boostBar = air.boost;
         if (finite(air.boost)) engine.boost = formatBoost(air.boost, sae);
-        if (values.oil === '--') engine.oil = temperature(this.diagnostics.obdValue(0x5c, now), sae).replace('—', '--');
+        const oil = values.oil === '--' ? this.diagnostics.obdValue(0x5c, now) : raw.oil - 48;
+        engine.widget = { oil, intake: air.intake, heat: air.heat, boost: air.boost,
+            boostMax: this.display.scales.boost, units: sae ? 'sae' : 'metric', language: this.display.language };
+        if (values.oil === '--') engine.oil = temperature(oil, sae).replace('—', '--');
         if (values.coolant === '--') engine.coolant = temperature(this.diagnostics.obdValue(0x05, now), sae).replace('—', '--');
         engine.intake = temperature(air.intake, sae).replace('—', '--');
         engine.heat = temperatureDifference(air.heat, sae).replace('—', '--');

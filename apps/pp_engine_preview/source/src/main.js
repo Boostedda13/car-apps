@@ -179,7 +179,10 @@ class EnginePage extends OnlineApp {
                 const page = this.features.page;
                 const changed = this.features.action(action, held);
                 if (held && !changed) return false;
-                if (this.features.page !== page) this.telemetry.show(this.features.page);
+                if (this.features.page !== page) {
+                    if (this.widget) this.widget.update(null);
+                    this.telemetry.show(this.features.page);
+                }
                 else this.paint(...this.latest);
                 return true;
             };
@@ -417,6 +420,7 @@ class EnginePage extends OnlineApp {
                 this.closeDialEdit(false, false);
                 this.dialPhase = null;
             }
+            if (this.widget) this.widget.update(null);
             if (this.dashboard) this.dashboard.hide();
             if (this.features) this.features.pause(coveredEditor);
             this.latest = null;
@@ -462,6 +466,14 @@ class EnginePage extends OnlineApp {
                 if (!this.featureError) console.warn('PP DATA pages:', error.message);
                 this.featureError = true;
             }
+        }
+        if (this.isActive() && !this.focusTimer && this.features) {
+            if (!this.widget && !this.widgetUnavailable) {
+                try { this.widget = require(path.join(SOURCE, 'renderer', 'cluster-widget.js')).createWidget(); }
+                catch (error) { this.widgetUnavailable = true; console.warn('PP DATA widget:', error.message); }
+            }
+            if (this.widget) this.widget.update(view.page === 'engine' && !this.features.simulate &&
+                view.engine && view.engine.widget || null);
         }
         if (this.dashboard && this.dashboard.update(view)) return;
         if (this.painting) return;

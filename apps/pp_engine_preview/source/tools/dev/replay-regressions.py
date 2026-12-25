@@ -28,7 +28,7 @@ SUITES = {
         "hmi-visibility.cjs", "display-unit-toggle.cjs", "settings-recovery-client.cjs",
         "settings-recovery.cjs", "settings-toggle-appearance.cjs", "shift-encouragement.cjs",
         "shift-simulation.cjs", "simulate-telemetry.cjs", "tab-controls.cjs",
-        "mhd-feedback.cjs", "mhd-startup.cjs",
+        "mhd-feedback.cjs", "mhd-startup.cjs", "performance-widget.cjs", "cluster-widget.cjs",
     ),
 }
 
