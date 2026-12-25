@@ -2,7 +2,11 @@
 
 ## Current release and next vehicle check
 
-PP DATA 0.2.61 and Overlays 0.1.31 request the Store’s native **Restart pending** notice for the companion when the renderer status lacks the exact loaded widget registration. Missing or unreadable status also triggers the precautionary warning. A restart clears the Store marker, so investigate a still-missing widget before restarting again. See [selection instructions](../README.md#pp-data-cluster-widget-test). The G87 showed the old Engine-only widget. Both PP displays vanished after about four minutes with BMW screens still on. Cause unknown. Preserve Store logs and verify independent operation for at least ten minutes.
+PP DATA 0.2.62 and Overlays 0.1.32 request the Store’s native **Restart pending** notice for the companion when the renderer status lacks the exact loaded widget registration. Missing or unreadable status also triggers the precautionary warning. A restart clears the Store marker, so investigate a still-missing widget before restarting again. See [selection instructions](../README.md#pp-data-cluster-widget-test). The G87 showed the old Engine-only widget. Both PP displays vanished after about four minutes with BMW screens still on. Cause unknown. Preserve Store logs and verify independent operation for at least ten minutes.
+
+The owner reported missing background data and 5–10 second refreshes with blanks on 0.2.61. The specific on-car cause is unconfirmed. Overlays already forks one diagnostic worker per selection. Version 0.1.32 accepts wrapped native fields and recovers after five seconds of app silence. If CDS RPM is absent for 1.25 seconds it checks physical OBD PID 0C on the same queue. A stopped engine or three consecutive probe failures halt probing until native recovery or a new reader session. Look for `PP DATA widget TASU` in the service journal.
+
+The background worker allows one outstanding request with at least 125 ms between sends. Boost targets 250 ms, grouped ignition and fuel 500 ms. Older DMEs can fall back to individual reads. Foreground Engine with a widget selected uses a 150 ms post-reply gap, with ordinary reads interleaved. These are scheduling targets, not guaranteed vehicle rates. Preserve stale-data expiration and the existing fault scan and MHD pacing. Simulate sends a short-lived picture index only on Dash or Both. Verify both PP widgets and restoration below Start RPM.
 
 The G87 confirmed 0.2.60 stayed visible with PP DATA closed but readings disappeared. An asynchronous TASU proxy was used before resolution. The new reader awaits it, resolves the app’s instance aliases and inherited fields, isolates configuration errors and logs failures. The complete cause is unconfirmed. Verify both entries after the Store restart notice, with the engine running while parked, before opening PP DATA, with Engine open and after closing it. Check Store logs for PP DATA widget or TASU messages if blank. No manual renderer restart.
 
@@ -14,8 +18,8 @@ The original PP.Tuned Review Studio PNG lives in Boostedda13/pp_data_log_review_
 
 ## Latest offline verification
 
-- All 397 JavaScript cases across 52 source suites and all 11 Python packaging tests passed. The release replay now covers the 17 suites previously omitted. It blocks missing or duplicate suite assignments, skipped cases and mismatches between source and packaged tests. [Release checks](WORKFLOW.md#tests-and-local-screen-preview)
-- All 395 runtime cases passed again against extracted packages, including 151 app cases, 219 companion cases and 25 paired cases. Two additional source cases test developer tools. Fault Codes and Overlays tests check displayed messages alongside enabled controls in English and Spanish.
+- All 411 JavaScript cases across 52 source suites and all 11 Python packaging tests passed. The release replay now covers the 17 suites previously omitted. It blocks missing or duplicate suite assignments, skipped cases and mismatches between source and packaged tests. [Release checks](WORKFLOW.md#tests-and-local-screen-preview)
+- All 409 runtime cases passed again against extracted packages, including 154 app cases, 230 companion cases and 25 paired cases. Two additional source cases test developer tools. Fault Codes and Overlays tests check displayed messages alongside enabled controls in English and Spanish.
 - All 14 installed-launch scenarios passed on each of two deploy versions under Node 8.16.2. With simulated vehicle replies, the dashboard opened Fault Codes, retried a temporary refusal, displayed the confirmed code and kept Clear disabled while moving. [Installed launch test](WORKFLOW.md#verify-idrive-launch)
 
 ## PP DATA 0.2.57 fault scan retries

@@ -208,3 +208,12 @@ test('fuel widget keeps RPM gating and suspends unused pressure polling',async t
     await f.advance(1000,125);
     assert(f.reads.includes(BOOST));
 });
+
+test('native value wrappers preserve crankshaft RPM and boost without a foreground app', async t => {
+    const f = fixture(t);
+    for (const key of Object.keys(f.values)) f.values[key] = { value: f.values[key] };
+    await f.worker.start();
+    await f.advance(1000,125);
+    assert.equal(f.events.at(-1).rpm,2100);
+    assert(f.events.at(-1).boost > 1);
+});

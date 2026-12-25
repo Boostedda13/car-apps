@@ -114,7 +114,7 @@ class DisplaySettings {
         return true;
     }
 
-    action(id, held = false) {
+    action(id, held = false, simulate = false) {
         if (id === 'settings:spanish') {
             this.language = this.language === 'es' ? 'en' : 'es';
             return true;
@@ -128,7 +128,7 @@ class DisplaySettings {
             return true;
         }
         const [key, control, direction] = id.split(':');
-        if (id === 'shift:destination' && this.shiftPointEncouragement) {
+        if (id === 'shift:destination' && (this.shiftPointEncouragement || simulate)) {
             this.shiftDestination = nextShiftDestination(this.shiftDestination);
             return true;
         }

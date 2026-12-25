@@ -8,6 +8,7 @@ const { splitAngles, IGNITION } = require('./cluster-signals');
 const DME = 0x12;
 const EGS = 0x18;
 const MIN_READ_INTERVAL_MS = 500;
+const WIDGET_READ_INTERVAL_MS = 150;
 const IRREVERSIBLE_REFUSALS = [0x11, 0x12, 0x31];
 
 function uds(id, interval, ecu) { return { id, interval, ecu: ecu || DME, service: 0x22 }; }
@@ -22,6 +23,7 @@ class Diagnostics {
         this.pending = false;
         this.retryAt = 0;
         this.next = 0;
+        this.ordinaryNext = 0;
         this.status = 'Not queried';
         this.preferredRuns = 0;
     }
@@ -93,7 +95,8 @@ class Diagnostics {
 
     hasRequested(request) { return this.records.has(key(request)); }
 
-    tick(requests, now, preferred = [], rpmFallback) {
+    tick(requests, now, preferred = [], rpmFallback, widget = false) {
+        if (!widget && now < this.ordinaryNext) return;
         if (this.pending || now < this.retryAt || now < this.next || !requests.length) return;
         const candidates = rpmFallback ? [rpmFallback].concat(preferred) : preferred;
         let priority;
@@ -108,15 +111,17 @@ class Diagnostics {
             if (due <= now && due < oldest) {
                 priority = request;
                 oldest = due;
-                if (!rpmFallback) break; // Ordinary Engine mode retains its gear/boost order.
+                if (!rpmFallback && !widget) break; // Ordinary Engine mode retains its gear/boost order.
             }
         }
         // With RPM, gear and boost competing, reserve every fourth opportunity
         // for another due field and serve the oldest due preferred request first.
-        const reserve = rpmFallback && this.preferredRuns >= 3;
+        // Fast widget sampling alternates with the oldest due ordinary read.
+        // Avoid starving Engine fallbacks when charge pressure is always due.
+        const reserve = widget ? this.preferredRuns >= 1 : rpmFallback && this.preferredRuns >= 3;
         if (priority && !reserve) {
-            this.preferredRuns = rpmFallback ? this.preferredRuns + 1 : 0;
-            this.poll(priority, this.generation, now);
+            this.preferredRuns = widget ? 1 : rpmFallback ? this.preferredRuns + 1 : 0;
+            this.poll(priority, this.generation, now, widget);
             return;
         }
         let due;
@@ -130,13 +135,13 @@ class Diagnostics {
         }
         if (due) {
             this.preferredRuns = 0;
-            this.poll(due, this.generation, now);
+            this.poll(due, this.generation, now, widget);
         } else if (priority) {
-            this.poll(priority, this.generation, now);
+            this.poll(priority, this.generation, now, widget);
         }
     }
 
-    async poll(request, generation, now) {
+    async poll(request, generation, now, widget = false) {
         this.pending = true;
         const id = key(request);
         const record = this.records.get(id) || {};
@@ -201,7 +206,8 @@ class Diagnostics {
             else this.retryAt = Date.now() + 15000;
         } finally {
             this.pending = false;
-            this.next = Math.max(now + MIN_READ_INTERVAL_MS, Date.now() + 150);
+            this.ordinaryNext = now + MIN_READ_INTERVAL_MS;
+            this.next = Math.max(now + (widget ? WIDGET_READ_INTERVAL_MS : MIN_READ_INTERVAL_MS), Date.now() + 150);
         }
     }
 

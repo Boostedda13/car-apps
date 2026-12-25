@@ -130,3 +130,22 @@ test('simulation keeps the ordinary Engine gear lookup when the saved RPM artwor
     assert.deepEqual(frame.engine.shiftEncouragement, { frame: 0 });
     assert.deepEqual(observed, ['P'], 'simulation never requests a second Park source to qualify its animation');
 });
+
+test('stationary preview follows the selected displays even with live encouragement off', t => {
+    const { features } = fixture(t);
+    toggle(features);
+    assert.equal(paint(features, 0, true).engine.widget, false);
+    for (const destination of ['dash', 'both']) {
+        features.select('settings');
+        assert(features.action('shift:destination'));
+        assert.equal(features.display.shiftDestination, destination);
+        features.select('engine');
+        for (let i = 0; i < 8; i++) {
+            const engine = paint(features, i * 500, true).engine;
+            assert.deepEqual(engine.widget, { preview: i });
+            assert.deepEqual(engine.shiftEncouragement, destination === 'both' ? { frame: i } : undefined);
+        }
+        assert.deepEqual(paint(features, 4100, false).engine.widget, { preview: null });
+        assert.deepEqual(paint(features, 4200, null).engine.widget, { preview: null });
+    }
+});

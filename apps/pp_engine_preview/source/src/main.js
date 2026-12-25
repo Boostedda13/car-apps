@@ -474,7 +474,7 @@ class EnginePage extends OnlineApp {
                 try { this.widget = require(path.join(SOURCE, 'renderer', 'cluster-widget.js')).createWidget(); }
                 catch (error) { this.widgetUnavailable = true; console.warn('PP DATA widget:', error.message); }
             }
-            if (this.widget) this.widget.update(view.page === 'engine' && !this.features.simulate &&
+            if (this.widget) this.widget.update(view.page === 'engine' &&
                 view.engine && view.engine.widget || false);
         }
         if (this.dashboard && this.dashboard.update(view)) return;

@@ -100,7 +100,9 @@ function createWidgetWorker(database, native, send, generate = generateConfigs, 
     let shiftRevision = 0;
 
     function update(route, result, at) {
-        const value = result && typeof result === 'object' ? result : {};
+        const raw = result && typeof result === 'object' ? result : {};
+        const value = raw.value && typeof raw.value === 'object' && raw[route.members[0]] === undefined ?
+            raw.value : raw;
         if (route.key === 'unit') {
             const unit = pressureUnit(value[route.members[0]]);
             if (unit !== (samples.unit ? samples.unit.value : null)) {
@@ -230,7 +232,7 @@ function createWidgetWorker(database, native, send, generate = generateConfigs, 
         if (stopped) return;
         const now = clock();
         if (now >= nextPublish || nextPublish - now > WIDGET_TICK_MS) {
-            nextPublish = now + (shifting ? SHIFT_TICK_MS : WIDGET_TICK_MS);
+            nextPublish = now + SHIFT_TICK_MS;
             publish();
         }
         for (const link of links) {

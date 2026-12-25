@@ -70,7 +70,7 @@ function engineFrame(features, now, state, raw = { stage: 'D', speed: 2560, rpm:
     return features.update(readings(raw, features.page), raw, now, state && { ...state, at: now }).engine;
 }
 
-test('destination persists independently of enablement and gates only the normal head-unit images', (t) => {
+test('destination persists independently of enablement and routes real and simulated images', (t) => {
     const features = foreground(t, { shiftStartRpm: 6000, shiftOptimalRpm: 7400 });
     const file = features.settingsStore.file;
     const state = { since: 10000, rpm: 6400, stationary: true };
@@ -85,7 +85,9 @@ test('destination persists independently of enablement and gates only the normal
     features.select('settings');
     assert.equal(features.action('settings:simulate'), true);
     features.select('engine');
-    assert.deepEqual(engineFrame(features, 10200, state).shiftEncouragement, { frame: 0 });
+    const dash = engineFrame(features, 10200, state);
+    assert.equal(dash.shiftEncouragement, undefined);
+    assert.deepEqual(dash.widget, { preview: 0 });
 
     const reopened = new Features(() => {}, path.dirname(file));
     reopened.diagnostics.tick = () => {};

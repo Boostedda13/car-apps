@@ -77,7 +77,7 @@ function drawPreferenceRows(canvas, targets, x, y, settings, language, t, editin
             settings.shiftOptimalRpm, settings.shiftRpmControls.optimal);
     }
     row(x, y + step, width, 'settings:mhd', 'MHD strip', settings.mhdStrip, METRIC_COLORS.speed);
-    if (settings.shiftPointEncouragement) {
+    if (settings.shiftPointEncouragement || settings.simulate) {
         drawShiftDestination(canvas, targets, x + width + gap, y + step, settings.shiftDestination, t);
     }
     row(x, y + 2 * step, width, 'settings:spanish', 'Español', language === 'es', METRIC_COLORS.intake);

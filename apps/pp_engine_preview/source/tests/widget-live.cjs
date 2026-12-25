@@ -75,7 +75,11 @@ function background(t, options = {}) {
         diag.sample(data);
         return data;
     };
-    const reply = (payload, ecu = 18) => receive({udsResponse:{data:[0,0,0,0,0,0,ecu,0,0,...payload]}});
+    const reply = (payload, ecu = 18) => {
+        const bytes = [0,0,0,0,0,0,ecu,0,0,...payload];
+        receive(options.wrapped ? {value:{udsResponse:{data:Object.assign({length:bytes.length},bytes)}}} :
+            {udsResponse:{data:bytes}});
+    };
     const advance = async (ms = 500, rpm = 850) => {
         at += ms;
         diag.allow(at+1000);
@@ -101,7 +105,7 @@ test('DME reads require fresh RPM and a live lease, match echoes, leave FES boos
     reply([98,66,1,100,0]);
     assert.equal(sample().preBoost,1);
     assert.equal(sample().boost,2);
-    await advance(499);
+    await advance(124);
     assert.equal(calls.length,2);
     await advance(1);
     assert.deepEqual(calls[2], [34,66,5]);
@@ -179,6 +183,9 @@ test('Fuel selection cancels engine replies, reads only fuel identifiers and kee
     await advance(1);
     reply([98,66,5,100,0]);
     assert.equal(sample().preBoost,undefined);
+    assert.deepEqual(calls.at(-1), [34,86,88,86,193,88,137,88,22,88,243]);
+    reply([127,34,49]);
+    await advance(125);
     for (const id of [0x5658,0x56c1,0x5889,0x5816,0x58f3,0x550d,0x52]) {
         const args = id > 255 ? [34,id>>8,id&255] : [1,id];
         assert.deepEqual(calls.at(-1), args);
@@ -212,4 +219,196 @@ test('A missed RPM tick pauses reads without erasing active data, a stopped engi
     assert.equal(calls.length,3);
     assert.equal(sample(0).preBoost,undefined);
     assert.equal(sample().preBoost,null);
+});
+
+async function shiftCluster(t, destination, enabled = true) {
+    t.mock.timers.enable({apis:['setInterval']});
+    let now = 10000;
+    const screens = {};
+    const client = Object.assign(new EventEmitter(), {
+        backend:'id8', targets:'ppdata:2240x896,ppfuel:2240x896',
+        connect(){ this.emit('ready'); }, close(){},
+        image({target}) { screens[target] = Buffer.alloc(600 * 440 * 4); return target; },
+        pixels(target, rects, bytes) {
+            let start = 0;
+            for (const {y, h} of rects || [{y:0, h:440}]) {
+                const end = start + h * 2400;
+                bytes.copy(screens[target], y * 2400, start, end);
+                start = end;
+            }
+            return true;
+        },
+    });
+    const child = Object.assign(new EventEmitter(), {
+        connected:true, send(message, cb){this.last = message; cb();},
+        disconnect(){this.connected=false;}, kill(){},
+    });
+    const widget = startWidget({open:()=>client, spawn:()=>child, clock:()=>now,
+        read:async()=>({shiftDestination:destination, shiftPointEncouragement:enabled,
+            shiftStartRpm:6000, shiftOptimalRpm:7200})});
+    const app = {};
+    t.after(()=>{ widget.close(); child.emit('close'); });
+    const show = target => client.emit('target',target,'shown');
+    const tick = (ms = 125) => { now += ms; t.mock.timers.tick(125); };
+    const preview = frame => widget.receive(app, {at:now, data:{preview:frame}});
+    const rpm = value => child.emit('message',{at:now, rpmAt:now, rpm:value, fuel:widget.target()==='ppfuel'});
+    const gauges = () => assert.ok(screens[widget.target()].equals(
+        require('../package/renderer/performance-widget').drawWidget({fuel:widget.target()==='ppfuel'})),
+        'expected normal ' + widget.target() + ' gauges');
+    async function picture(index) {
+        const file = require('../package/data/shift-encouragement').FRAME_FILES[index];
+        const raw = require('node:zlib').gunzipSync(require('node:fs').readFileSync(
+            require('node:path').join(__dirname, '../package/renderer/shift-artwork', file)));
+        const expected = Buffer.alloc(600 * 440 * 4);
+        for (let y=0; y<384; y++) raw.copy(expected, (y+28)*2400+108*4, y*1536, (y+1)*1536);
+        // Let real file reads and inflation finish without ageing the sample or preview.
+        for (let i=0; i<100; i++) {
+            tick(0);
+            if (screens[widget.target()].equals(expected)) return;
+            await require('node:timers/promises').setTimeout(5);
+        }
+        assert.fail('missing artwork ' + index + ' on ' + widget.target());
+    }
+    widget.offer();
+    show('ppdata');
+    await settle();
+    tick(500);
+    return {child, show, tick, preview, rpm, picture, gauges, screens, leave:()=>widget.leave(app)};
+}
+
+for (const destination of ['dash','both']) test('Live shift art takes over and restores either selected widget on ' + destination, async t => {
+    const c = await shiftCluster(t, destination);
+    assert.equal(c.child.last.shift,true);
+    for (const target of ['ppdata','ppfuel']) {
+        c.show(target);
+        c.rpm(6000);
+        await c.picture(0);
+        c.rpm(7200);
+        await c.picture(7);
+        c.tick(500);
+        c.gauges();
+        c.rpm(7200);
+        await c.picture(7);
+        c.rpm(5999);
+        c.tick();
+        c.gauges();
+    }
+});
+
+for (const [destination, enabled] of [['dash',false],['head-unit',true]]) {
+    test('No live shift takeover with ' + destination + ' and enabled=' + enabled, async t => {
+        const c = await shiftCluster(t, destination, enabled);
+        assert.equal(c.child.last.shift,false);
+        for (const target of ['ppdata','ppfuel']) {
+            c.show(target);
+            c.rpm(7200);
+            c.tick();
+            c.gauges();
+        }
+    });
+}
+
+test('Stationary preview follows the selected widget, clears on motion, expiry and app exit', async t => {
+    const c = await shiftCluster(t, 'head-unit', false);
+    c.preview(0);
+    await c.picture(0);
+    c.show('ppfuel');
+    assert.ok(c.screens.ppdata.every(v=>!v));
+    await c.picture(0);
+    c.preview(7);
+    await c.picture(7);
+    c.preview(null);
+    c.tick();
+    c.gauges();
+    c.preview(3);
+    await c.picture(3);
+    c.tick(500);
+    c.gauges();
+    c.preview(5);
+    await c.picture(5);
+    c.leave();
+    c.tick();
+    c.gauges();
+});
+
+test('standalone reader qualifies missing CDS with OBD RPM and yields when native zero arrives', async t => {
+    const {advance, calls, reply} = background(t, {wrapped:true});
+    for (let i=0;i<6;i++) await advance(250,null);
+    assert.deepEqual(calls, [[1,12]]);
+    reply([65,12,13,72]);
+    assert.equal((await advance(125,null)).rpm,850);
+    assert.deepEqual(calls[1],[34,66,5]);
+    reply([98,66,5,100,0]);
+    await advance(125,null);
+    reply([98,66,1,100,0]);
+    assert.equal((await advance(125,null)).preBoost,1);
+    const count = calls.length;
+    await advance(125,0);
+    for (let i=0;i<12;i++) await advance(250,null);
+    assert.equal(calls.length,count);
+});
+
+test('fuel reads five words together, rejects a mismatched echo and refreshes without flicker', async t => {
+    const {advance, calls, reply, diag} = background(t);
+    diag.setFuel(true);
+    let batches = 0;
+    for (let i=0;i<81;i++) {
+        const before = calls.length;
+        const data = await advance(125);
+        if (i) assert.equal(data.lambda,1);
+        if (before === calls.length) continue;
+        const ids = calls.at(-1).slice(1);
+        if (ids.length === 2) { reply([98,...ids,50]); continue; }
+        assert.equal(ids.length,10);
+        const words = [98];
+        for (let j=0;j<ids.length;j+=2) words.push(ids[j],ids[j+1],16,0);
+        reply([...words.slice(0,-3),0,16,0]);
+        reply(words);
+        batches++;
+    }
+    assert.equal(batches,21);
+});
+
+test('silent foreground stops blocking a selected widget and a returning app reclaims it', async t => {
+    const c = await shiftCluster(t, 'dash');
+    c.preview(null);
+    c.tick();
+    assert.equal(c.child.last.diagnosticUntil, 0);
+    c.tick(5000);
+    assert.ok(c.child.last.diagnosticUntil > 0);
+    c.preview(null);
+    c.tick();
+    assert.equal(c.child.last.diagnosticUntil, 0);
+});
+
+test('standalone boost and grouped ignition stay populated between successful cycles', async t => {
+    const {advance, calls, reply} = background(t, {outside:18});
+    let boost = 0, angles = 0;
+    for (let i=0;i<160;i++) {
+        const before = calls.length;
+        const data = await advance(125);
+        if (i >= 16) {
+            assert.equal(data.preBoost,1);
+            assert.deepEqual(data.angles,[5,5,5,5,5,5]);
+        }
+        if (before === calls.length) continue;
+        const [service,...ids] = calls.at(-1);
+        if (service === 1) reply([65,...ids,70]);
+        else if (ids.length > 2) {
+            const words = [98];
+            for (let j=0;j<ids.length;j+=2) words.push(ids[j],ids[j+1],0,50);
+            reply(words);
+            angles++;
+        } else if (ids[0] === 66) {
+            if (ids[1] === 5) boost++;
+            reply([98,...ids,100,0]);
+        } else reply([98,...ids,1]);
+    }
+    assert(boost >= 70 && angles >= 30, '20 second mock run: ' + boost + ' charge, ' + angles + ' ignition');
+});
+
+test('missing CDS probe stops after three timeouts and never dispatches measurements', async t => {
+    const {advance,calls} = background(t);
+    for (let i=0;i<120;i++) await advance(500,null);
+    assert.deepEqual(calls, [[1,12],[1,12],[1,12]]);
 });

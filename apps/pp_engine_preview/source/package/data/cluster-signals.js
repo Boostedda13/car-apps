@@ -4,17 +4,21 @@
 const IGNITION = [0x4a49, 0x4a4a, 0x4a4c, 0x4a4d, 0x4a4e, 0x4a4f];
 const request = (id, interval) => ({ ecu: 0x12, service: id > 255 ? 0x22 : 1, id, interval, optional: true });
 const REQUESTS = [
-    request(0x4205, 1000), request(0x4201, 15000), request(15, 5000), request(0x46, 10000),
-    request(0x550d, 30000), request(0x554c, 2000),
-    ...IGNITION.map(id => request(id, 3000)), request(0x52, 30000),
+    request(0x4205, 250), request(0x4201, 15000), request(15, 5000), request(0x46, 10000),
+    request(0x550d, 30000), request(0x554c, 750),
+    ...IGNITION.map(id => request(id, 500)), request(0x52, 30000),
 ];
 
 function splitAngles(frame) {
-    if (!frame || frame.length !== 25 || frame[0] !== 0x62) return null;
+    return splitWords(frame, IGNITION);
+}
+
+function splitWords(frame, ids) {
+    if (!frame || frame.length !== 1 + 4 * ids.length || frame[0] !== 0x62) return null;
     const parts = [];
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < ids.length; i++) {
         const pos = 1 + 4 * i;
-        if (frame[pos] * 256 + frame[pos + 1] !== IGNITION[i]) return null;
+        if (frame[pos] * 256 + frame[pos + 1] !== ids[i]) return null;
         parts.push(Buffer.from([0x62, frame[pos], frame[pos + 1], frame[pos + 2], frame[pos + 3]]));
     }
     return parts;
@@ -57,7 +61,7 @@ function decodeCluster(reply, outside, intakeFallback) {
 
 
 const FUEL_REQUESTS = [0x5658, 0x56c1, 0x5889, 0x5816, 0x58f3, 0x550d, 0x52]
-    .map(id => request(id, id === 0x550d || id === 0x52 ? 30000 : 2000));
+    .map(id => request(id, id === 0x550d || id === 0x52 ? 30000 : 500));
 function decodeFuel(reply) {
     const read = id => {
         const frame = reply(0x22, id, 6500);
@@ -74,4 +78,4 @@ function decodeFuel(reply) {
         lambda: value(0x5889, 1 / 4096), lambdaTarget: value(0x5816, 1 / 4096),
         lowPsi: value(0x58f3, 0.0001 * psiPerMPa), ethanol: alcoholPercent(reply) };
 }
-module.exports = { REQUESTS, IGNITION, splitAngles, decodeCluster, FUEL_REQUESTS, decodeFuel };
+module.exports = { splitWords, REQUESTS, IGNITION, splitAngles, decodeCluster, FUEL_REQUESTS, decodeFuel };

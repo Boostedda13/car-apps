@@ -2,10 +2,10 @@
 
 // Fixed DME measurements only. No session change, keepalive or control requests.
 // The foreground app has priority and revokes the short lease when it connects.
-const { REQUESTS, IGNITION, splitAngles, decodeCluster, FUEL_REQUESTS, decodeFuel } = require('../../package/data/cluster-signals');
+const { REQUESTS, IGNITION, splitWords, decodeCluster, FUEL_REQUESTS, decodeFuel } = require('../../package/data/cluster-signals');
 const NAME = 'com.harman.infotainment.systemfunctions.tasu.tasu.InternalTasu';
 const INSTANCE = 'SystemFunctionsInternalTasuInst1';
-const GAP = 500, TIMEOUT = 2000;
+const GAP = 125, TIMEOUT = 2000;
 
 function createIntake(database, native, generate, clock = Date.now) {
     function schedule(list) {
@@ -13,9 +13,15 @@ function createIntake(database, native, generate, clock = Date.now) {
     }
     const engineEntries = schedule(REQUESTS);
     const fuelEntries = schedule(FUEL_REQUESTS);
+    const fuelGroup = fuelEntries.filter(item => item.service === 0x22 && item.id !== 0x550d);
+    let batchFuel = true;
     let fuel = false, entries = engineEntries;
     const cylinders = IGNITION.map(id => entries.find(r => r.service === 0x22 && r.id === id));
     let proxy, online = false, allowed = 0, rpmAt = 0, pending = false, next = 0, stopped = false;
+    // When the firmware has no usable CDS getter, qualify the engine with
+    // OBD PID 0C on this same queue. Never infer RPM from an app snapshot.
+    const speed = { service: 1, id: 0x0c, due: 0, failures: 0 };
+    let missingSince, fallbackAt, fallbackRpm, stoppedEngine = false;
     let freshRpm = false;
     const warned = new Set();
     function report(reason) {
@@ -24,14 +30,21 @@ function createIntake(database, native, generate, clock = Date.now) {
         console.warn('PP DATA widget TASU: ' + reason);
     }
     let waiting, cursor = 1, pressureTurn = true, group = true, generation = 0;
+    function leased(now) {
+        return !stopped && allowed > now && allowed - now <= 1000;
+    }
+    function runningOnObd(now) {
+        return fallbackRpm > 500 && now >= fallbackAt && now - fallbackAt < 2500;
+    }
     function active(now) {
-        return !stopped && allowed > now && allowed - now <= 1000 && rpmAt && now >= rpmAt && now - rpmAt < 1250;
+        return leased(now) && (runningOnObd(now) || (rpmAt && now >= rpmAt && now - rpmAt < 1250));
     }
     function mayRequest(now) {
-        return active(now) && freshRpm && now - rpmAt < 500;
+        return active(now) && (runningOnObd(now) || (freshRpm && now - rpmAt < 500));
     }
     function reset() {
         generation++;
+        fallbackAt = fallbackRpm = undefined;
         waiting = null;
         for (const entry of entries) {
             entry.reply = null;
@@ -55,7 +68,9 @@ function createIntake(database, native, generate, clock = Date.now) {
         if (!request || waiting !== request) return;
         waiting = null;
         if (request.items.length > 1) {
-            group = false; // Try separate cylinder reads on firmware rejecting multi-DID requests.
+            // Disable only the rejected group for this worker.
+            if (request.items === fuelGroup) { batchFuel = false; cursor = 0; }
+            else group = false;
             return;
         }
         const entry = request.items[0];
@@ -64,14 +79,22 @@ function createIntake(database, native, generate, clock = Date.now) {
     }
     function receive(event) {
         const now = clock(), request = waiting;
-        if (!request || !active(now) || now < request.at || now - request.at >= TIMEOUT || !event ||
-            ![undefined, 0, 'NO_ERROR'].includes(event.errorCode)) return;
+        const probe = request && request.items[0] === speed;
+        if (event && event.value && event.udsResponse === undefined && event.value.udsResponse) event = event.value;
+        if (!request || !(probe ? leased(now) : active(now)) || now < request.at || now - request.at >= TIMEOUT || !event ||
+            ![undefined, 0, '0', 'NO_ERROR'].includes(event.errorCode)) return;
         const frame = event.udsResponse || event;
-        const bytes = frame.data || frame;
+        let bytes = frame.data || frame;
+        if (bytes && bytes.data) bytes = bytes.data;
+        if (bytes && typeof bytes === 'object' && Number.isInteger(bytes.length) && bytes.length <= 34 &&
+            bytes.length >= 12 && !Array.isArray(bytes) && !(bytes instanceof Uint8Array)) {
+            bytes = Array.prototype.slice.call(bytes);
+        }
         if (!(bytes instanceof Uint8Array || Array.isArray(bytes)) || bytes.length < 12 || bytes.length > 34 ||
             bytes[2] === 0x7f || bytes[6] !== 0x12) return;
         const first = request.items[0];
         if (bytes[9] === 0x7f && bytes[10] === first.service) {
+            if (bytes[11] === 0x21) next = now + 1000;
             if (bytes[11] !== 0x78) failure(request, now);
             return;
         }
@@ -80,9 +103,22 @@ function createIntake(database, native, generate, clock = Date.now) {
             if (!Number.isInteger(bytes[i]) || bytes[i] < 0 || bytes[i] > 255) return;
         }
         const payload = Buffer.from(bytes.slice(9));
+        if (probe) {
+            if (payload.length !== 4 || payload[1] !== speed.id || payload.readUInt16BE(2) === 65535) return;
+            waiting = null;
+            speed.failures = 0;
+            fallbackRpm = payload.readUInt16BE(2) / 4;
+            fallbackAt = now;
+            speed.due = now + 1500;
+            if (fallbackRpm <= 500) {
+                stoppedEngine = true;
+                reset();
+            } else report('OBD RPM confirmed');
+            return;
+        }
         let replies;
         if (request.items.length > 1) {
-            replies = splitAngles(payload);
+            replies = splitWords(payload, request.items.map(item => item.id));
             if (!replies) return;
         } else {
             const obd = first.service === 1;
@@ -131,21 +167,26 @@ function createIntake(database, native, generate, clock = Date.now) {
                 return;
             }
             const now = clock();
-            if (epoch !== generation || !mayRequest(now)) return;
-            const items = group && cylinders.includes(entry) ? cylinders : [entry];
+            if (epoch !== generation || !(entry === speed ? leased(now) && !freshRpm && !stoppedEngine : mayRequest(now))) return;
+            const items = group && cylinders.includes(entry) ? cylinders :
+                batchFuel && fuelGroup.includes(entry) ? fuelGroup : [entry];
             const payload = [];
             for (const item of items) {
                 if (item.service === 0x22) payload.push(item.id >> 8);
                 payload.push(item.id & 255);
             }
-            pressureTurn = entry !== entries[0];
+            if (entry !== speed) pressureTurn = entry !== entries[0];
             next = now + GAP;
             request = waiting = { at: now, items };
             const result = await proxy.callMethod('sendTasuRequest', { sourceAddress: 0xf2, targetAddress: 0x12,
                 serviceID: entry.service, subroutineID: 0, udsDataLength: payload.length,
                 udsData: Buffer.from(payload), deadlockTime: 0 }, TIMEOUT);
             const status = result && typeof result === 'object' ? result.TasuErrorEnum : result;
-            if (![undefined, 0, 1, 'NO_ERROR', 'REQUEST_PENDING'].includes(status)) failure(request, clock());
+            if (![undefined, 0, 1, '0', '1', 'NO_ERROR', 'REQUEST_PENDING'].includes(status)) {
+                next = clock() + 1000;
+                report('request declined');
+                failure(request, clock());
+            }
         } catch (error) {
             report(request ? 'read failed' : 'connection failed');
             if (request) failure(request, clock());
@@ -155,6 +196,7 @@ function createIntake(database, native, generate, clock = Date.now) {
     return {
         setFuel(enable) {
             if (stopped || typeof enable !== 'boolean' || fuel === enable) return;
+            if (waiting) next = Math.max(next, waiting.at + 500);
             reset();
             fuel = enable;
             entries = fuel ? fuelEntries : engineEntries;
@@ -162,21 +204,45 @@ function createIntake(database, native, generate, clock = Date.now) {
             pressureTurn = true;
         },
         allow(until) {
-            if (!until || allowed <= clock()) reset();
+            if (!until || allowed <= clock()) {
+                reset();
+                missingSince = undefined;
+                stoppedEngine = false;
+                rpmAt = 0;
+            }
             allowed = Number.isFinite(until) ? until : 0;
         },
         sample(data) {
             const now = clock();
             // A missing tick pauses new requests. Keep the last replies through brief
             // scheduling gaps, but clear them immediately on a reported engine stop.
-            freshRpm = Number.isFinite(data.rpm) && data.rpm > 500 && Number.isFinite(data.rpmAt);
-            if (freshRpm) rpmAt = data.rpmAt;
-            else if (Number.isFinite(data.rpm)) rpmAt = 0;
-            if (!active(now)) { reset(); return; }
-            if (waiting && (now < waiting.at || now - waiting.at >= TIMEOUT)) failure(waiting, now);
-            if (!pending && !waiting && mayRequest(now) && (now >= next || next - now > 30000)) {
-                const entry = choose(now, data.outside);
+            if (!leased(now)) return;
+            freshRpm = Number.isFinite(data.rpm) && Number.isFinite(data.rpmAt) &&
+                now >= data.rpmAt && now - data.rpmAt < 500;
+            if (freshRpm) {
+                missingSince = undefined;
+                speed.failures = 0;
+                if (waiting && waiting.items[0] === speed) waiting = null;
+                fallbackAt = fallbackRpm = undefined;
+                stoppedEngine = data.rpm <= 500;
+                rpmAt = stoppedEngine ? 0 : data.rpmAt;
+            } else if (missingSince === undefined || now < missingSince) missingSince = now;
+            if (stoppedEngine) { reset(); return; }
+            if (waiting && (now < waiting.at || now - waiting.at >= TIMEOUT)) {
+                report('response timeout');
+                failure(waiting, now);
+            }
+            const probe = !freshRpm && now - missingSince >= 1250 && now >= speed.due && speed.failures < 3;
+            if (!active(now) && !(waiting && waiting.items[0] === speed) && !pending) reset();
+            if (!pending && !waiting && (now >= next || next - now > 30000)) {
+                const entry = probe ? speed : mayRequest(now) && choose(now, data.outside);
+                if (entry === speed) report('CDS RPM missing, checking OBD RPM');
                 if (entry) poll(entry);
+            }
+            if (!active(now)) return;
+            if (runningOnObd(now) && now - fallbackAt < 500) {
+                data.rpm = fallbackRpm;
+                data.rpmAt = fallbackAt;
             }
             function reply(service, id, maxAgeMs) {
                 const entry = entries.find(e => e.id === id && e.service === service);

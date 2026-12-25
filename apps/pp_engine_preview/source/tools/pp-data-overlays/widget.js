@@ -14,8 +14,8 @@ function spawnWorker() {
 
 function startWidget({ spawn = spawnWorker, open, read = readWidgetSettings, clock = Date.now } = {}) {
     let fuel = false;
-    let current, sample, engine, foreground, timer, artwork, selected = false, closed = false;
-    let retry = 0, settings = {}, settingsDue = 0, reading = false, visit = 0;
+    let current, sample, engine, preview, foreground, timer, artwork, selected = false, closed = false;
+    let lastApp = 0, retry = 0, settings = {}, settingsDue = 0, reading = false, visit = 0;
     const layer = createWidget(open, undefined, undefined, visibility);
     function retire() {
         sample = null;
@@ -57,6 +57,7 @@ function startWidget({ spawn = spawnWorker, open, read = readWidgetSettings, clo
             timer = setInterval(tick, 125);
             tick();
         } else {
+            preview = null;
             clearInterval(timer);
             retire();
             if (artwork) artwork.close();
@@ -87,6 +88,10 @@ function startWidget({ spawn = spawnWorker, open, read = readWidgetSettings, clo
             retry = now + 10000;
             retire();
         }
+        // A suspended app may leave its socket open. Stop honoring a silent publisher.
+        if (foreground && (now < lastApp || now - lastApp >= 5000)) {
+            foreground = engine = preview = null;
+        }
         const live = sample && sample.fuel === fuel && now >= sample.at && now - sample.at < 1000 ? sample : {};
         const app = engine && now >= engine.at && now - engine.at < 1200 ? engine.data : null;
         const shift = settings.shiftPointEncouragement && ['both','dash'].includes(settings.shiftDestination);
@@ -98,10 +103,11 @@ function startWidget({ spawn = spawnWorker, open, read = readWidgetSettings, clo
             session.writing = true;
             session.child.send({ fuel, shift: !!shift, diagnosticUntil: foreground ? 0 : now + 1000 }, () => { session.writing = false; });
         }
-        const frame = shift &&
+        const sim = preview && now >= preview.at && now - preview.at < 500;
+        const frame = sim ? preview.frame : shift &&
             now >= live.rpmAt && now - live.rpmAt < 500 ? frameAtRpm(live.rpm, settings.shiftStartRpm, settings.shiftOptimalRpm) : null;
         let picture;
-        if (shift) {
+        if (shift || sim) {
             if (!artwork) artwork = createShiftArtwork();
             if (frame !== null) picture = artwork.picture(frame);
             // Warm one image at a time, prioritizing the current RPM.
@@ -109,7 +115,7 @@ function startWidget({ spawn = spawnWorker, open, read = readWidgetSettings, clo
                 FRAME_FILES.findIndex((_, i) => artwork.picture(i) === undefined);
             if (index >= 0) artwork.load(index);
         }
-        if (!shift && artwork) { artwork.close(); artwork = null; }
+        if (!shift && !sim && artwork) { artwork.close(); artwork = null; }
         const data = Object.assign({ fuel, language: settings.language },
             app || readings(live));
         layer.update(data, picture);
@@ -125,18 +131,28 @@ function startWidget({ spawn = spawnWorker, open, read = readWidgetSettings, clo
         receive(client, message) {
             const d = message.data;
             foreground = client;
+            lastApp = clock();
+            preview = null;
             engine = null;
             if (!d || !Number.isFinite(message.at)) return;
+            if (Object.prototype.hasOwnProperty.call(d, 'preview')) {
+                const index = d.preview;
+                if (selected && Number.isFinite(message.at) && message.at <= clock() && clock() - message.at < 500) {
+                    preview = { at: message.at, frame: Number.isInteger(index) && index >= 0 &&
+                        index < FRAME_FILES.length ? index : null };
+                }
+                return;
+            }
             if (fuel !== !!d.fuel) return;
             engine = { at: message.at, data: Object.assign(readings(d), {
                 language: d.language === 'es' ? 'es' : 'en' }) };
         },
-        leave(client) { if (foreground === client) foreground = engine = null; },
+        leave(client) { if (foreground === client) foreground = engine = preview = null; },
         close() {
             visibility(false);
             closed = true;
             layer.close();
-            foreground = engine = null;
+            foreground = engine = preview = null;
         },
     };
 }

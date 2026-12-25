@@ -228,7 +228,7 @@ class Features {
             this.shiftEncouragement.reset();
             return true;
         }
-        if (this.page === 'settings' && !this.overlays.open && this.display.action(id, held)) {
+        if (this.page === 'settings' && !this.overlays.open && this.display.action(id, held, this.simulate)) {
             this.rememberDisplay(id);
             if (!held) this.saveSettings();
             return true;
@@ -508,8 +508,11 @@ class Features {
         // Startup map detection has its own foreground and retry checks. A
         // missing gauge PID or a backoff on another tab must not gate this read.
         if (this.page === 'engine' && this.display.mhdStrip) this.mhd.checkMap();
+        const liveWidget = this.page === 'engine' && !this.simulate &&
+            (this.clusterTarget === 'ppdata' || this.clusterTarget === 'ppfuel');
         if (!this.mhd.pending && !this.mhd.checking) this.diagnostics.tick(this.requests(now), now,
-            [gearRequest, boostRequest, motion && this.clusterTarget === 'ppdata' && !this.simulate ? REQUESTS[0] : null], rpmRequest);
+            [gearRequest, boostRequest, liveWidget && this.clusterTarget === 'ppdata' ? REQUESTS[0] : null],
+            rpmRequest, liveWidget);
         const sae = values.sae;
         this.display.sae = sae;
         const frame = { page: this.page, pages: PAGES, language: this.display.language };
@@ -520,8 +523,13 @@ class Features {
             }
             if (this.simulate && shiftState) frame.engine.simulating = true;
             const sweep = this.shiftArtwork(shiftState, useMeasuredRpm);
-            if (sweep) frame.engine.shiftEncouragement = sweep;
-            else if (frame.engine.simulating) {
+            // Only the stationary preview index crosses IPC. Never substitute an RPM.
+            const destination = this.display.shiftDestination;
+            if (this.simulate) {
+                frame.engine.widget = destination === 'head-unit' ? false : { preview: sweep ? sweep.frame : null };
+            }
+            if (sweep && destination !== 'dash') frame.engine.shiftEncouragement = sweep;
+            else if (!sweep && frame.engine.simulating) {
                 frame.engine.simulationStatus = shiftState.stationary === false ?
                     'Simulation paused while moving' : 'Waiting for vehicle speed';
             }
@@ -540,7 +548,10 @@ class Features {
             const edit = this.dialEdit;
             frame.content = this.overlays.open ? { overlays: this.overlays.view() } :
                 { settings: (edit ? edit.display : this.display).view() };
-            if (frame.content.settings) frame.content.settings.simulate = this.simulate;
+            if (frame.content.settings) {
+                frame.content.settings.simulate = this.simulate;
+                if (this.simulate) frame.content.settings.shiftDestination = this.display.shiftDestination;
+            }
             if (edit) frame.editing = 'edit:' + edit.field;
         }
         return frame;
