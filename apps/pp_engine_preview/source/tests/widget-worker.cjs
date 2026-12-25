@@ -10,7 +10,6 @@ const CDS = 'de.bmw.infotainment.vehicle.CDS';
 const ENV = 'de.bmw.infrastructure.EnvironmentalInformation';
 const UNIT = 'statusNewCurrentUnitsStatusExt';
 const BOOST = 'statusSwitchDriveDynamicSport2';
-const TEMP = 'statusEngineTemperature';
 const RPM = 'statusEngineSpeed2';
 const OUTSIDE = 'ExteriorTemperature';
 const settle = () => new Promise(setImmediate);
@@ -20,8 +19,7 @@ function fixture(t, corrupt) {
     const fields = {
         [VEHICLE]: [0xb510, { [UNIT]: [31, 'getter', 'Enum', 'unitOfMeasurementAirPressure'] }],
         [FES]: [0xb518, { [BOOST]: [57, 'getter', 'UInt8', 'displayBoostPressure'] }],
-        [CDS]: [0xb513, { [RPM]: [25, 'getter', 'UInt16', 'actualValueRPMEngineCrankshaft'],
-            [TEMP]: [28, 'getter', 'UInt8', 'temperatureEngineOilDrive', 'temperatureEngineDrive'] }],
+        [CDS]: [0xb513, { [RPM]: [25, 'getter', 'UInt16', 'actualValueRPMEngineCrankshaft'] }],
         [ENV]: [0x1102, { [OUTSIDE]: [0x8009, 'event', 'UInt8', 'temperatureExterior'] }],
     };
     const configs = {};
@@ -38,11 +36,10 @@ function fixture(t, corrupt) {
         database.interfaces[service] = descriptor;
         database.instanceIDs[service] = { CID: 1 };
     }
-    if (corrupt) corrupt(configs);
+    if (corrupt) corrupt(configs, database);
     const values = {
         [UNIT]: { unitOfMeasurementAirPressure: 'PSI' },
         [BOOST]: { displayBoostPressure: 180 },
-        [TEMP]: { temperatureEngineOilDrive: 154, temperatureEngineDrive: 149 },
         [RPM]: { actualValueRPMEngineCrankshaft: 8400 },
         [OUTSIDE]: { temperatureExterior: 144 },
     };
@@ -52,7 +49,7 @@ function fixture(t, corrupt) {
     const proxies = [];
     const worker = createWidgetWorker(database, {
         buildProxy(config, instance) {
-            assert.equal(instance, 'CID');
+            assert(Object.hasOwn(config.instances, instance));
             const service = Object.keys(configs).find((key) => configs[key] === config);
             const proxy = {
                 service,
@@ -69,7 +66,7 @@ function fixture(t, corrupt) {
             proxies.push(proxy);
             return proxy;
         },
-    }, (event) => events.push(event), (_, spec) => { rules.push(spec); return configs; });
+    }, (event) => events.push(event), (_, spec) => { rules.push(spec); if (Object.keys(spec).some(name => !configs[name])) throw Error('unsupported service'); return configs; });
     t.after(() => worker.close());
     async function advance(ms, step = 250) {
         for (let left = ms; left > 0; left -= step) {
@@ -85,17 +82,18 @@ test('only existing read-only signals supply canonical and timestamped values', 
     const f = fixture(t);
     await f.worker.start();
     await f.advance(1000);
-    const { boost, oil, coolant, outside, rpm, intake, heat, sae, at } = f.events.at(-1);
+    const { boost, outside, rpm, intake, heat, sae, at } = f.events.at(-1);
     assert(Math.abs(boost - 1.241056) < 0.0001);
-    assert.deepEqual({ oil, coolant, outside, rpm, intake, heat, sae },
-        { oil: 106, coolant: 101, outside: 32, rpm: 2100, intake: null, heat: null, sae: true });
+    assert.deepEqual({ outside, rpm, intake, heat, sae },
+        { outside: 32, rpm: 2100, intake: null, heat: null, sae: true });
     assert.equal(at, Date.now());
-    assert.equal(f.rules.length, 1);
-    for (const rule of Object.values(f.rules[0])) {
+    assert.equal(f.rules.length, 4);
+    const combined = Object.assign({}, ...f.rules);
+    for (const rule of Object.values(combined)) {
         assert.deepEqual(rule.methods, []);
         assert(Object.values(rule.attributes).every((mode) => mode === 'r' || mode === 's'));
     }
-    assert.deepEqual(f.rules[0][CDS].attributes, { [RPM]: 'r', [TEMP]: 'r' });
+    assert.deepEqual(combined[CDS].attributes, { [RPM]: 'r' });
     assert.equal(f.proxies.filter((proxy) => proxy.service === CDS).length, 1);
     assert(!f.reads.includes(OUTSIDE));
 
@@ -119,7 +117,7 @@ test('pending replies cannot cross offer generations and an old subscription sta
     oldEnvironment.offer(false);
     oldEnvironment.receive({ temperatureExterior: 200 });
     pending[0]({ displayBoostPressure: 180 });
-    await f.advance(500);
+    await f.advance(500, 125);
     assert.equal(f.events.at(-1).boost, null);
     assert.equal(f.events.at(-1).outside, null);
     assert.equal(pending.length, 2);
@@ -149,25 +147,22 @@ test('timed-out samples expire and incompatible generated fields never poll', as
     await f.advance(1000);
     assert(!f.reads.includes(RPM));
     assert.equal(f.events.at(-1).rpm, null);
-    assert.equal(f.events.at(-1).oil, 106);
     f.values[BOOST] = () => Promise.reject(new Error('timed out'));
-    f.values[TEMP] = { temperatureEngineOilDrive: 255, temperatureEngineDrive: 150 };
     await f.advance(1500);
     assert.equal(f.events.at(-1).boost, null);
-    assert.equal(f.events.at(-1).oil, null);
-    assert.equal(f.events.at(-1).coolant, 102);
+
 });
 
-test('shift mode accelerates RPM, expires its samples promptly and continues reading temperature', async (t) => {
+test('shift mode accelerates RPM, expires its samples promptly and continues reading boost', async (t) => {
     const f = fixture(t);
     await f.worker.start();
     await f.advance(1000, 125);
-    assert.equal(f.reads.filter((field) => field === RPM).length, 2);
+    assert.equal(f.reads.filter((field) => field === RPM).length, 4);
     const offset = f.reads.length;
     f.worker.setShift(true);
     await f.advance(1000, 125);
     assert(f.reads.slice(offset).filter((field) => field === RPM).length >= 6);
-    assert(f.reads.slice(offset).includes(TEMP));
+    assert(f.reads.slice(offset).includes(BOOST));
     assert.equal(f.events.at(-1).rpm, 2100);
     const pending = [];
     f.values[RPM] = () => new Promise((resolve) => pending.push(resolve));
@@ -180,4 +175,36 @@ test('shift mode accelerates RPM, expires its samples promptly and continues rea
     await f.advance(500, 125);
     assert(!f.events.some((sample) => sample.rpm === 8000));
     assert.equal(f.events.at(-1).rpm, 2400);
+});
+
+test('standalone readings survive absent aliases, inherited fields and unavailable outside service', async t => {
+    const f = fixture(t, (configs, db) => {
+        for (const name of [CDS, FES, VEHICLE]) {
+            delete db.instanceIDs[name];
+            configs[name].instances = { '1': 1 };
+        }
+        db.instanceIDs[VEHICLE] = { '1': 7 };
+        configs[VEHICLE].instances['1'] = 7;
+        db.interfaces.base = {fields: db.interfaces[CDS].fields};
+        db.interfaces[CDS] = {serviceId: 0xb513, extends: 'base'};
+        delete configs[ENV];
+    });
+    await f.worker.start();
+    await f.advance(2000, 125);
+    const live = f.events.at(-1);
+    assert.equal(live.rpm,2100);
+    assert(live.boost > 1.24);
+    assert.equal(live.outside,null);
+});
+
+test('fuel widget keeps RPM gating and suspends unused pressure polling',async t=>{
+    const f=fixture(t);
+    f.worker.setFuel(true);
+    await f.worker.start();
+    await f.advance(1000,125);
+    assert(f.reads.includes(RPM));
+    assert(!f.reads.includes(BOOST));
+    f.worker.setFuel(false);
+    await f.advance(1000,125);
+    assert(f.reads.includes(BOOST));
 });

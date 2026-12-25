@@ -1,6 +1,6 @@
 'use strict';
 
-const { Canvas, withAlpha } = require('./kit/canvas');
+const { Canvas, rgba, withAlpha } = require('./kit/canvas');
 const { COLOR, FONT, METRIC_COLORS } = require('./theme');
 const { translator } = require('../data/language');
 const { displayUnit, formatBoost, toDisplay } = require('../data/units');
@@ -11,136 +11,144 @@ const CENTER = WIDGET_WIDTH / 2;
 const LEFT = 36;
 const RIGHT = WIDGET_WIDTH - LEFT;
 const BOOST_COLOR = METRIC_COLORS.boost;
-const TRACK = withAlpha(BOOST_COLOR, 0.18);
 const RAIL = withAlpha(BOOST_COLOR, 0.53);
-const DEFAULT_BOOST_MAX = 2.5;
+// Both telemetry paths supply bar and Celsius, independent of the head-unit preference.
+const CLUSTER_SAE = true;
 const MISSING = '—';
-const LABEL = { font: FONT.label };
 const CENTER_LABEL = { font: FONT.label, align: 'center' };
-const RIGHT_LABEL = { font: FONT.label, align: 'right' };
 const CENTER_NUMBER = { font: FONT.number, align: 'center' };
-const RIGHT_VALUE = { font: FONT.value, align: 'right' };
+const CENTER_VALUE = { font: FONT.value, align: 'center' };
 
-const OIL = { key: 'oil', label: 'Engine oil' };
-const INTAKE = { key: 'intake', label: 'Intake air' };
-const HEAT = { key: 'heat', label: 'Intake above outside', difference: true };
-const COOLANT = { key: 'coolant', label: 'Coolant' };
-const OUTSIDE = { key: 'outside', label: 'Outside', color: METRIC_COLORS.heat };
+const IGNITION = METRIC_COLORS.speed;
+const BAR_TRACK = withAlpha(IGNITION, 0.21);
 
-function mirror(points) {
-    return points.map(([x, y]) => [WIDGET_WIDTH - x, y]);
-}
-
-// Both wings share one left-to-right scale. The moving edge is clipped to
-// its current segment, so the reading stays continuous between the ticks.
-const leftWing = Array.from({ length: 7 }, (_, index) => {
-    const x = 36 + index * 20;
-    const top = 116 + index * 8;
-    const bottom = 178 + index * 4;
-    return [[x, top], [x + 14, top + 5], [x + 22, bottom + 3], [x + 8, bottom]];
-});
-const rightWing = leftWing.map((segment) => {
-    const [topRight, topLeft, bottomLeft, bottomRight] = mirror(segment);
-    return [topLeft, topRight, bottomRight, bottomLeft];
-}).reverse();
-const segments = leftWing.concat(rightWing);
-const upperRail = [[31, 103], [154, 150], [177, 158]];
-const lowerRail = [[43, 190], [164, 214], [187, 214]];
-const meterRails = [upperRail, lowerRail, mirror(upperRail), mirror(lowerRail)];
-
-function interpolate(a, b, amount) {
-    return [a[0] + (b[0] - a[0]) * amount, a[1] + (b[1] - a[1]) * amount];
-}
-
-function drawMeter(canvas, fraction) {
-    const filled = fraction * segments.length;
-    for (const rail of meterRails) canvas.polyline(rail, 2, RAIL);
-    segments.forEach((segment, index) => {
-        const amount = filled - index;
-        canvas.quad(segment, amount >= 1 ? BOOST_COLOR : TRACK);
-        if (amount > 0 && amount < 1) {
-            const [topLeft, topRight, bottomRight, bottomLeft] = segment;
-            canvas.quad([topLeft, interpolate(topLeft, topRight, amount),
-                interpolate(bottomLeft, bottomRight, amount), bottomLeft], BOOST_COLOR);
-        }
-    });
-}
+const METRICS = [
+    { key: 'retard', label: 'Avg pull', unit: '°', accent: COLOR.tabFocus, center: 110, width: 140 },
+    { key: 'ethanol', label: 'Ethanol', unit: '%', accent: METRIC_COLORS.flow, center: 261, width: 140 },
+    { key: 'heat', label: 'IAT diff', unit: displayUnit('°C', CLUSTER_SAE),
+        accent: METRIC_COLORS.intake, center: 450, width: 210 },
+];
 
 function fit(canvas, value, size, width, style) {
     return size * Math.min(1, width / Math.max(1, canvas.textWidth(value, size, style)));
 }
 
+let wordmark;
 function drawWordmark(canvas) {
-    const size = 42;
-    const mark = 'PP';
-    const name = 'TUNED';
-    const gap = 10;
-    const markWidth = canvas.textWidth(mark, size, LABEL);
-    const left = CENTER - (markWidth + gap + canvas.textWidth(name, size, LABEL)) / 2;
-    canvas.text(mark, left, 58, size, COLOR.selected, LABEL);
-    canvas.text(name, left + markWidth + gap, 58, size, COLOR.text, LABEL);
-    const accent = withAlpha(COLOR.selected, 0.72);
-    const end = [[LEFT, 54], [106, 54], [116, 43]];
-    canvas.polyline(end, 2, accent);
-    canvas.polyline(mirror(end), 2, accent);
-}
-
-function drawBoost(canvas, values, t, sae) {
-    const { boost, boostMax } = values;
-    const limit = Number.isFinite(boostMax) && boostMax > 0 && Number.isFinite(toDisplay(boostMax, 'bar', sae))
-        ? boostMax : DEFAULT_BOOST_MAX;
-    const valid = Number.isFinite(boost) && Number.isFinite(toDisplay(boost, 'bar', sae));
-    const reading = valid ? formatBoost(boost, sae).split(' ')[0] : MISSING;
-    drawMeter(canvas, valid ? Math.max(0, Math.min(1, boost / limit)) : 0);
-    canvas.text(t('Boost'), CENTER, 107, 27, BOOST_COLOR, CENTER_LABEL);
-    canvas.text(reading, CENTER, 192, fit(canvas, reading, 100, 216, CENTER_NUMBER), COLOR.text, CENTER_NUMBER);
-    canvas.text(displayUnit('bar', sae), CENTER, 227, 27, BOOST_COLOR, CENTER_LABEL);
-
-    canvas.fillRect(LEFT, 245, RIGHT - LEFT, 1, RAIL);
-    for (const [index, x] of [LEFT, 168, CENTER, 432, RIGHT].entries()) {
-        canvas.fillRect(x - 1, index % 2 ? 243 : 240, 2, index % 2 ? 5 : 10, BOOST_COLOR);
+    if (!wordmark) {
+        const masks = require('zlib').gunzipSync(require('fs').readFileSync(__dirname + '/wordmark.gz'));
+        const violet = rgba(COLOR.shortcutViolet);
+        const data = Buffer.alloc(230 * 49 * 4);
+        for (let i = 0; i < data.length; i += 4) {
+            const mix = masks[i / 2 + 1] / 255;
+            for (let channel = 0; channel < 3; channel++)
+                data[i + channel] = Math.round(255 + mix * (violet[channel] - 255));
+            data[i + 3] = masks[i / 2];
+        }
+        wordmark = { w: 230, h: 49, data };
     }
-    const half = formatBoost(limit / 2, sae).split(' ')[0];
-    const max = formatBoost(limit, sae).split(' ')[0];
-    canvas.text('0', LEFT, 275, 23, COLOR.text, LABEL);
-    canvas.text(half, CENTER, 275, fit(canvas, half, 23, 128, CENTER_LABEL), COLOR.text, CENTER_LABEL);
-    canvas.text(max, RIGHT, 275, fit(canvas, max, 23, 128, RIGHT_LABEL), COLOR.text, RIGHT_LABEL);
+    canvas.image(wordmark, CENTER - 115, 16, 230, 49);
 }
 
-function temperatureRows(values) {
-    return [OIL,
-        values.background && !Number.isFinite(values.intake) ? COOLANT : INTAKE,
-        values.background && !Number.isFinite(values.heat) ? OUTSIDE : HEAT];
+let turbo;
+function drawBoost(canvas, values) {
+    const boost = Number.isFinite(values.preBoost) ? values.preBoost : values.boost;
+    const valid = Number.isFinite(boost) && Number.isFinite(toDisplay(boost, 'bar', CLUSTER_SAE));
+    const reading = valid ? formatBoost(boost, CLUSTER_SAE).split(' ')[0] : MISSING;
+    if (!turbo) {
+        const data = require('zlib').gunzipSync(require('fs').readFileSync(__dirname + '/turbo.gz'));
+        turbo = { w: 116, h: 88, data };
+    }
+    canvas.image(turbo, 140, 70, 116, 88);
+    const size = fit(canvas, reading, 94, 182, CENTER_NUMBER);
+    const center = 357;
+    canvas.text(reading, center, 149, size, COLOR.text, CENTER_NUMBER);
+    if (valid) {
+        const edge = center + canvas.textWidth(reading, size, CENTER_NUMBER) / 2;
+        canvas.text('psi', edge + 10, 148, 26, BOOST_COLOR, { font: FONT.label });
+    }
+    canvas.fillRect(LEFT, 166, RIGHT - LEFT, 2, RAIL);
 }
 
-function drawTemperatures(canvas, values, t, sae) {
-    temperatureRows(values).forEach(({ key, label, difference, color }, index) => {
-        const reading = Number.isFinite(values[key]) ? toDisplay(values[key], '°C', sae, difference) : NaN;
-        const valid = Number.isFinite(reading);
-        const accent = color || METRIC_COLORS[key];
-        const baseline = 325 + index * 44;
+function signed(value) {
+    const fixed = value.toFixed(1);
+    return Number(fixed) > 0 ? '+' + fixed : Number(fixed) === 0 ? '0.0' : fixed;
+}
+
+function drawIgnition(canvas, values, t) {
+    const caption = t('Ignition °');
+    canvas.text(caption, CENTER, 204, 26, IGNITION, CENTER_LABEL);
+    // Magnitude rises from a common baseline. Color and signed digits show direction.
+    const bottom = 274;
+    for (let i = 0; i < 6; i++) {
+        const center = LEFT + 44 + i * 88;
+        const angle = Array.isArray(values.angles) ? values.angles[i] : null;
+        const valid = Number.isFinite(angle);
+        const text = valid ? signed(angle) : MISSING;
+        canvas.roundRect(center - 20, 216, 40, 58, 4, BAR_TRACK);
+        if (valid && angle !== 0) {
+            const h = Math.max(1, Math.round(Math.min(30, Math.abs(angle)) * 58 / 30));
+            canvas.roundRect(center - 20, bottom - h, 40, h, Math.min(4, h / 2),
+                angle > 0 ? IGNITION : METRIC_COLORS.oil);
+        }
+        canvas.text(text, center, 313, fit(canvas, text, 32, 72, CENTER_VALUE), COLOR.text, CENTER_VALUE);
+    }
+}
+
+function drawMetrics(canvas, values, t) {
+    canvas.fillRect(LEFT, 330, RIGHT - LEFT, 1, RAIL);
+    for (const x of [185, 336]) canvas.fillRect(x, 344, 1, 77, RAIL);
+    for (const { key, label, unit, accent, center, width } of METRICS) {
         const caption = t(label);
-        const value = valid ? reading.toFixed(0) : MISSING;
-        const unit = displayUnit('°C', sae);
-        const unitWidth = canvas.textWidth(unit, 25, RIGHT_LABEL) + 11;
-        const markerTop = baseline - 23;
-        canvas.quad([[LEFT + 5, markerTop], [LEFT + 11, markerTop],
-            [LEFT + 6, baseline - 1], [LEFT, baseline - 1]], accent);
-        canvas.fillRect(LEFT, baseline + 9, RIGHT - LEFT, 1, withAlpha(accent, 0.33));
-        canvas.text(caption, LEFT + 23, baseline - 3, fit(canvas, caption, 29, 323, LABEL), accent, LABEL);
-        canvas.text(value, RIGHT - unitWidth, baseline, fit(canvas, value, 40, 118, RIGHT_VALUE), COLOR.text, RIGHT_VALUE);
-        if (valid) canvas.text(unit, RIGHT, baseline - 2, 25, accent, RIGHT_LABEL);
-    });
+        canvas.text(caption, center, 363, fit(canvas, caption, 25, width, CENTER_LABEL), accent, CENTER_LABEL);
+        const raw = values[key];
+        const value = key === 'heat' && Number.isFinite(raw) ? toDisplay(raw, '°C', CLUSTER_SAE, true) : raw;
+        const text = !Number.isFinite(value) ? MISSING : (key === 'retard' ? signed(value) : value.toFixed(0)) + unit;
+        canvas.text(text, center, 415, fit(canvas, text, 50, width, CENTER_VALUE), COLOR.text, CENTER_VALUE);
+    }
+}
+
+const FUEL_COLUMNS = [
+    { center: 164, accent: BOOST_COLOR, label: 'HPFP',
+        actual: 'rail', target: 'railTarget', decimals: 0, lower: 'LPFP', lowerKey: 'lowPsi', lowerColor: METRIC_COLORS.speed },
+    { center: 436, accent: COLOR.tabFocus, label: 'Lambda',
+        actual: 'lambda', target: 'lambdaTarget', decimals: 2, lower: 'Ethanol', lowerKey: 'ethanol', lowerColor: METRIC_COLORS.flow },
+];
+
+function drawFuel(canvas, values, t) {
+    function reading(key, decimals, suffix = '') {
+        return Number.isFinite(values[key]) ? values[key].toFixed(decimals) + suffix : MISSING;
+    }
+    canvas.fillRect(LEFT, 222, RIGHT - LEFT, 1, RAIL);
+    canvas.text(t('Target'), CENTER, 284, 25, COLOR.text, CENTER_LABEL);
+    canvas.fillRect(LEFT, 330, RIGHT - LEFT, 1, RAIL);
+    canvas.fillRect(CENTER, 344, 1, 77, RAIL);
+    for (const col of FUEL_COLUMNS) {
+        const { center, decimals } = col;
+        const heading = t(col.label);
+        const lower = t(col.lower);
+        const actual = reading(col.actual, decimals);
+        const target = reading(col.target, decimals);
+        const value = reading(col.lowerKey, 0, col.lowerKey === 'ethanol' ? '%' : '');
+        canvas.text(heading, center, 106, fit(canvas, heading, 33, 244, CENTER_LABEL), col.accent, CENTER_LABEL);
+        canvas.text(actual, center, 197, fit(canvas, actual, 83, 242, CENTER_NUMBER), COLOR.text, CENTER_NUMBER);
+        canvas.text(target, center, 297, fit(canvas, target, 58, 148, CENTER_NUMBER), COLOR.text, CENTER_NUMBER);
+        canvas.text(lower, center, 363, fit(canvas, lower, 27, 245, CENTER_LABEL), col.lowerColor, CENTER_LABEL);
+        canvas.text(value, center, 415, fit(canvas, value, 50, 240, CENTER_VALUE), COLOR.text, CENTER_VALUE);
+    }
 }
 
 function drawWidget(snapshot, canvas = new Canvas(WIDGET_WIDTH, WIDGET_HEIGHT)) {
     const values = snapshot || {};
     canvas.d.fill(0);
-    const sae = values.units === 'sae';
     const t = translator(values.language);
     drawWordmark(canvas);
-    drawBoost(canvas, values, t, sae);
-    drawTemperatures(canvas, values, t, sae);
+    if (values.fuel === true) drawFuel(canvas, values, t);
+    else {
+        drawBoost(canvas, values);
+        drawIgnition(canvas, values, t);
+        drawMetrics(canvas, values, t);
+    }
     return Buffer.from(canvas.d.buffer, canvas.d.byteOffset, canvas.d.byteLength);
 }
 

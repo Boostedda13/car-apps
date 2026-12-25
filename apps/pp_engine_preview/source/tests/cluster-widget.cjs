@@ -87,3 +87,23 @@ test('All eight original images render centered and return immediately to gauges
     layer.update({boost: 1});
     assert.equal(c.frames.length, 9);
 });
+
+test('PP DATA and PP FUEL share one client and tolerate out-of-order parking', () => {
+    const c = mock();
+    c.targets += ',ppfuel:2240x896';
+    const changes = [];
+    const layer = createWidget(() => c, undefined, undefined, (active,name) => changes.push(active && name));
+    layer.offer();
+    assert.deepEqual(c.layers.map(l=>l.target), ['ppdata','ppfuel']);
+    c.emit('target','ppdata','shown');
+    layer.update({boost:1});
+    c.emit('target','ppfuel','shown');
+    c.emit('target','ppdata','parked');
+    layer.update({fuel:true,rail:3000});
+    assert.deepEqual(changes,['ppdata','ppfuel']);
+    assert.deepEqual(c.frames.map(f=>f.ref),[1,1,2]);
+    assert(c.frames[1].bytes.every(v=>!v));
+    c.emit('target','ppfuel','parked');
+    assert.equal(changes.at(-1),false);
+    layer.close();
+});

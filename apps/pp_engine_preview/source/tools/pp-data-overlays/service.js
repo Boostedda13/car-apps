@@ -581,7 +581,10 @@ async function run() {
                 try { message = JSON.parse(fragment.slice(0, end)); }
                 catch (error) { client.destroy(); return; }
                 fragment = fragment.slice(end + 1);
-                if (message && message.op === 'engine-widget' && authorizedUid === owner && !stopping) widget.receive(client, message);
+                if (message && message.op === 'engine-widget' && authorizedUid === owner && !stopping) {
+                    widget.receive(client, message);
+                    send(client, { widgetTarget: widget.target() });
+                }
                 else if (message && message.op === 'previews') previews.replace(message);
                 else if (pending) { client.destroy(); return; }
                 else command(message);

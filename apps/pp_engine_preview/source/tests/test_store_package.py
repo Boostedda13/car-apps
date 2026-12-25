@@ -123,23 +123,30 @@ class StorePackageTest(unittest.TestCase):
                 self.assertEqual(packed_tool["requires"], companion["requires"])
                 self.assertEqual(packed_tool["activate"], ["node", "tools/pp-data-overlays/activate.js"])
                 self.assertEqual(archive.extractfile("files/tools/pp-data-overlays/activate.js").read(), (TOOL / "activate.js").read_bytes())
-                widget_path = "cluster-render.d/ppdata.conf"
-                widget_file = archive.getmember("files/" + widget_path)
-                widget = archive.extractfile(widget_file).read()
-                # An older renderer reports only the path it loaded. Reusing the
-                # name for changed bytes would silently suppress the restart warning.
-                self.assertEqual(hashlib.sha256(widget).hexdigest(),
-                                 "8bba7b5cf29f5b864fae4f32a38609f11e7a7d3cfd59080a814b0474a937fd36",
-                                 "Version the widget filename and activation check when registration changes")
-                self.assertEqual(widget_file.mode, 0o644)
-                self.assertEqual(widget_file.uid, 0)
-                self.assertIn({"path": widget_path, "mode": "0644", "sha256": hashlib.sha256(widget).hexdigest()},
-                              packed_tool["files"])
-                widget_settings = widget.decode().splitlines()
-                self.assertIn("id8_targets += ppdata", widget_settings)
-                self.assertIn("id8_ppdata_description = PP DATA", widget_settings)
-                self.assertIn("id8_ppdata_focus = 0", widget_settings)
-                self.assertFalse(any(line.startswith("id8_ppdata_layouts") for line in widget_settings))
+                widgets = [
+                    ("ppdata", "PP DATA", 43204328, "0x4d4755505044",
+                     "8bba7b5cf29f5b864fae4f32a38609f11e7a7d3cfd59080a814b0474a937fd36"),
+                    ("ppfuel", "PP FUEL", 43204329, "0x4d4755505046",
+                     "7b2cbebfddd13f2ef8c374c506edf39249b63a67f47ebe624b1d8ec169830d0d"),
+                ]
+                for target, title, content, scene, digest in widgets:
+                    widget_path = f"cluster-render.d/{target}.conf"
+                    widget_file = archive.getmember("files/" + widget_path)
+                    widget = archive.extractfile(widget_file).read()
+                    # The renderer reports only loaded paths, so changed registrations need new filenames.
+                    self.assertEqual(hashlib.sha256(widget).hexdigest(), digest,
+                                     "Version the widget filename and activation check when registration changes")
+                    self.assertEqual(widget_file.mode, 0o644)
+                    self.assertEqual(widget_file.uid, 0)
+                    self.assertIn({"path": widget_path, "mode": "0644", "sha256": digest}, packed_tool["files"])
+                    lines = widget.decode().splitlines()
+                    self.assertIn(f"id8_targets += {target}", lines)
+                    self.assertIn(f"id8_scene_ids_allowed += {scene}", lines)
+                    self.assertIn(f"id8_{target}_scene_id = {scene}", lines)
+                    self.assertIn(f"id8_{target}_content = {content}", lines)
+                    self.assertIn(f"id8_{target}_description = {title}", lines)
+                    self.assertIn(f"id8_{target}_focus = 0", lines)
+                    self.assertFalse(any(line.startswith(f"id8_{target}_layouts") for line in lines))
                 self.assertNotIn("cluster-render.service", packed_tool["restart"])
                 for name in members:
                     self.assertFalse({"tests", "fixtures"}.intersection(Path(name).parts), name)

@@ -5,6 +5,8 @@ const SettingsStore = require('./settings-store');
 const { Diagnostics, uds, obd, EGS } = require('./diagnostics');
 const { PAGES, ENGINE_READS, ENGINE_BOOST_READS, FUEL_READS, GEARBOX_ID, EGS_GEAR, EGS_LIVE, EGS_HISTORY,
     DETAIL_PAGES, detailValue } = require('./catalog');
+const { REQUESTS, FUEL_REQUESTS, IGNITION, decodeCluster, decodeFuel } = require('./cluster-signals');
+const ANGLE_GROUP = Object.assign({}, REQUESTS.find(r => r.id === IGNITION[0]), { group: IGNITION });
 const Flow = require('./kit/flow');
 const { readGear, decode: decodeEgs, TCC } = require('./egs/egs');
 const Faults = require('./faults');
@@ -320,7 +322,18 @@ class Features {
 
     requests(now) {
         switch (this.page) {
-        case 'engine': return ENGINE_READS;
+        case 'engine': {
+            if (!this.clusterTarget || this.simulate) return ENGINE_READS;
+            const fuel = this.clusterTarget === 'ppfuel';
+            const signals = fuel ? FUEL_REQUESTS : REQUESTS;
+            const extra = signals.filter(r => {
+                if (r.service === 1 && r.id !== 0x52) return false;
+                if (r.id === 0x52 && this.uds(0x550d, now, 90000)) return false;
+                return this.diagnostics.singleAngles || !IGNITION.includes(r.id);
+            });
+            if (!fuel && !this.diagnostics.singleAngles) extra.push(ANGLE_GROUP);
+            return extra.concat(ENGINE_READS);
+        }
         case 'fuel': return FUEL_READS;
         case 'transmission': {
             const variant = this.gearbox(now);
@@ -443,8 +456,12 @@ class Features {
         engine.boostBar = air.boost;
         if (finite(air.boost)) engine.boost = formatBoost(air.boost, sae);
         const oil = values.oil === '--' ? this.diagnostics.obdValue(0x5c, now) : raw.oil - 48;
-        engine.widget = { oil, intake: air.intake, heat: air.heat, boost: air.boost,
-            boostMax: this.display.scales.boost, units: sae ? 'sae' : 'metric', language: this.display.language };
+        const fuel = this.clusterTarget === 'ppfuel';
+        const reply = (service, id, age) => this.diagnostics.reply({ecu: 0x12, service, id}, now, age);
+        const measurements = this.clusterTarget && !this.simulate ?
+            (fuel ? decodeFuel(reply) : decodeCluster(reply, undefined, air.intake)) : {};
+        engine.widget = Object.assign(measurements, { fuel, heat: air.heat, boost: air.boost,
+            language: this.display.language });
         if (values.oil === '--') engine.oil = temperature(oil, sae).replace('—', '--');
         if (values.coolant === '--') engine.coolant = temperature(this.diagnostics.obdValue(0x05, now), sae).replace('—', '--');
         engine.intake = temperature(air.intake, sae).replace('—', '--');
@@ -491,7 +508,8 @@ class Features {
         // Startup map detection has its own foreground and retry checks. A
         // missing gauge PID or a backoff on another tab must not gate this read.
         if (this.page === 'engine' && this.display.mhdStrip) this.mhd.checkMap();
-        if (!this.mhd.pending && !this.mhd.checking) this.diagnostics.tick(this.requests(now), now, [gearRequest, boostRequest], rpmRequest);
+        if (!this.mhd.pending && !this.mhd.checking) this.diagnostics.tick(this.requests(now), now,
+            [gearRequest, boostRequest, motion && this.clusterTarget === 'ppdata' && !this.simulate ? REQUESTS[0] : null], rpmRequest);
         const sae = values.sae;
         this.display.sae = sae;
         const frame = { page: this.page, pages: PAGES, language: this.display.language };

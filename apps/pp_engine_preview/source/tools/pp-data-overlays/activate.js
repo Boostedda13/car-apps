@@ -2,15 +2,17 @@
 
 // cluster-render reads drop-ins at boot. Its status reports the loaded
 // paths, not file hashes. Give changed registrations a new filename.
-const loaded = 'drop-in loaded /var/opt/pp-data-overlays/current/cluster-render.d/ppdata.conf';
+const loaded = ['ppdata.conf', 'ppfuel.conf'].map(file =>
+    'drop-in loaded /var/opt/pp-data-overlays/current/cluster-render.d/' + file);
 
 function activation(readStatus) {
     try {
-        if (readStatus().split(/\r?\n/).includes(loaded)) return {};
+        const lines = readStatus().split(/\r?\n/);
+        if (loaded.every(entry => lines.includes(entry))) return {};
     } catch (error) {
         // The renderer may not have started yet, including on a fresh install.
     }
-    return { reboot: 'Restart the head unit to load the PP DATA cluster widget.' };
+    return { reboot: 'Restart the head unit to load the PP DATA and PP FUEL cluster widgets.' };
 }
 
 if (require.main === module) {

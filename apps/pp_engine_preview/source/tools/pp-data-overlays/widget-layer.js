@@ -31,6 +31,7 @@ function send(client, ref, prev, next) {
 function createWidget(open = connect, draw = (data, canvas) => require('../../package/renderer/performance-widget').drawWidget(data, canvas),
     clock = () => process.uptime() * 1000, visibility = () => {}) {
     let client, ref, shown, previous, signature, due = 0, failed = false;
+    const refs = new Map();
     const buffers = [];
     let slot = 0;
     function releaseFrames() {
@@ -39,6 +40,7 @@ function createWidget(open = connect, draw = (data, canvas) => require('../../pa
         due = 0;
     }
     function reset() {
+        refs.clear();
         ref = null;
         if (shown) visibility(false);
         shown = false;
@@ -58,33 +60,36 @@ function createWidget(open = connect, draw = (data, canvas) => require('../../pa
     function start() {
         const c = client = open();
         c.on('ready', () => {
-            if (client !== c || ref) return;
+            if (client !== c || refs.size) return;
             try {
                 if (c.backend !== 'id8' || !String(c.targets).split(',').includes(TARGET + ':2240x896')) {
                     return fail(new Error('PP DATA widget unavailable until renderer loads companion configuration'));
                 }
                 failed = false;
-                ref = c.image(Object.assign({}, AREA));
-                if (!ref) throw new Error('Widget layer refused');
+                for (const target of [TARGET, 'ppfuel']) {
+                    if (!String(c.targets).split(',').includes(target + ':2240x896')) continue;
+                    const layer = c.image(Object.assign({}, AREA, {target}));
+                    if (!layer) throw new Error('Widget layer refused');
+                    refs.set(target, layer);
+                }
             } catch (e) { fail(e); }
         });
         c.on('target', (name, state) => {
-            if (client !== c || name !== TARGET || !ref) return;
-            const visible = state === 'shown';
-            if (shown && !visible && previous) {
-                // Never replay the previous visit's measurements on selection.
+            if (client !== c || !refs.has(name)) return;
+            if (state !== 'shown' && shown !== name) return;
+            if (state === 'shown' && shown === name) return;
+            if (shown && previous) {
                 try { c.pixels(ref, null, Buffer.alloc(W * H * 4)); }
                 catch (e) { return fail(e); }
-                releaseFrames();
             }
-            if (shown !== visible) {
-                shown = visible;
-                visibility(shown);
-            }
+            releaseFrames();
+            shown = state === 'shown' ? name : false;
+            ref = refs.get(shown);
+            visibility(!!shown, shown);
         });
         c.on('disconnected', () => {
             if (client !== c) return;
-            try { if (ref) c.drop(ref); reset(); } catch (e) { fail(e); }
+            try { for (const layer of refs.values()) c.drop(layer); reset(); } catch (e) { fail(e); }
         });
         c.on('quarantine', () => { if (client === c && shown) { shown = false; releaseFrames(); visibility(false); } });
         c.on('refused', (op, layer, reason) => {

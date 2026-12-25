@@ -4,6 +4,7 @@ const { ReadOnlyDiag } = require('./kit/readonly-diag');
 const { OBD, ENUMS } = require('./kit/std');
 const { decode } = require('./kit/sgbd');
 
+const { splitAngles, IGNITION } = require('./cluster-signals');
 const DME = 0x12;
 const EGS = 0x18;
 const MIN_READ_INTERVAL_MS = 500;
@@ -150,6 +151,22 @@ class Diagnostics {
             if (generation !== this.generation) return;
             const { ecu, service, id: identifier } = request;
             if (this.link.silent(ecu)) this.link.wake(ecu);
+            if (request.group === IGNITION && ecu === DME && service === 0x22) {
+                const result = await this.link.readMany(DME, IGNITION, 1000);
+                if (generation !== this.generation) return;
+                const parts = splitAngles(result);
+                if (!parts) {
+                    this.singleAngles = true;
+                    record.next = now + 1000;
+                    return;
+                }
+                const at = Date.now();
+                IGNITION.forEach((did, i) => this.records.set(key(uds(did)), {
+                    startedAt: now, next: now + request.interval, reply: parts[i], at,
+                    replyStartedAt: now, replyGeneration: generation,
+                }));
+                return;
+            }
             const reply = service === 0x22 ? await this.link.read(ecu, identifier, 1000)
                 : await this.link.physical(ecu, 0x01, [identifier], 1000,
                     (data) => (data[0] === 0x41 && data[1] === identifier) || (data[0] === 0x7f && data[1] === 1));
@@ -179,6 +196,7 @@ class Diagnostics {
         } catch (error) {
             record.replyGeneration = undefined;
             this.status = 'Diagnostic service unavailable';
+            if (request.group === IGNITION) this.singleAngles = true;
             if (request.optional && this.link) record.next = Math.max(record.next, Date.now() + 15000);
             else this.retryAt = Date.now() + 15000;
         } finally {

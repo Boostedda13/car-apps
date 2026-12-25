@@ -15,8 +15,7 @@ const ROUTES = [
         { key: 'boost', field: 'statusSwitchDriveDynamicSport2', members: ['displayBoostPressure'], mode: 'r', poll: WIDGET_TICK_MS, fresh: 1000 },
     ] },
     { name: 'de.bmw.infotainment.vehicle.CDS', id: 0xb513, fields: [
-        { key: 'rpm', field: 'statusEngineSpeed2', members: ['actualValueRPMEngineCrankshaft'], id: 25, mode: 'r', poll: 500, fresh: 1500 },
-        { key: 'temperature', field: 'statusEngineTemperature', members: ['temperatureEngineOilDrive', 'temperatureEngineDrive'], mode: 'r', poll: 1000, fresh: 3000 },
+        { key: 'rpm', field: 'statusEngineSpeed2', members: ['actualValueRPMEngineCrankshaft'], id: 25, mode: 'r', poll: 250, fresh: 1500 },
     ] },
     { name: 'de.bmw.infrastructure.EnvironmentalInformation', fields: [
         { key: 'outside', field: 'ExteriorTemperature', members: ['temperatureExterior'], mode: 's', fresh: 60000 },
@@ -30,27 +29,39 @@ function id(entry) {
 function rule(database, route) {
     const wire = (database.interfaces || {})[route.name];
     const aliases = (database.instanceIDs || {})[route.name] || {};
-    const instance = Object.keys(aliases).find((name) => id(aliases[name]) === 1);
-    if (!wire || !instance || !wire.version) return null;
+    if (!wire) return null;
+    // Prefer the exact manifest instance name, even if it maps to another wire ID.
+    const instance = aliases['1'] ? '1' : Object.keys(aliases).find(name => id(aliases[name]) === 1) || '1';
+    const instanceId = aliases[instance] === undefined ? 1 : id(aliases[instance]);
     const service = id(wire.serviceId);
-    const major = Number(wire.version.major);
-    if (!(service > 0 && service <= 0xffff && Number.isInteger(service) && Number.isInteger(major) && major >= 0 && major <= 255) ||
+    const major = wire.version ? Number(wire.version.major) : undefined;
+    if (!Number.isInteger(instanceId) || instanceId <= 0 || instanceId > 65535 ||
+        !(service > 0 && service <= 0xffff && Number.isInteger(service)) ||
         (route.id && service !== route.id)) return null;
+    const inherited = {};
+    for (let base = wire, depth = 0; base && depth <= 20; depth++) {
+        for (const name of Object.keys(base.fields || {})) {
+            if (!Object.prototype.hasOwnProperty.call(inherited, name)) inherited[name] = base.fields[name];
+        }
+        base = database.interfaces[base.extends];
+    }
     const fields = [];
     for (const request of route.fields) {
-        const field = (wire.fields || {})[request.field];
+        const field = inherited[request.field];
         const member = id(field && (request.mode === 'r' ? field.getter : field.notifier || field.event));
         if (Number.isInteger(member) && member > 0 && member <= 0xffff && (!request.id || member === request.id)) {
             fields.push(Object.assign({ member, due: 0 }, request));
         }
     }
-    return fields.length ? { route, instance, service, major, fields, retryAt: 0, generation: 0 } : null;
+    return fields.length ? { route, instance, instanceId, service, major, fields, retryAt: 0, generation: 0 } : null;
 }
 
 function configuredFields(link, config) {
     const { instance, service, major } = link;
-    if (!config || id(config.serviceId) !== service || !config.version || Number(config.version.major) !== major ||
-        id((config.instances || {})[instance]) !== 1) return [];
+    if (!config || id(config.serviceId) !== service || !config.version ||
+        !Number.isInteger(Number(config.version.major)) || Number(config.version.major) < 0 ||
+        Number(config.version.major) > 255 || (major !== undefined && Number(config.version.major) !== major) ||
+        id((config.instances || {})[instance]) !== link.instanceId) return [];
     return link.fields.filter((request) => {
         const field = (config.fields || {})[request.field];
         if (!field || id(request.mode === 'r' ? field.getter : field.event || field.notifier) !== request.member) return false;
@@ -73,9 +84,16 @@ function pressureUnit(value) {
 function createWidgetWorker(database, native, send, generate = generateConfigs, invoke = (fn) => fn(), clock = Date.now) {
     const links = ROUTES.map((route) => rule(database, route)).filter(Boolean);
     const samples = Object.create(null);
+    const warnings = new Set();
+    function warn(key, reason) {
+        if (warnings.has(key)) return;
+        warnings.add(key);
+        console.warn('PP DATA widget ' + key + ': ' + reason);
+    }
     let interval;
     let started = false;
     let stopped = false;
+    let fuelOnly = false;
     let shifting = false;
     let nextPublish = 0;
     let pressureRevision = 0;
@@ -98,19 +116,16 @@ function createWidgetWorker(database, native, send, generate = generateConfigs, 
         function current(key) {
             const sample = samples[key];
             if (!sample || at < sample.at) return null;
-            const maxAge = key === 'rpm' && shifting ? 500 : sample.fresh;
+            const maxAge = key === 'rpm' ? 500 : sample.fresh;
             return at - sample.at < maxAge ? sample.value : null;
         }
         const unit = current('unit');
         const rawBoost = byte((current('boost') || {}).displayBoostPressure);
         const boost = rawBoost === null || (!unit && rawBoost !== 0) ? null : unit === 'PSI' ? rawBoost / 10 / PSI_PER_BAR : rawBoost / 100;
-        const temperature = current('temperature') || {};
-        const oil = byte(temperature.temperatureEngineOilDrive);
-        const coolant = byte(temperature.temperatureEngineDrive);
         const outside = byte((current('outside') || {}).temperatureExterior);
         const rpm = (current('rpm') || {}).actualValueRPMEngineCrankshaft;
         // The gated read-only adapter may add intake and delta before IPC.
-        send({ boost, rpmAt: rpm == null ? null : samples.rpm.at, oil: oil === null ? null : oil - 48, coolant: coolant === null ? null : coolant - 48,
+        send({ boost, rpmAt: rpm == null ? null : samples.rpm.at,
             outside: outside === null ? null : outside / 2 - 40, rpm: Number.isInteger(rpm) && rpm >= 0 && rpm < 65535 ? rpm / 4 : null,
             intake: null, heat: null, sae: unit ? unit === 'PSI' : null, at });
     }
@@ -166,7 +181,10 @@ function createWidgetWorker(database, native, send, generate = generateConfigs, 
                 if (!reported) availability(current);
             }
         } catch (error) {
-            if (!stopped && (!proxy || link.proxy === proxy)) await detach(link, proxy);
+            if (!stopped && (!proxy || link.proxy === proxy)) {
+                warn(link.route.name, 'native proxy startup failed');
+                await detach(link, proxy);
+            }
         } finally { link.pending = false; }
     }
 
@@ -201,6 +219,7 @@ function createWidgetWorker(database, native, send, generate = generateConfigs, 
             }
         } catch (error) {
             if (current()) {
+                warn(request.field, 'native signal read failed');
                 if (request.mode === 's') await detach(link, proxy);
                 else request.due = Math.max(request.due, clock() + REQUEST_MS);
             }
@@ -215,6 +234,7 @@ function createWidgetWorker(database, native, send, generate = generateConfigs, 
             publish();
         }
         for (const link of links) {
+            if (fuelOnly && !link.fields.some(field => field.key === 'rpm')) continue;
             if (!link.config || link.pending || link.retiring || now < link.retryAt) continue;
             if (!link.proxy) attach(link);
             else if (link.available) {
@@ -229,21 +249,33 @@ function createWidgetWorker(database, native, send, generate = generateConfigs, 
         async start() {
             if (stopped || started) return;
             started = true;
-            const spec = {};
-            links.forEach(({ route, instance, fields }) => {
+            for (const route of ROUTES) {
+                const link = links.find(candidate => candidate.route === route);
+                if (!link) { warn(route.name, 'missing interface or fields'); continue; }
                 const attributes = {};
-                fields.forEach(({ field, mode }) => { attributes[field] = mode; });
-                spec[route.name] = { instances: [instance], attributes, methods: [] };
-            });
-            const configs = links.length ? await generate(database, spec) : {};
-            if (stopped) return;
-            links.forEach((link) => {
-                const config = (configs || {})[link.route.name];
-                link.fields = configuredFields(link, config);
-                if (link.fields.length) link.config = config;
-            });
+                link.fields.forEach(({ field, mode }) => { attributes[field] = mode; });
+                const spec = { instances: [link.instance], attributes, methods: [] };
+                try {
+                    const configs = await generate(database, { [route.name]: spec });
+                    if (stopped) return;
+                    const config = (configs || {})[route.name];
+                    const fields = configuredFields(link, config);
+                    for (const request of link.fields) {
+                        if (!fields.includes(request)) warn(request.field, 'incompatible generated field');
+                    }
+                    link.fields = fields;
+                    if (fields.length) link.config = config;
+                } catch (error) { warn(route.name, 'configuration unavailable'); }
+                if (stopped) return;
+            }
             tick();
             interval = setInterval(tick, SHIFT_TICK_MS);
+        },
+        setFuel(enable) {
+            if (fuelOnly === enable) return;
+            fuelOnly = enable;
+            delete samples.boost;
+            pressureRevision++;
         },
         setShift(enable) {
             if (stopped || typeof enable !== 'boolean' || enable === shifting) return;
@@ -271,6 +303,7 @@ if (require.main === module) {
     let sending = false;
     let waiting;
     let shifting = false;
+    let fuel = false;
     function invoke(operation, timeout = 3000) {
         const deadline = setTimeout(() => process.exit(1), timeout);
         return Promise.resolve().then(operation).then((value) => {
@@ -300,19 +333,26 @@ if (require.main === module) {
     process.once('SIGTERM', close);
     process.on('message', (message) => {
         if (!message || typeof message.shift !== 'boolean') return;
-        if (intake) intake.allow(message.diagnosticUntil);
+        fuel = !!message.fuel;
+        if (intake) {
+            intake.setFuel(fuel);
+            intake.allow(message.diagnosticUntil);
+        }
         shifting = message.shift;
-        if (worker) worker.setShift(shifting);
+        if (worker) { worker.setFuel(fuel); worker.setShift(shifting); }
     });
     invoke(async () => {
         const database = await loadDatabase();
         if (closing) return;
         const native = require('/usr/lib/someip.node');
         intake = require('./widget-intake').createIntake(database, native, generateConfigs);
+        intake.setFuel(fuel);
         worker = createWidgetWorker(database, native, sample => {
+            sample.fuel = fuel;
             intake.sample(sample);
             transmit(sample);
         }, generateConfigs, invoke);
+        worker.setFuel(fuel);
         worker.setShift(shifting);
         await worker.start();
     }, 15000).catch((error) => {

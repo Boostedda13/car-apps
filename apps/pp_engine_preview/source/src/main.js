@@ -461,6 +461,8 @@ class EnginePage extends OnlineApp {
                     (this.features.display.shiftOnHeadUnit || this.features.simulate);
                 const shiftState = shiftEnabled ? this.telemetry.shiftPreviewState(
                     this.isActive() && !this.focusTimer && renderer && renderer.ready && renderer.visible, Date.now()) : null;
+                this.features.clusterTarget = this.widget && this.widget.target && !this.features.simulate &&
+                    this.isActive() && !this.focusTimer ? this.widget.target() : null;
                 view = this.features.update(values, raw, now, shiftState);
             } catch (error) {
                 if (!this.featureError) console.warn('PP DATA pages:', error.message);

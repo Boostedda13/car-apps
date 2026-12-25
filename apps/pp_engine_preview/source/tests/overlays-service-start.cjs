@@ -1092,13 +1092,16 @@ test('Settings shows the renderer status the strip reports', async () => {
     } finally { service.stop(); }
 });
 
-test('Store activation requests a restart only when the widget registration is unconfirmed', () => {
+test('Store activation needs both PP DATA and PP FUEL registration confirmations', () => {
     const { activation } = require('../tools/pp-data-overlays/activate');
-    const path = '/var/opt/pp-data-overlays/current/cluster-render.d/ppdata.conf';
-    assert.deepEqual(activation(() => 'header\ndrop-in loaded ' + path + '\nother'), {});
+    const prefix = 'drop-in loaded /var/opt/pp-data-overlays/current/cluster-render.d/';
+    const data = prefix + 'ppdata.conf';
+    const fuel = prefix + 'ppfuel.conf';
+    assert.deepEqual(activation(() => ['header', data, fuel, 'other'].join('\n')), {});
+    assert.deepEqual(activation(() => [fuel, data].join('\r\n')), {});
     for (const read of [() => '', () => { throw new Error('missing status'); },
-        () => 'drop-in skipped ' + path, () => 'drop-in loaded ' + path + '.old',
-        () => 'drop-in loaded ' + path.replace('pp-data-overlays', 'another-tool')]) {
-        assert.match(activation(read).reboot, /Restart the head unit.*PP DATA/);
+        () => data, () => fuel, () => data + '\n' + fuel.replace('loaded', 'skipped'),
+        () => fuel + '\n' + data + '.old', () => data + '\n' + fuel.replace('pp-data-overlays', 'another-tool')]) {
+        assert.match(activation(read).reboot, /Restart the head unit.*PP DATA.*PP FUEL/);
     }
 });

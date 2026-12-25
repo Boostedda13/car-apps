@@ -13,6 +13,7 @@ function spawnWorker() {
 }
 
 function startWidget({ spawn = spawnWorker, open, read = readWidgetSettings, clock = Date.now } = {}) {
+    let fuel = false;
     let current, sample, engine, foreground, timer, artwork, selected = false, closed = false;
     let retry = 0, settings = {}, settingsDue = 0, reading = false, visit = 0;
     const layer = createWidget(open, undefined, undefined, visibility);
@@ -42,7 +43,12 @@ function startWidget({ spawn = spawnWorker, open, read = readWidgetSettings, clo
             if (!session.retiring) retry = clock() + 10000;
         });
     }
-    function visibility(active) {
+    function visibility(active, target) {
+        if (fuel !== (target === 'ppfuel')) {
+            fuel = target === 'ppfuel';
+            sample = engine = null;
+            if (current) current.next = 0;
+        }
         if (closed || selected === active) return;
         selected = active;
         visit++;
@@ -81,7 +87,7 @@ function startWidget({ spawn = spawnWorker, open, read = readWidgetSettings, clo
             retry = now + 10000;
             retire();
         }
-        const live = sample && now >= sample.at && now - sample.at < 1000 ? sample : {};
+        const live = sample && sample.fuel === fuel && now >= sample.at && now - sample.at < 1000 ? sample : {};
         const app = engine && now >= engine.at && now - engine.at < 1200 ? engine.data : null;
         const shift = settings.shiftPointEncouragement && ['both','dash'].includes(settings.shiftDestination);
         if (current && !current.retiring && current.child.connected && !current.writing &&
@@ -90,7 +96,7 @@ function startWidget({ spawn = spawnWorker, open, read = readWidgetSettings, clo
             session.next = now + 500;
             session.active = !!foreground;
             session.writing = true;
-            session.child.send({ shift: !!shift, diagnosticUntil: foreground ? 0 : now + 1000 }, () => { session.writing = false; });
+            session.child.send({ fuel, shift: !!shift, diagnosticUntil: foreground ? 0 : now + 1000 }, () => { session.writing = false; });
         }
         const frame = shift &&
             now >= live.rpmAt && now - live.rpmAt < 500 ? frameAtRpm(live.rpm, settings.shiftStartRpm, settings.shiftOptimalRpm) : null;
@@ -104,20 +110,26 @@ function startWidget({ spawn = spawnWorker, open, read = readWidgetSettings, clo
             if (index >= 0) artwork.load(index);
         }
         if (!shift && artwork) { artwork.close(); artwork = null; }
-        const data = app || { background: !Number.isFinite(live.intake), oil: live.oil, boost: live.boost,
-            intake: live.intake, heat: live.heat, outside: live.outside, coolant: live.coolant,
-            units: settings.units || (live.sae ? 'sae' : 'metric'), language: settings.language, boostMax: settings.boostMax };
+        const data = Object.assign({ fuel, language: settings.language },
+            app || readings(live));
         layer.update(data, picture);
     }
+    function readings(d) {
+        return { boost: d.boost, preBoost: d.preBoost, heat: d.heat, ethanol: d.ethanol, retard: d.retard,
+            angles: Array.isArray(d.angles) ? d.angles.slice(0, 6) : null,
+            lowPsi: d.lowPsi, rail: d.rail, railTarget: d.railTarget, lambda: d.lambda, lambdaTarget: d.lambdaTarget };
+    }
     return {
+        target() { return selected ? (fuel ? 'ppfuel' : 'ppdata') : null; },
         offer() { if (!closed) layer.offer(); },
         receive(client, message) {
             const d = message.data;
             foreground = client;
             engine = null;
             if (!d || !Number.isFinite(message.at)) return;
-            engine = { at: message.at, data: { boost: d.boost, oil: d.oil, heat: d.heat, intake: d.intake,
-                boostMax: d.boostMax, language: d.language === 'es' ? 'es' : 'en', units: d.units === 'sae' ? 'sae' : 'metric' } };
+            if (fuel !== !!d.fuel) return;
+            engine = { at: message.at, data: Object.assign(readings(d), {
+                language: d.language === 'es' ? 'es' : 'en' }) };
         },
         leave(client) { if (foreground === client) foreground = engine = null; },
         close() {

@@ -20,6 +20,7 @@ const SIZE = {
 };
 
 const COLOR = {
+    shortcutViolet: '#7532e5',
     background: PALETTE.black, text: PALETTE.white, border: PALETTE.border, rowBorder: PALETTE.rowBorder,
     disabled: PALETTE.disabled, track: PALETTE.track, map: PALETTE.gold, mapSelected: PALETTE.brightGold,
     selected: PALETTE.violet, tabFocus: PALETTE.brightGold, engineTitle: PALETTE.isleOfManGreen,

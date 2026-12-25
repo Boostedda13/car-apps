@@ -150,6 +150,8 @@ const ES = new Map(Object.entries({
     'Coolant': 'Refrigerante',
     'Intake air': 'Aire de admisión',
     'Above outside': 'Sobre exterior',
+    'Ignition °': 'Encendido °', 'Avg pull': 'Retardo', 'Ethanol': 'Etanol',
+    'IAT diff': 'Dif. IAT',
     'Intake above outside': 'Admisión sobre exterior',
     'Gear': 'Marcha',
     'Peak': 'Pico',
