@@ -1,7 +1,7 @@
 {
   "id": "pp-data-diagnostics",
   "kind": "tool",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "title": "PP DATA Diagnostics",
   "description": "Reads vehicle data on demand for PP DATA cluster widgets when diagnostics are enabled.",
   "mguHmi": ["ID8"],

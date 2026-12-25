@@ -45,9 +45,20 @@ test('Cluster selection owns the reader across app exit, parking and reconnect',
     t.mock.timers.tick(125);
     assert.ok(child.last.diagnosticUntil>Date.now());
     assert.equal(readers.length,2);
+    widget.setEnabled(false);
+    assert.equal(readers[1].connected,false);
+    t.mock.timers.tick(500);
+    await settle();
+    assert.equal(child.last.diagnosticUntil,0);
+    assert.equal(readers.length,2);
+    widget.setEnabled(true);
+    t.mock.timers.tick(125);
+    await settle();
+    t.mock.timers.tick(125);
+    assert.equal(readers.length,3);
     assert.equal(child.connected,true);
     client.emit('target','ppdata','parked');
-    assert.equal(readers[1].connected,false);
+    assert.equal(readers[2].connected,false);
     assert.equal(child.connected,false);
     client.emit('target','ppdata','shown');
     assert.equal(children.length,1);
@@ -614,4 +625,17 @@ test('the independent reader only runs under a lease and ignores late replies af
     children[0].emit('message',{fuel:false,at:now,preBoost:9});
     assert.equal(client.sample(false,0,{}),undefined);
     assert.equal(children.length,1);
+});
+
+test('a silent standalone reader gets a visible reason after four seconds', async t => {
+    const c = await shiftCluster(t, 'head-unit', false);
+    c.gauges();
+    await require("node:timers/promises").setTimeout(150);
+    c.tick(4000);
+    assert.ok(c.screens.ppdata.equals(require('../package/renderer/performance-widget')
+        .drawWidget({status:'Reader offline'})));
+    await require("node:timers/promises").setTimeout(150);
+    c.preview(null);
+    c.tick();
+    c.gauges();
 });

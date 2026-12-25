@@ -248,14 +248,6 @@ class Features {
             return true;
         }
         if (this.page === 'settings' && this.overlays.open && id.indexOf('overlay:') === 0) {
-            if (id === 'overlay:widget-diagnostics') {
-                if (held || this.dialEdit) return false;
-                const key = 'settings:background-diagnostics';
-                this.display.action(key);
-                this.rememberDisplay(key);
-                this.saveSettings();
-                return true;
-            }
             this.overlays.action(id);
             return true;
         }
@@ -609,7 +601,7 @@ class Features {
         }
         if (this.page === 'settings') {
             const edit = this.dialEdit;
-            frame.content = this.overlays.open ? { overlays: Object.assign({}, this.overlays.view(), { backgroundDiagnostics: this.display.backgroundDiagnostics }) } :
+            frame.content = this.overlays.open ? { overlays: this.overlays.view() } :
                 { settings: (edit ? edit.display : this.display).view() };
             if (frame.content.settings) {
                 frame.content.settings.simulate = this.simulate;

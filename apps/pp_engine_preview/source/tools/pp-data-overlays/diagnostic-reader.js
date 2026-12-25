@@ -39,9 +39,25 @@ function run(channel, intake, clock, finish) {
 if (require.main === module) {
     if (!process.connected) process.exit(1);
     const invoke = createNativeInvoker();
-    guarded(loadDatabase, 10000).then(db => {
+    const installed = new Promise(resolve => {
+        const timeout = setTimeout(() => finish(null), 1500);
+        function finish(config) {
+            clearTimeout(timeout);
+            process.removeListener('message', receive);
+            resolve(config);
+        }
+        function receive(message) {
+            if (message && Object.prototype.hasOwnProperty.call(message, 'installedTasu')) finish(message.installedTasu);
+        }
+        process.on('message', receive);
+    });
+    guarded(async () => {
+        const config = await installed;
+        if (config) return { generate: (_, proxies) => ({ [Object.keys(proxies)[0]]: config }) };
+        return { db: await loadDatabase(), generate: generateConfigs };
+    }, 10000).then(({db, generate}) => {
         if (!process.connected) return process.exit(0);
-        const intake = createIntake(db, require('/usr/lib/someip.node'), generateConfigs, Date.now, invoke);
+        const intake = createIntake(db, require('/usr/lib/someip.node'), generate, Date.now, invoke);
         run(process, intake, Date.now, () => {
             invoke.discard();
             guarded(() => intake.close(), 1000).then(() => process.exit(0), () => process.exit(1));

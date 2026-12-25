@@ -180,6 +180,15 @@ test('regular Settings switches units and opens Overlays by touch and iDrive pre
     }
     tap('settings:overlays', 0.95);
     assert(dashboard.frame.content.overlays && !knobSlots().has('units:toggle'));
+    const state = {count:0, slots:[{},{},{},{}], backgroundDiagnostics:true};
+    features.overlays.receive({state});
+    t.mock.method(features.overlays, 'send', message => {
+        assert.equal(message.op,'widget-diagnostics');
+        state.backgroundDiagnostics=message.value;
+        features.overlays.receive({state});
+        return true;
+    });
+    refresh();
     tap('overlay:widget-diagnostics');
     assert.equal(dashboard.frame.content.overlays.backgroundDiagnostics,false);
     assert.equal(features.diagnostics.enabled,true);

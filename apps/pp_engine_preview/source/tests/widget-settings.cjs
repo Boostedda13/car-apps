@@ -118,3 +118,21 @@ test('Widget diagnostics can veto a saved global On but never override global Of
         assert.equal((await f.read()).diagnosticsEnabled,allowed);
     }
 });
+
+test('installed diagnostic configuration is pinned to the registered PP DATA home and service',async t=>{
+    const f=fixture(t);
+    const path=home+'/someipInterfaces/com_harman_infotainment_systemfunctions_tasu_tasu_InternalTasu.json';
+    const { installedTasu }=require('../tools/pp-data-overlays/settings-recovery');
+    const uid=process.getuid();
+    const options={ root:f.file(''), rootUid:uid, fileUid:()=>uid };
+    const config={serviceId:0xf8a6,methods:{sendTasuRequest:{id:1}}};
+    assert.equal(await installedTasu(options),null);
+    f.write(path,config);
+    assert.deepEqual(await installedTasu(options),config);
+    f.write(path,{...config,serviceId:1});
+    assert.equal(await installedTasu(options),null);
+    f.write(settings,{backgroundDiagnostics:false});
+    assert.equal((await readWidgetSettings(options,true)).diagnosticsEnabled,true);
+    f.write(settings,{diagnosticsEnabled:false});
+    assert.equal((await readWidgetSettings(options,true)).diagnosticsEnabled,false);
+});

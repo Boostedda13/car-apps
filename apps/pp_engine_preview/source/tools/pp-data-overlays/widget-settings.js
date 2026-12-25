@@ -3,11 +3,11 @@
 const { readCurrentDisplaySettings } = require('./settings-recovery');
 const DisplaySettings = require('../../package/data/display-settings');
 
-async function readWidgetSettings(options) {
+async function readWidgetSettings(options, enabled) {
     const saved = await readCurrentDisplaySettings(options);
     const display = new DisplaySettings(saved || {});
     return {
-        diagnosticsEnabled: !!saved && (saved.backgroundDiagnostics === undefined || saved.backgroundDiagnostics === true) &&
+        diagnosticsEnabled: !!saved && (enabled === undefined ? saved.backgroundDiagnostics === undefined || saved.backgroundDiagnostics === true : enabled === true) &&
             (saved.diagnosticsEnabled === undefined || saved.diagnosticsEnabled === true),
         units: display.units,
         language: display.language,

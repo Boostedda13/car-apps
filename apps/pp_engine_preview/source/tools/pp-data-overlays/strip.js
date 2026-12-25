@@ -1,7 +1,7 @@
 'use strict';
 
 const { Recorder } = require('../../package/renderer/kit/record');
-const { COLOR, OVERLAY_COLORS } = require('../../package/renderer/theme');
+const { COLOR, FONT, METRIC_COLORS, OVERLAY_COLORS } = require('../../package/renderer/theme');
 const { positions } = require('../../package/data/shortcut-layout');
 const { drawShortcutIcon } = require('../../package/renderer/shortcut-icons');
 const { SIZE: OEM_SIZE } = require('./oe-icons');
@@ -35,6 +35,7 @@ function hitAreas(count, climate = {}) {
             else areas.push({ key, x, y: 0, w: 120, h: HEIGHT, touch: { x: 0, y: 13, w: 120, h: HEIGHT - 26 } });
         }
     }
+    if (typeof climate.widget === 'boolean') areas.push({key:'widget', x:2620, y:13, w:120, h:94});
     return areas;
 }
 
@@ -51,11 +52,19 @@ function clockJumped(now, previous) {
 }
 
 function isSeat(key) {
-    return typeof key === 'string' && key !== 'driver.wheel';
+    return key === 'driver.heat' || key === 'passenger.heat';
 }
 
 function drawControl(record, box, slot, heat, pictures, picture, pressed, covered) {
     const { x, y, w } = box;
+    if (box.key === 'widget') {
+        // A separate transparent layer. Only the track, thumb and PP mark draw pixels.
+        const color = heat ? METRIC_COLORS.coolant : METRIC_COLORS.oil;
+        record.text('PP', x + 60, y + 40, pressed ? 34 : 38, COLOR.text, {align:'center', font:FONT.value});
+        record.strokeRoundRect(x + 23, y + 50, 74, 32, 16, 3, color);
+        record.roundRect(x + (heat ? 68 : 30), y + 55, 22, 22, 11, color);
+        return;
+    }
     if (typeof box.key === 'string') {
         if (!pictures || !heat) return;
         if (box.key !== 'driver.wheel') {
@@ -271,7 +280,7 @@ function startStrip(createClient, onGesture, onStatus, clock = Date.now, heatRev
                 if (typeof box.key === 'string' && control.presentedData !== control.data) return;
                 // A provider can change while the same seat level stays on screen.
                 // Numeric shortcut keys have no climate revision.
-                const next = { held: false, finger, revision: heatRevision(box.key) };
+                const next = { held: false, finger, revision: (box.key === 'widget' ? control.data : heatRevision(box.key)) };
                 control.gesture = next;
                 pressChanged(control);
                 if (typeof box.key === 'number') {
@@ -280,7 +289,7 @@ function startStrip(createClient, onGesture, onStatus, clock = Date.now, heatRev
             } else if (press) {
                 if (phase === 'move' && inside) return;
                 cancel(control);
-                if (phase === 'up' && inside && press.revision === heatRevision(box.key)) {
+                if (phase === 'up' && inside && press.revision === (box.key === 'widget' ? control.data : heatRevision(box.key))) {
                     // A heat request is on its way. Cover the strip before its result can show underneath.
                     if (onGesture(box.key, press.held) === true && isSeat(box.key)) {
                         control.coverUntil = now + SEAT_COVER_MS;

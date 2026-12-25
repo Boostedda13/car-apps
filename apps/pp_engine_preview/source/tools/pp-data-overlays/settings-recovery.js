@@ -291,4 +291,24 @@ async function recoverDisplaySettings(authorizedUid, options = {}) {
     }
 }
 
-module.exports = { recoverDisplaySettings, readCurrentDisplaySettings };
+// Prefer the firmware-generated client installed for PP DATA. Never accept a
+// path, interface or method from a shortcut, an app socket or user settings.
+async function installedTasu(options = {}) {
+    const { io, readEntry, readPackage } = appSettingsReader(options);
+    const { rootUid = 0, managerUid = 12201, fileUid = uid => uid } = options;
+    const filename = 'com_harman_infotainment_systemfunctions_tasu_tasu_InternalTasu.json';
+    try {
+        const entry = await readEntry('');
+        if (!sameApp(entry)) return null;
+        const uid = entry.userId;
+        if (!validPackage(await readPackage('', uid))) return null;
+        const config = await io.json(appHome(uid) + '/someipInterfaces/' + filename, '', uid,
+            [rootUid, fileUid(managerUid)], 262144, true);
+        const current = await readEntry('');
+        if (!sameApp(current) || current.userId !== uid || Number(config.serviceId) !== 0xf8a6 ||
+            !config.methods || !config.methods.sendTasuRequest) return null;
+        return config;
+    } catch (error) { return null; }
+}
+
+module.exports = { recoverDisplaySettings, readCurrentDisplaySettings, installedTasu };

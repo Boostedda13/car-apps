@@ -354,7 +354,7 @@ test('the service tells the strip whether a seat tap was sent to the car', async
     const proc = serviceProcess();
     const server = Object.assign(new EventEmitter(), { listen(_, ready) { ready(); }, close() {} });
     const succeeded = (...args) => args.pop()();
-    const asked = [];
+    const asked = [], saved = [], permission = [];
     const screens = [];
     let sent = true;
     let open = 'driver.heat';
@@ -362,7 +362,8 @@ test('the service tells the strip whether a seat tap was sent to the car', async
     const dependencies = {
         net: { createServer: () => server },
         fs: { chmod: succeeded, chown: succeeded, unlink: (_, done) => done(Object.assign(new Error('absent'), { code: 'ENOENT' })) },
-        './config': { ...config, load: async () => config.defaults(), registryUid: async () => 12227, installedApps: async () => [] },
+        './widget': { startWidget: () => ({ offer(){}, close(){}, setEnabled(value){ permission.push(value); } }) },
+        './config': { ...config, save: async (_, state) => saved.push(state.widget), load: async () => config.defaults(), registryUid: async () => 12227, installedApps: async () => [] },
         './navigation': () => ({ close() {}, current: async () => { screens.push('current screen'); throw new Error('No screen in this test'); } }),
         './m-mode-transport': () => ({ start() {}, close() {}, request() {} }),
         './app-icons': { createAppIcons: () => ({ replace() { return []; }, close() {} }) },
@@ -380,6 +381,12 @@ test('the service tells the strip whether a seat tap was sent to the car', async
         setInterval, clearInterval, require: id => dependencies[id] || load(id) });
     await start();
     try {
+        assert.equal(gesture('widget',false),false);
+        await new Promise(resolve=>setImmediate(resolve));
+        assert.deepEqual(saved,[false]);
+        assert.deepEqual(permission,[false]);
+        assert.deepEqual(asked,[]);
+        assert.deepEqual(screens,[]);
         // The strip paints over a seat's LED strip the moment this answer is true.
         assert.equal(gesture('driver.heat', false), true);
         sent = false; // Another request is still open, or the car is not ready.

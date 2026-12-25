@@ -23,8 +23,18 @@ function createIntake(database, native, generate, clock = Date.now, invoke = fn 
     const speed = { service: 1, id: 0x0c, due: 0, failures: 0 };
     let missingSince, fallbackAt, fallbackRpm, stoppedEngine = false;
     let freshRpm = false;
+    let issue;
     const warned = new Set();
     function report(reason) {
+        issue = ({
+            'missing request configuration': 'TASU config',
+            'connection failed': 'TASU connection',
+            'waiting for TASU availability': 'Waiting for TASU',
+            'gateway refused request': 'TASU refused',
+            'request declined': 'TASU refused',
+            'response timeout': 'DME timeout',
+            'read failed': 'TASU read failed',
+        })[reason];
         if (warned.has(reason)) return;
         warned.add(reason);
         console.warn('PP DATA widget TASU: ' + reason);
@@ -277,6 +287,7 @@ function createIntake(database, native, generate, clock = Date.now, invoke = fn 
             // A missing tick pauses new requests. Keep the last replies through brief
             // scheduling gaps, but clear them immediately on a reported engine stop.
             if (!leased(now)) return;
+            if (issue) data.issue = issue;
             freshRpm = Number.isFinite(data.rpm) && Number.isFinite(data.rpmAt) &&
                 now >= data.rpmAt && now - data.rpmAt < 500;
             if (freshRpm) {

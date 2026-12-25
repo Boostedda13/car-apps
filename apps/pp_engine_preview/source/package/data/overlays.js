@@ -387,7 +387,9 @@ class Overlays {
         if (!this.current || this.pending) return;
         const [, command, a, b] = id.split(':');
         const number = Number(a);
-        if (command === 'hide-iterio-seat-buttons' && this.panel === 'settings') {
+        if (command === 'widget-diagnostics' && this.panel === 'settings' && typeof this.current.backgroundDiagnostics === 'boolean') {
+            this.send({ op: command, value: !this.current.backgroundDiagnostics });
+        } else if (command === 'hide-iterio-seat-buttons' && this.panel === 'settings') {
             this.send({ op: command }, command);
         } else if (command === 'shift' && this.panel === 'settings') {
             this.changeShift(a, b);
@@ -450,6 +452,7 @@ class Overlays {
             busy: !!this.pending, applyingCount: this.expectedCount !== null,
             slot: this.slot, page: this.page, pages: this.pageCount(), query: this.query };
         if (!state) return view;
+        view.backgroundDiagnostics = state.backgroundDiagnostics;
         view.shortcutCount = state.count;
         view.navigation = state.navigation === 'ready' || state.navigation === 'unavailable' ? state.navigation : '';
         view.render = caption(state.render);

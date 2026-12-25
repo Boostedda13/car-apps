@@ -142,7 +142,10 @@ function drawWidget(snapshot, canvas = new Canvas(WIDGET_WIDTH, WIDGET_HEIGHT)) 
     const values = snapshot || {};
     canvas.d.fill(0);
     const t = translator(values.language);
-    drawWordmark(canvas);
+    if (values.status) {
+        const caption = t(values.status);
+        canvas.text(caption, CENTER, 50, fit(canvas, caption, 27, 500, CENTER_LABEL), COLOR.tabFocus, CENTER_LABEL);
+    } else drawWordmark(canvas);
     if (values.fuel === true) drawFuel(canvas, values, t);
     else {
         drawBoost(canvas, values);

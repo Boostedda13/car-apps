@@ -69,7 +69,7 @@ function config(value) {
     if (!value || !validCount(value.count) || !Array.isArray(value.slots) || value.slots.length !== 4) {
         throw new Error('Invalid saved settings');
     }
-    return { count: value.count, mMode: parseMMode(value.mMode), shift: parseShift(value.shift), slots: value.slots.map((item) => ({
+    return { count: value.count, widget: value.widget === undefined ? undefined : value.widget === true, mMode: parseMMode(value.mMode), shift: parseShift(value.shift), slots: value.slots.map((item) => ({
         target: target(item && item.target), icon: item && iconFor(item.icon) ? item.icon : null,
     })) };
 }
@@ -178,4 +178,4 @@ async function save(file, state) {
 }
 
 module.exports = { APP_ROOT, APP_ID, REGISTRY, ICONS, SCREENS, index, iconFor, target, defaults, resetSlots, shortcutArtwork,
-    describe, readJson, registryUid, readInstalledApp, registeredApp, installedApps, load, save };
+    describe, config, readJson, registryUid, readInstalledApp, registeredApp, installedApps, load, save };

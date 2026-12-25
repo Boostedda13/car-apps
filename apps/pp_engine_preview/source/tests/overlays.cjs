@@ -581,3 +581,53 @@ test('renderer confines surfaces and touch claims to individual controls and clo
     } finally { strip.close(); }
     assert.ok(clients.every((client) => client.closed && !client.visible && !client.claims.length));
 });
+
+test('PP switch sits beside passenger heat with no shortcuts and independent touch and paint', async t => {
+    const clients = [], taps = [];
+    let now = 10000;
+    const strip = startStrip(() => {
+        const c = Object.assign(new EventEmitter(),{
+            connect(){this.ready=true; this.emit('ready',{w:2880,h:960},{touch:true});},
+            place(p){this.box=p;},claim(r){this.rects=r;},show(){},close(){},
+            frame(r){this.image=play(r.words(), new Canvas(r.w,r.h));}
+        });
+        clients.push(c);
+        return c;
+    },key=>taps.push(key),()=>{},()=>now);
+    t.after(()=>strip.close());
+    for (let n=0;n<=4;n++) {
+        const areas=hitAreas(n,{...heaters,widget:true});
+        const pp=areas.pop();
+        assert.equal(pp.key,'widget');
+        assert(areas.every(area=>area.x+area.w<pp.x));
+        assert(pp.x+pp.w<=2880);
+    }
+    const show=widget=>strip.replace(0,[],{...heaters,widget});
+    show(true);
+    now+=16000;
+    show(true);
+    const pp=clients.find(c=>c.box.x===2620);
+    assert.deepEqual(pp.box,{x:2620,y:853,w:120,h:94,scale:1});
+    assert.equal(pp.image.d[3],0);
+    const on=pp.image.png();
+    pp.emit('touch','down',60,45);
+    pp.emit('touch','move',-2,45);
+    pp.emit('touch','up',60,45);
+    assert.deepEqual(taps,[]);
+    pp.emit('touch','down',60,45);
+    pp.emit('touch','up',60,45);
+    assert.deepEqual(taps,['widget']);
+    show(false);
+    assert.notDeepEqual(pp.image.png(),on);
+    if(process.env.PP_SWITCH_PREVIEW){
+        const fs=require('node:fs');
+        fs.writeFileSync(process.env.PP_SWITCH_PREVIEW+'-on.png',on);
+        fs.writeFileSync(process.env.PP_SWITCH_PREVIEW+'-off.png',pp.image.png());
+    }
+    const folder=await mkdtemp(path.join(tmpdir(),'pp-switch-'));
+    t.after(()=>rm(folder,{recursive:true,force:true}));
+    const file=path.join(folder,'settings.json');
+    const config=require('../tools/pp-data-overlays/config');
+    await config.save(file,{...config.defaults(),widget:false});
+    assert.equal(config.config(await config.readJson(file,8192,[process.getuid()])).widget,false);
+});

@@ -14,7 +14,11 @@ function spawnWorker() {
 
 function spawnDiagnostics() {
     const env = Object.assign({}, process.env, { VSOMEIP_APPLICATION_NAME: 'pp-data-diagnostics-' + process.pid });
-    return fork('/var/opt/pp-data-diagnostics/current/tools/pp-data-overlays/diagnostic-reader.js', [], { env });
+    const child = fork('/var/opt/pp-data-diagnostics/current/tools/pp-data-overlays/diagnostic-reader.js', [], { env });
+    require('./settings-recovery').installedTasu().then(config => {
+        if (child.connected) child.send({ installedTasu: config }, () => {});
+    });
+    return child;
 }
 
 // Only one child, including during shutdown. A busy IPC channel drops ticks
@@ -101,13 +105,13 @@ function createContinuity() {
     };
 }
 
-function startWidget({ spawn = spawnWorker, spawnReader = spawnDiagnostics, open, read = readWidgetSettings, clock = Date.now } = {}) {
+function startWidget({ enabled, spawn = spawnWorker, spawnReader = spawnDiagnostics, open, read = readWidgetSettings, clock = Date.now } = {}) {
     const reader = diagnosticClient(spawnReader, clock);
     const continuity = createContinuity();
     let fuel = false;
     let current, sample, engine, preview, foreground, timer, artwork, selected = false, closed = false;
     let lastApp = 0, retry = 0, settings = {}, settingsDue = 0, reading = false, visit = 0;
-    let inhibited = false, trustedUntil = 0;
+    let inhibited = false, trustedUntil = 0, missingSince;
     function invalidatePermission() {
         visit++;
         trustedUntil = settingsDue = 0;
@@ -148,6 +152,7 @@ function startWidget({ spawn = spawnWorker, spawnReader = spawnDiagnostics, open
             if (current) current.next = 0;
         }
         if (closed || selected === active) return;
+        missingSince = undefined;
         selected = active;
         invalidatePermission();
         if (active) {
@@ -179,7 +184,7 @@ function startWidget({ spawn = spawnWorker, spawnReader = spawnDiagnostics, open
             const generation = visit;
             reading = true;
             settingsDue = now + 5000;
-            Promise.resolve().then(read).then(value => {
+            Promise.resolve().then(() => read(undefined, enabled)).then(value => {
                 if (visit !== generation) return;
                 settings = value || {};
                 trustedUntil = settings.diagnosticsEnabled === true ? now + 6000 : 0;
@@ -194,7 +199,7 @@ function startWidget({ spawn = spawnWorker, spawnReader = spawnDiagnostics, open
         if (foreground && (now < lastApp || now - lastApp >= 5000)) {
             foreground = engine = preview = null;
         }
-        const permitted = !inhibited && now < trustedUntil && trustedUntil - now <= 6000;
+        const permitted = enabled !== false && !inhibited && now < trustedUntil && trustedUntil - now <= 6000;
         const background = permitted && !foreground;
         const passiveData = sample && sample.fuel === fuel && now >= sample.at && now - sample.at < 1000 ? sample : {};
         const until = background ? Math.min(trustedUntil, now + 1000) : 0;
@@ -230,8 +235,19 @@ function startWidget({ spawn = spawnWorker, spawnReader = spawnDiagnostics, open
         const passive = !fuel && !Number.isFinite(data.boost);
         if (passive) data.boost = live.boost;
         const stopped = Number.isFinite(live.rpm) && live.rpm <= 500;
-        if (inhibited || stopped || (foreground && !engine)) continuity.clear();
+        if (inhibited || stopped || (!foreground && !permitted) || (foreground && !engine)) continuity.clear();
         else continuity.merge(data, app ? engine.at : live.at, now, passive ? live.at : app ? engine.at : live.at);
+        // A short on-screen reason helps distinguish a profile veto from a
+        // silent gateway on a car without access to the system journal.
+        const measured = fuel ? [data.rail, data.lambda, data.lowPsi] :
+            [data.preBoost, data.retard].concat(data.angles || []);
+        if (foreground || measured.some(Number.isFinite) || picture) missingSince = undefined;
+        else if (missingSince === undefined || now < missingSince) missingSince = now;
+        else if (now - missingSince >= 4000) {
+            data.status = enabled === false ? 'PP off' : inhibited ? 'Diagnostics off' :
+                !permitted ? 'Check diagnostics' : !diagnostic ? 'Reader offline' :
+                diagnostic.issue || (stopped || !live.rpm ? 'Waiting for RPM' : 'Waiting for DME');
+        }
         layer.update(data, picture);
     }
     function readings(d) {
@@ -240,6 +256,13 @@ function startWidget({ spawn = spawnWorker, spawnReader = spawnDiagnostics, open
             lowPsi: d.lowPsi, rail: d.rail, railTarget: d.railTarget, lambda: d.lambda, lambdaTarget: d.lambdaTarget };
     }
     return {
+        setEnabled(value) {
+            if (typeof value !== 'boolean' || value === enabled || closed) return;
+            enabled = value;
+            invalidatePermission();
+            continuity.clear();
+            if (!value) reader.stop();
+        },
         target() { return selected ? (fuel ? 'ppfuel' : 'ppdata') : null; },
         offer() { if (!closed) layer.offer(); },
         receive(client, message) {

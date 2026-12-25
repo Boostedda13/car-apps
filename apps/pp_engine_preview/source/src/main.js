@@ -179,7 +179,7 @@ class EnginePage extends OnlineApp {
                 const page = this.features.page;
                 const changed = this.features.action(action, held);
                 if (held && !changed) return false;
-                if ((action === 'settings:diagnostics' || action === 'overlay:widget-diagnostics') && this.widget) {
+                if (action === 'settings:diagnostics' && this.widget) {
                     this.widget.update(false, this.widgetPermission());
                 }
                 if (this.features.page !== page) {
@@ -456,7 +456,7 @@ class EnginePage extends OnlineApp {
 
     widgetPermission() {
         // A temporary recovery pause is not the owner's persistent Off command.
-        if (!this.features.display.diagnosticsEnabled || this.features.display.backgroundDiagnostics === false) return false;
+        if (!this.features.display.diagnosticsEnabled) return false;
         return this.features.diagnostics.enabled ? true : null;
     }
 
