@@ -54,7 +54,7 @@ Node 24 runs the tests, including the mock-timer API. Use the same page actions 
 
 Run `python3 -B tools/dev/replay-regressions.py` from the development source. It discovers the Python packaging checks and runs every top-level JavaScript suite from source. It then runs the runtime cases against freshly extracted app and companion archives. Each runtime case must match its source filename, test name and occurrence count. Missing assignments, duplicates, empty JS suites, failures, skipped cases and TODOs block release.
 
-Assign each new `tests/*.cjs` file once in `tools/dev/replay-regressions.py`. Use the standalone app or companion group where possible. Use `PAIRED` for tests requiring both archives and `DEVELOPER` for tests of development tools. Run the linked-launch and full catalog checks separately for a release. [Heated-seat release status](HANDOFF.md#heated-seat-release-status)
+Assign each new `tests/*.cjs` file once in `tools/dev/replay-regressions.py`. Use the standalone app or companion group where possible. Use `PAIRED` for tests requiring the app and tools together. Companion replay extracts Diagnostics alongside Overlays and `DEVELOPER` for tests of development tools. Run the linked-launch and full catalog checks separately for a release. [Heated-seat release status](HANDOFF.md#heated-seat-release-status)
 
 | Scenario | Observable result |
 | --- | --- |
@@ -319,7 +319,7 @@ for pp_validator in deploy-min deploy-current; do
 done
 ```
 
-You can repeat the build to another temporary directory and compare both archive hashes. The local archive validator and Python test do not link the car's donor or perform a MainApp installation. If a shell is already authorized on the target unit, the installed `mgu-deploy.sh check --artifact <app.tgz> --artifact <tool.tgz>` is the upstream read-only preflight for that environment. [MGU Store publishing guide](https://github.com/robertnisipeanu/mgu-store/blob/main/docs/PUBLISHING.md)
+You can repeat the build to another temporary directory and compare all three archive hashes. The local archive validator and Python test do not link the car's donor or perform a MainApp installation. If a shell is already authorized on the target unit, the installed `mgu-deploy.sh check --artifact <app.tgz> --artifact <diagnostics.tgz> --artifact <overlays.tgz>` is the upstream read-only preflight for that environment. [MGU Store publishing guide](https://github.com/robertnisipeanu/mgu-store/blob/main/docs/PUBLISHING.md)
 
 ## Verify iDrive launch
 
@@ -342,7 +342,7 @@ On the head unit, check a cold start from Apps and a second launch from the PP s
    - `native/pp-data-overlays/component.json`, its declared payload, and companion README
    - `mgu-repo.json`, `tools/store-fault-catalog.py`, and `tools/prepare-fault-catalog.py` for the branch build. The Store needs these scripts alongside the bare source archive.
 
-3. On the Store's `main`, compare the staged archive with the built one. Check that `app.json` lists the app version and the required companion version, that `component.json` agrees and that its `from` paths exist. Check that only PP DATA and its companion are discoverable, then commit and push the Store changes together. Do not upload the USB/HTTPS catalog bundle to this branch. The car builds the system package from the versioned source archive and the Store builds the companion from its native manifest.
+3. On the Store's `main`, compare the staged archive with the built one. Check that `app.json` lists the app version and both required tool versions. Check both native manifests, their dependency versions and every declared `from` path. Check that only PP DATA, Overlays and Diagnostics are discoverable, then commit and push the Store changes together. Do not upload the USB/HTTPS catalog bundle to this branch. The car builds the system package from the versioned source archive and the Store builds both tools from their native manifests.
 4. After each push compare `git rev-parse HEAD` with `git ls-remote origin refs/heads/main`. Include the Store commit link, all three versions for runtime changes, what passed, and outstanding real-car checks when handing off. Follow the current docs and normal Git credential helper. Keep tokens out of logs, commands, URL strings, and docs. A GitHub connector permission denial is an access problem to report and resolve on the user's repos.
 
 To stage the generated Store files, set `PP_STORE_CHECKOUT` to the absolute path of your verified Store checkout and use the build's `pp_release_dir`:
@@ -360,9 +360,11 @@ git -C "$PP_STORE_CHECKOUT" diff --check
 
 Review and stage only the release files for the intended components. Use a normal fast-forward push to `origin main` in each verified checkout. Do not rewrite either branch's history.
 
-In the car, add `https://github.com/Boostedda13/PP-ID8-APPS/tree/main` as the GitHub source. The PP DATA app pulls in its companion through declared Store dependencies. The source remains separate from the Store's built-in sources even if GitHub shows the same signed-in account next to several sources. The Store handles dependency removal. Follow any pending iDrive restart shown by the Store.
+In the car, add `https://github.com/Boostedda13/PP-ID8-APPS/tree/main` as the GitHub source. The PP DATA app pulls in Overlays and Diagnostics through declared Store dependencies. The source remains separate from the Store's built-in sources even if GitHub shows the same signed-in account next to several sources. The Store handles dependency removal. Follow any pending iDrive restart shown by the Store.
 
 ## On-car checks when a change affects them
+
+- Run the [standalone widget and climate switch checklist](HANDOFF.md#parked-reproduction-and-acceptance) before opening PP DATA after a cold start. Record the exact background caption.
 
 - Test Settings → Diagnostics Off with the car parked. Check Off persists after reopening PP DATA. Verify no new PP diagnostic traffic on Engine, Fault Codes and both widgets with the app closed, including fallback RPM. Test On again only after disconnecting any external diagnostic tool. Do not use an actual flash as a test.
 - Park the G87 and follow [widget selection](../README.md#pp-data-cluster-widget-test) after a normal full head-unit start. Check PP DATA and PP FUEL separately in ROAD and supported M layouts, returning to Maps, changing tabs and leaving PP DATA. Keep the widget selected with the app closed for ten minutes, then select Maps. Confirm the widget reader stops. Check Shift images on Head unit, Dash and Both for live and simulated artwork. While parked, switch PP DATA to PP FUEL during Simulate and confirm artwork follows the selected widget. Check that Maps stays clear. Check background updates with Simulate off and the app closed. Preserve Store logs before restarting if either display disappears. Do not restart the cluster renderer service manually.
