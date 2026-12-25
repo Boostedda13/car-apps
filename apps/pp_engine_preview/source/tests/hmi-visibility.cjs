@@ -619,3 +619,26 @@ test('native Engine text retains live RPM and explains a missing graphics render
     assert.doesNotMatch(shown.rpm, /renderizador/);
     assert.match(shown.rpm, /800 rpm$/);
 });
+
+test('RHMI forwards the selected widget across tabs and releases on BMW Home',async () => {
+    const {app,screen} = await fixture(false);
+    const messages=[];
+    app.widget = {target:()=> 'ppfuel', update:(data,permission)=>messages.push({data,permission})};
+    screen.emit('visible',{visible:true});
+    app.features.diagnostics.tick=()=>{};
+    for (const page of ['engine','fuel','transmission','settings','details']) {
+        app.features.select(page);
+        await app.paint({},Date.now());
+        assert.equal(messages.at(-1).data.fuel,true,page);
+        assert.equal(messages.at(-1).permission,true);
+    }
+    app.features.select('settings');
+    app.features.diagnostics.setEnabled(false);
+    await app.paint({},Date.now());
+    assert.equal(messages.at(-1).permission,null);
+    app.features.display.diagnosticsEnabled=false;
+    await app.paint({},Date.now());
+    assert.equal(messages.at(-1).permission,false);
+    app.emit('changeVisibility',{visible:false});
+    assert.equal(messages.at(-1).data,null);
+});

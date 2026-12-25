@@ -2,10 +2,11 @@
 
 const path = require('path');
 const SettingsStore = require('./settings-store');
-const { Diagnostics, uds, obd, EGS } = require('./diagnostics');
+const { Diagnostics, uds, obd, EGS, key } = require('./diagnostics');
 const { PAGES, ENGINE_READS, ENGINE_BOOST_READS, FUEL_READS, GEARBOX_ID, EGS_GEAR, EGS_LIVE, EGS_HISTORY,
     DETAIL_PAGES, detailValue } = require('./catalog');
-const { REQUESTS, FUEL_REQUESTS, IGNITION, decodeCluster, decodeFuel } = require('./cluster-signals');
+const { REQUESTS, FUEL_REQUESTS, FUEL_WORDS, IGNITION, decodeCluster, decodeFuel } = require('./cluster-signals');
+const FUEL_GROUP = Object.assign({}, FUEL_REQUESTS[0], { group: FUEL_WORDS });
 const ANGLE_GROUP = Object.assign({}, REQUESTS.find(r => r.id === IGNITION[0]), { group: IGNITION });
 const Flow = require('./kit/flow');
 const { readGear, decode: decodeEgs, TCC } = require('./egs/egs');
@@ -67,6 +68,12 @@ function reading(value, unit, sae, digits, difference = false) {
 function temperature(value, sae) { return reading(value, '°C', sae); }
 function temperatureDifference(value, sae) { return reading(value, '°C', sae, 0, true); }
 function pressure(value, sae, digits) { return reading(value, 'bar', sae, digits); }
+
+function widgetActive(state) {
+    return state.diagnostics.enabled && (state.clusterTarget === 'ppdata' || state.clusterTarget === 'ppfuel') &&
+        ((state.page === 'engine' && !state.simulate) ||
+            ['fuel', 'transmission', 'details', 'settings'].includes(state.page));
+}
 
 class Features {
     constructor(connect, directory, faultBlockReason = () => ({ text: 'Open the Fault Codes tab', tone: 'warning' }),
@@ -342,27 +349,45 @@ class Features {
     }
 
     requests(now) {
+        let page = [];
         switch (this.page) {
-        case 'engine': {
-            if (!this.clusterTarget || this.simulate) return ENGINE_READS;
-            const fuel = this.clusterTarget === 'ppfuel';
-            const signals = fuel ? FUEL_REQUESTS : REQUESTS;
-            const extra = signals.filter(r => {
-                if (r.service === 1 && r.id !== 0x52) return false;
-                if (r.id === 0x52 && this.uds(0x550d, now, 90000)) return false;
-                return this.diagnostics.singleAngles || !IGNITION.includes(r.id);
-            });
-            if (!fuel && !this.diagnostics.singleAngles) extra.push(ANGLE_GROUP);
-            return extra.concat(ENGINE_READS);
-        }
-        case 'fuel': return FUEL_READS;
+        case 'engine': page = ENGINE_READS; break;
+        case 'fuel': page = FUEL_READS; break;
         case 'transmission': {
             const variant = this.gearbox(now);
-            return EGS_VARIANTS[variant] ? [GEARBOX_ID].concat(EGS_LIVE, EGS_HISTORY) : [GEARBOX_ID];
+            page = EGS_VARIANTS[variant] ? [GEARBOX_ID].concat(EGS_LIVE, EGS_HISTORY) : [GEARBOX_ID];
+            break;
         }
-        case 'details': return DETAIL_PAGES[this.offset].requests;
-        default: return [];
+        case 'details': page = DETAIL_PAGES[this.offset].requests; break;
         }
+        if (!widgetActive(this)) return page;
+
+        // Share one queue. Keep the faster interval on overlaps, and let a
+        // grouped request satisfy overlapping Details or Fuel page reads.
+        const fuel = this.clusterTarget === 'ppfuel';
+        const batch = fuel ? !this.diagnostics.singleFuel && FUEL_GROUP :
+            !this.diagnostics.singleAngles && ANGLE_GROUP;
+        const reads = new Map();
+        for (const r of fuel ? FUEL_REQUESTS : REQUESTS) {
+            if (r.id === 0x52 && this.uds(0x550d, now, 90000)) continue;
+            if (batch && batch.group.includes(r.id)) reads.set(key(batch), batch);
+            else reads.set(key(r), r);
+        }
+        for (const r of page) {
+            if (batch && r.ecu === batch.ecu && r.service === 0x22 && batch.group.includes(r.id)) continue;
+            const id = key(r);
+            const shared = reads.get(id);
+            reads.set(id, shared && shared.interval < r.interval ? shared : r);
+        }
+        return Array.from(reads.values());
+    }
+
+    widgetData(now, air) {
+        const fuel = this.clusterTarget === 'ppfuel';
+        const reply = (service, id, age) => this.diagnostics.reply({ecu: 0x12, service, id}, now, age);
+        const data = fuel ? decodeFuel(reply) : decodeCluster(reply, undefined, air.intake);
+        if (!fuel && finite(air.heat)) data.heat = air.heat;
+        return Object.assign(data, { fuel, boost: air.boost, language: this.display.language });
     }
 
     intake(now) {
@@ -477,12 +502,7 @@ class Features {
         engine.boostBar = air.boost;
         if (finite(air.boost)) engine.boost = formatBoost(air.boost, sae);
         const oil = values.oil === '--' ? this.diagnostics.obdValue(0x5c, now) : raw.oil - 48;
-        const fuel = this.clusterTarget === 'ppfuel';
-        const reply = (service, id, age) => this.diagnostics.reply({ecu: 0x12, service, id}, now, age);
-        const measurements = this.clusterTarget && !this.simulate ?
-            (fuel ? decodeFuel(reply) : decodeCluster(reply, undefined, air.intake)) : {};
-        engine.widget = Object.assign(measurements, { fuel, heat: air.heat, boost: air.boost,
-            language: this.display.language });
+        engine.widget = widgetActive(this) && this.widgetData(now, air);
         if (values.oil === '--') engine.oil = temperature(oil, sae).replace('—', '--');
         if (values.coolant === '--') engine.coolant = temperature(this.diagnostics.obdValue(0x05, now), sae).replace('—', '--');
         engine.intake = temperature(air.intake, sae).replace('—', '--');
@@ -529,11 +549,24 @@ class Features {
         // Startup map detection has its own foreground and retry checks. A
         // missing gauge PID or a backoff on another tab must not gate this read.
         if (this.diagnostics.enabled && this.page === 'engine' && this.display.mhdStrip) this.mhd.checkMap();
-        const liveWidget = this.page === 'engine' && !this.simulate &&
-            (this.clusterTarget === 'ppdata' || this.clusterTarget === 'ppfuel');
-        if (this.diagnostics.enabled && !this.mhd.pending && !this.mhd.checking) this.diagnostics.tick(this.requests(now), now,
-            [gearRequest, boostRequest, liveWidget && this.clusterTarget === 'ppdata' ? REQUESTS[0] : null],
-            rpmRequest, liveWidget);
+        const liveWidget = widgetActive(this);
+        if (this.diagnostics.enabled && !this.mhd.pending && !this.mhd.checking) {
+            const requests = this.requests(now);
+            const preferred = [gearRequest, boostRequest];
+            if (liveWidget && this.clusterTarget === 'ppdata') preferred.push(REQUESTS[0]);
+            if (liveWidget && this.clusterTarget === 'ppfuel' && !this.diagnostics.singleFuel) preferred.push(FUEL_GROUP);
+            // Details has up to 33 competing reads. Reserve alternate turns
+            // for fast widget signals, leaving every other turn for the page.
+            if (liveWidget && this.page === 'details') {
+                if (this.clusterTarget === 'ppfuel') {
+                    if (this.diagnostics.singleFuel) preferred.push(...FUEL_REQUESTS.filter(r => FUEL_WORDS.includes(r.id)));
+                } else {
+                    preferred.push(REQUESTS.find(r => r.id === 0x554c));
+                    if (!this.diagnostics.singleAngles) preferred.push(ANGLE_GROUP);
+                }
+            }
+            this.diagnostics.tick(requests, now, preferred, rpmRequest, liveWidget);
+        }
         const sae = values.sae;
         this.display.sae = sae;
         const frame = { page: this.page, pages: PAGES, language: this.display.language };
@@ -575,6 +608,7 @@ class Features {
             }
             if (edit) frame.editing = 'edit:' + edit.field;
         }
+        frame.widget = frame.engine ? frame.engine.widget : liveWidget && this.widgetData(now, this.air(now, values, raw));
         return frame;
     }
 

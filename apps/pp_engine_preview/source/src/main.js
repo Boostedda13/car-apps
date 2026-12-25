@@ -180,10 +180,10 @@ class EnginePage extends OnlineApp {
                 const changed = this.features.action(action, held);
                 if (held && !changed) return false;
                 if (action === 'settings:diagnostics' && this.widget) {
-                    this.widget.update(false, this.features.diagnostics.enabled);
+                    this.widget.update(false, this.widgetPermission());
                 }
                 if (this.features.page !== page) {
-                    if (this.widget) this.widget.update(null);
+                    // Preserve the cluster selection and the single queue across tab changes.
                     this.telemetry.show(this.features.page);
                 }
                 else this.paint(...this.latest);
@@ -448,6 +448,12 @@ class EnginePage extends OnlineApp {
         }, 50);
     }
 
+    widgetPermission() {
+        // A temporary recovery pause is not the owner's persistent Off command.
+        if (!this.features.display.diagnosticsEnabled) return false;
+        return this.features.diagnostics.enabled ? true : null;
+    }
+
     async paint(raw, now) {
         this.latest = [raw, now];
         if (this.focusTimer && this.features && this.features.overlays.open) return;
@@ -464,8 +470,11 @@ class EnginePage extends OnlineApp {
                     (this.features.display.shiftOnHeadUnit || this.features.simulate);
                 const shiftState = shiftEnabled ? this.telemetry.shiftPreviewState(
                     this.isActive() && !this.focusTimer && renderer && renderer.ready && renderer.visible, Date.now()) : null;
-                this.features.clusterTarget = this.widget && this.widget.target && !this.features.simulate &&
+                this.features.clusterTarget = this.widget && this.widget.target && this.features.page !== 'faults' &&
+                    !(this.features.page === 'engine' && this.features.simulate) &&
                     this.isActive() && !this.focusTimer ? this.widget.target() : null;
+                if (this.telemetry.setWidgetActive) this.telemetry.setWidgetActive(
+                    !!this.features.clusterTarget && this.features.diagnostics.enabled);
                 view = this.features.update(values, raw, now, shiftState);
             } catch (error) {
                 if (!this.featureError) console.warn('PP DATA pages:', error.message);
@@ -477,9 +486,8 @@ class EnginePage extends OnlineApp {
                 try { this.widget = require(path.join(SOURCE, 'renderer', 'cluster-widget.js')).createWidget(); }
                 catch (error) { this.widgetUnavailable = true; console.warn('PP DATA widget:', error.message); }
             }
-            if (this.widget) this.widget.update(view.page === 'engine' &&
-                view.engine && view.engine.widget || false,
-                this.features.diagnostics.enabled);
+            if (this.widget) this.widget.update(view.widget || false,
+                this.widgetPermission());
         }
         if (this.dashboard && this.dashboard.update(view)) return;
         if (this.painting) return;

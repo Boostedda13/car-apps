@@ -7,7 +7,7 @@ const NAME = 'com.harman.infotainment.systemfunctions.tasu.tasu.InternalTasu';
 const INSTANCE = 'SystemFunctionsInternalTasuInst1';
 const GAP = 125, TIMEOUT = 2000;
 
-function createIntake(database, native, generate, clock = Date.now) {
+function createIntake(database, native, generate, clock = Date.now, invoke = fn => fn()) {
     function schedule(list) {
         return list.map(r => Object.assign({ due: 0, failures: 0 }, r));
     }
@@ -17,7 +17,7 @@ function createIntake(database, native, generate, clock = Date.now) {
     let batchFuel = true;
     let fuel = false, entries = engineEntries;
     const cylinders = IGNITION.map(id => entries.find(r => r.service === 0x22 && r.id === id));
-    let proxy, online = false, allowed = 0, rpmAt = 0, pending = false, next = 0, stopped = false;
+    let session, allowed = 0, rpmAt = 0, pending = false, next = 0, stopped = false;
     // When the firmware has no usable CDS getter, qualify the engine with
     // OBD PID 0C on this same queue. Never infer RPM from an app snapshot.
     const speed = { service: 1, id: 0x0c, due: 0, failures: 0 };
@@ -94,6 +94,7 @@ function createIntake(database, native, generate, clock = Date.now) {
             bytes[2] === 0x7f || bytes[6] !== 0x12) return;
         const first = request.items[0];
         if (bytes[9] === 0x7f && bytes[10] === first.service) {
+            session.timeouts = 0;
             if (bytes[11] === 0x21) next = now + 1000;
             if (bytes[11] !== 0x78) failure(request, now);
             return;
@@ -106,6 +107,7 @@ function createIntake(database, native, generate, clock = Date.now) {
         if (probe) {
             if (payload.length !== 4 || payload[1] !== speed.id || payload.readUInt16BE(2) === 65535) return;
             waiting = null;
+            session.timeouts = 0;
             speed.failures = 0;
             fallbackRpm = payload.readUInt16BE(2) / 4;
             fallbackAt = now;
@@ -127,6 +129,7 @@ function createIntake(database, native, generate, clock = Date.now) {
             replies = [payload];
         }
         waiting = null;
+        session.timeouts = 0;
         request.items.forEach((item, i) => {
             item.at = now;
             item.reply = replies[i];
@@ -134,40 +137,76 @@ function createIntake(database, native, generate, clock = Date.now) {
             item.due = request.at + item.interval;
         });
     }
+    // TASU replies are selective. Subscribe on the same offered proxy used
+    // for requests, and discard callbacks from a retired subscription.
+    function current(link) {
+        return !stopped && session === link && !link.retired;
+    }
+    function retire(link) {
+        if (!current(link)) return;
+        link.retired = true;
+        reset();
+        next = clock() + 1000;
+    }
+    async function release() {
+        const link = session;
+        session = null;
+        if (link && link.proxy.shutdown) await invoke(() => link.proxy.shutdown());
+    }
+    async function connect(epoch) {
+        if (session && session.retired) await release();
+        if (stopped || epoch !== generation) return;
+        if (!session) {
+            const result = await invoke(() => generate(database, { [NAME]: { instances: [INSTANCE],
+                methods: ['sendTasuRequest'], broadcasts: ['sendTasuResponse'] } }));
+            const config = result && result[NAME];
+            if (stopped || epoch !== generation) return;
+            if (!config || Number(config.serviceId) !== 0xf8a6 || !config.methods || !config.methods.sendTasuRequest) {
+                report('missing request configuration');
+                next = clock() + 30000;
+                return;
+            }
+            const proxy = await invoke(() => native.buildProxy(config, INSTANCE));
+            if (stopped) {
+                if (proxy && proxy.shutdown) await invoke(() => proxy.shutdown());
+                return;
+            }
+            const link = session = { proxy, online: false, timeouts: 0 };
+            await invoke(() => proxy.init());
+            if (!current(link)) return;
+            await invoke(() => proxy.subscribeToAvailability(available => {
+                if (!current(link)) return;
+                if (link.online && !available) retire(link);
+                link.online = !!available;
+            }));
+            if (!current(link)) return;
+        }
+        const link = session;
+        if (!link.online && typeof link.proxy.isAvailable === 'function') {
+            const available = await invoke(() => link.proxy.isAvailable());
+            if (!current(link)) return;
+            if (available) link.online = true;
+        }
+        if (!link.online) {
+            next = clock() + 1000;
+            return;
+        }
+        if (!link.subscribed) {
+            await invoke(() => link.proxy.subscribe({ name: 'sendTasuResponse', onReceive(event) {
+                if (current(link)) receive(event);
+            } }));
+            if (!current(link)) return;
+            link.subscribed = true;
+        }
+        return link;
+    }
     async function poll(entry) {
         pending = true;
         const epoch = generation;
         let request;
         try {
-            if (!proxy) {
-                const result = await generate(database, { [NAME]: { instances: [INSTANCE],
-                    methods: ['sendTasuRequest'], broadcasts: ['sendTasuResponse'] } });
-                const config = result && result[NAME];
-                if (stopped) return;
-                if (!config || Number(config.serviceId) !== 0xf8a6 || !config.methods || !config.methods.sendTasuRequest) {
-                    report('missing request configuration');
-                    next = clock() + 30000;
-                    return;
-                }
-                const p = await native.buildProxy(config, INSTANCE);
-                try {
-                    if (stopped) return;
-                    await p.init();
-                    await p.subscribeToAvailability(available => {
-                        if (online && !available) reset();
-                        online = !!available;
-                    });
-                    await p.subscribe({ name: 'sendTasuResponse', onReceive: receive });
-                    if (stopped) return;
-                    proxy = p;
-                } finally { if (!proxy && p && p.shutdown) await p.shutdown(); }
-            }
-            if (stopped || !(typeof proxy.isAvailable === 'function' ? await proxy.isAvailable() : online)) {
-                next = clock() + 1000;
-                return;
-            }
-            const now = clock();
-            if (epoch !== generation || !(entry === speed ? leased(now) && !freshRpm && !stoppedEngine : mayRequest(now))) return;
+            const link = await connect(epoch);
+            if (!link || !current(link) || epoch !== generation) return;
             const items = group && cylinders.includes(entry) ? cylinders :
                 batchFuel && fuelGroup.includes(entry) ? fuelGroup : [entry];
             const payload = [];
@@ -175,12 +214,18 @@ function createIntake(database, native, generate, clock = Date.now) {
                 if (item.service === 0x22) payload.push(item.id >> 8);
                 payload.push(item.id & 255);
             }
-            if (entry !== speed) pressureTurn = entry !== entries[0];
-            next = now + GAP;
-            request = waiting = { at: now, items };
-            const result = await proxy.callMethod('sendTasuRequest', { sourceAddress: 0xf2, targetAddress: 0x12,
-                serviceID: entry.service, subroutineID: 0, udsDataLength: payload.length,
-                udsData: Buffer.from(payload), deadlockTime: 0 }, TIMEOUT);
+            const result = await invoke(() => {
+                const now = clock();
+                if (!current(link) || epoch !== generation ||
+                    !(entry === speed ? leased(now) && !freshRpm && !stoppedEngine : mayRequest(now))) return;
+                if (entry !== speed) pressureTurn = entry !== entries[0];
+                next = now + GAP;
+                request = waiting = { at: now, items };
+                return link.proxy.callMethod('sendTasuRequest', { sourceAddress: 0xf2, targetAddress: 0x12,
+                    serviceID: entry.service, subroutineID: 0, udsDataLength: payload.length,
+                    udsData: Buffer.from(payload), deadlockTime: 0 }, TIMEOUT);
+            });
+            if (!request || waiting !== request) return;
             const status = result && typeof result === 'object' ? result.TasuErrorEnum : result;
             if (![undefined, 0, 1, '0', '1', 'NO_ERROR', 'REQUEST_PENDING'].includes(status)) {
                 next = clock() + 1000;
@@ -190,7 +235,10 @@ function createIntake(database, native, generate, clock = Date.now) {
         } catch (error) {
             report(request ? 'read failed' : 'connection failed');
             if (request) failure(request, clock());
-            else next = clock() + 5000;
+            else {
+                if (session) retire(session);
+                next = clock() + 5000;
+            }
         } finally { pending = false; }
     }
     return {
@@ -204,6 +252,9 @@ function createIntake(database, native, generate, clock = Date.now) {
             pressureTurn = true;
         },
         allow(until) {
+            // Only an explicit handoff re-arms an exhausted RPM probe. A
+            // delayed heartbeat must not silently replenish the retry budget.
+            if (until === 0 && allowed > 0) speed.failures = speed.due = 0;
             if (!until || allowed <= clock()) {
                 reset();
                 missingSince = undefined;
@@ -231,6 +282,7 @@ function createIntake(database, native, generate, clock = Date.now) {
             if (waiting && (now < waiting.at || now - waiting.at >= TIMEOUT)) {
                 report('response timeout');
                 failure(waiting, now);
+                if (++session.timeouts >= 2) retire(session);
             }
             const probe = !freshRpm && now - missingSince >= 1250 && now >= speed.due && speed.failures < 3;
             if (!active(now) && !(waiting && waiting.items[0] === speed) && !pending) reset();
@@ -253,7 +305,7 @@ function createIntake(database, native, generate, clock = Date.now) {
         async close() {
             stopped = true;
             reset();
-            if (proxy && proxy.shutdown) await proxy.shutdown();
+            await release();
         },
     };
 }

@@ -12,7 +12,39 @@ function spawnWorker() {
     return fork(path.join(__dirname, 'widget-worker.js'), [], { env });
 }
 
+// Single selected-widget cache. Never feed display carryover into RPM,
+// permissions, diagnostics or shift control. Missing samples cannot renew it.
+function createContinuity() {
+    const seen = new Map();
+    function value(key, incoming, at, now, limit) {
+        if (Number.isFinite(incoming) && Number.isFinite(at) && at <= now && now - at < limit) {
+            seen.set(key, { at, incoming });
+            return incoming;
+        }
+        const last = seen.get(key);
+        if (last && now >= last.at && now - last.at < limit) return last.incoming;
+        seen.delete(key);
+        return null;
+    }
+    return {
+        clear() { seen.clear(); },
+        merge(data, at, now, boostAt = at) {
+            const keys = data.fuel ? ['rail','railTarget','lambda','lambdaTarget','lowPsi','ethanol'] :
+                ['preBoost','retard','heat','ethanol'];
+            if (!data.fuel && Number.isFinite(data.boost) && !Number.isFinite(data.preBoost)) seen.delete('preBoost');
+            for (const k of keys) data[k] = value(k, data[k], at, now, k === 'preBoost' ? 900 : 1600);
+            if (!data.fuel) {
+                data.boost = value('boost', data.boost, boostAt, now, 900);
+                const angles = data.angles || [];
+                data.angles = Array.from({length:6}, (_, i) => value(i, angles[i], at, now, 1600));
+            }
+            return data;
+        },
+    };
+}
+
 function startWidget({ spawn = spawnWorker, open, read = readWidgetSettings, clock = Date.now } = {}) {
+    const continuity = createContinuity();
     let fuel = false;
     let current, sample, engine, preview, foreground, timer, artwork, selected = false, closed = false;
     let lastApp = 0, retry = 0, settings = {}, settingsDue = 0, reading = false, visit = 0;
@@ -52,6 +84,7 @@ function startWidget({ spawn = spawnWorker, open, read = readWidgetSettings, clo
         if (fuel !== (target === 'ppfuel')) {
             fuel = target === 'ppfuel';
             sample = engine = null;
+            continuity.clear();
             if (current) current.next = 0;
         }
         if (closed || selected === active) return;
@@ -63,6 +96,7 @@ function startWidget({ spawn = spawnWorker, open, read = readWidgetSettings, clo
             tick();
         } else {
             preview = null;
+            continuity.clear();
             clearInterval(timer);
             retire();
             if (artwork) artwork.close();
@@ -127,6 +161,13 @@ function startWidget({ spawn = spawnWorker, open, read = readWidgetSettings, clo
         if (!shift && !sim && artwork) { artwork.close(); artwork = null; }
         const data = Object.assign({ fuel, language: settings.language },
             app || readings(live));
+        // Other app pages do not request the FES signal. Use the companion's
+        // fresh passive reading until the selected pressure DIDs arrive.
+        const passive = !fuel && !Number.isFinite(data.boost);
+        if (passive) data.boost = live.boost;
+        const stopped = Number.isFinite(live.rpm) && live.rpm <= 500;
+        if (inhibited || stopped || (foreground && !engine)) continuity.clear();
+        else continuity.merge(data, app ? engine.at : live.at, now, passive ? live.at : app ? engine.at : live.at);
         layer.update(data, picture);
     }
     function readings(d) {
@@ -175,4 +216,4 @@ function startWidget({ spawn = spawnWorker, open, read = readWidgetSettings, clo
     };
 }
 
-module.exports = { startWidget };
+module.exports = { startWidget, createContinuity };

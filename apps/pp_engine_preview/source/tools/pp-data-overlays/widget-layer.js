@@ -103,7 +103,7 @@ function createWidget(open = connect, draw = (data, canvas) => require('../../pa
         try {
             if (!client) start();
             if (!shown || !ref || (!picture && typeof signature !== 'number' && clock() < due)) return;
-            due = clock() + 250;
+            due = clock() + 125;
             const key = picture ? picture.imageId : JSON.stringify(data);
             if (signature === key) return;
             // ClusterRender.pixels synchronously copies into its own backing store.

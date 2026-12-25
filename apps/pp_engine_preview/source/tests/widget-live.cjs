@@ -462,3 +462,106 @@ test('Diagnostics Off wins over late settings reads, app exit and widget changes
     await tick();
     assert.equal(child.last.diagnosticUntil,0);
 });
+
+test('only explicit app handoff restores an exhausted RPM fallback budget', async t => {
+    const {advance, calls, reply, diag} = background(t);
+    for (let i = 0; i < 80; i++) await advance(500, null);
+    assert.equal(calls.length, 3);
+    await advance(2000, null);
+    for (let i = 0; i < 10; i++) await advance(500, null);
+    assert.equal(calls.length, 3);
+    diag.allow(0);
+    for (let i = 0; i < 6; i++) await advance(250, null);
+    assert.deepEqual(calls[3], [1, 12]);
+    reply([65, 12, 13, 72]);
+    assert.equal((await advance(125, null)).rpm, 850);
+    assert.deepEqual(calls[4], [34, 66, 5]);
+});
+
+test('selective TASU subscription follows availability and recovers from repeated timeouts', async t => {
+    const links = [];
+    let now = 10000, guarded = false;
+    function invoke(fn) {
+        guarded = true;
+        try { return fn(); } finally { guarded = false; }
+    }
+    const native = {
+        buildProxy() {
+            assert(guarded);
+            const link = {
+                calls: [], closed: 0, subscriptions: 0,
+                init() { assert(guarded); },
+                subscribeToAvailability(cb) { assert(guarded); this.offer = cb; cb(links.length > 1); },
+                isAvailable() { assert(guarded); return false; },
+                subscribe(s) { assert(guarded); this.subscriptions++; this.emit = s.onReceive; },
+                callMethod(_, args) { assert(guarded); this.calls.push(args); },
+                shutdown() { assert(guarded); this.closed++; },
+            };
+            links.push(link);
+            return link;
+        },
+    };
+    const reader = createIntake({}, native, (_, spec) => ({
+        [Object.keys(spec)[0]]: {serviceId: 0xf8a6, methods: {sendTasuRequest: {}}},
+    }), () => now, invoke);
+    t.after(() => reader.close());
+    async function advance(ms) {
+        for (let elapsed = 0; elapsed < ms; elapsed += 125) {
+            now += 125;
+            reader.allow(now + 1000);
+            reader.sample({rpm: 850, rpmAt: now});
+            await settle();
+        }
+    }
+    await advance(500);
+    const first = links[0];
+    assert.equal(first.subscriptions, 0);
+    assert.equal(first.calls.length, 0);
+    first.offer(true);
+    await advance(750);
+    assert.equal(first.subscriptions, 1);
+    assert.equal(first.calls.length, 1);
+    first.offer(false);
+    first.offer(true);
+    await advance(1000);
+    assert.equal(first.closed, 1);
+    const second = links[1];
+    assert.equal(second.subscriptions, 1);
+    const answer = second.calls[0];
+    first.emit({udsResponse: [0,0,0,0,0,0,18,0,0,answer.serviceID + 64,...answer.udsData,0,0]});
+    first.offer(false);
+    await advance(500);
+    assert.equal(second.calls.length, 1);
+    await advance(4500);
+    assert.equal(second.calls.length, 2);
+    assert.equal(second.closed, 1);
+    assert.equal(links[2].subscriptions, 1);
+    assert.equal(links[2].calls.length, 1);
+    await reader.close();
+    assert.equal(links[2].closed, 1);
+});
+
+test('partial updates keep recent readings independently without renewing gaps or keeping old peaks', () => {
+    const hold = require('../tools/pp-data-overlays/widget').createContinuity();
+    hold.merge({preBoost:2,angles:[1,2,3,4,5,6],heat:10},10000,10000);
+    const partial = hold.merge({preBoost:0, angles:[null,-2,0,null,5,6]},10200,10200);
+    assert.equal(partial.preBoost,0);
+    assert.deepEqual(partial.angles,[1,-2,0,4,5,6]);
+    assert.equal(partial.heat,10);
+    assert.equal(hold.merge({},10500,10500).preBoost,0);
+    assert.equal(hold.merge({},11100,11100).preBoost,null);
+    assert.deepEqual(hold.merge({},11600,11600).angles,[null,-2,0,null,5,6]);
+    assert.equal(hold.merge({},11600,11600).heat,null);
+    hold.clear();
+    assert.deepEqual(hold.merge({},11700,11700).angles,Array(6).fill(null));
+    hold.merge({preBoost:12},11700,11700);
+    assert.equal(hold.merge({boost:0},11800,11800).preBoost,null);
+    assert.equal(hold.merge({},11900,11900).boost,0);
+    assert.equal(hold.merge({},12700,12700).boost,null);
+    hold.clear();
+    hold.merge({fuel:true, lambda:0.85,rail:3000},12000,12000);
+    const fuel = hold.merge({fuel:true, lambda:1},12125,12125);
+    assert.equal(fuel.lambda,1);
+    assert.equal(fuel.rail,3000);
+    assert.equal(hold.merge({fuel:true},13000,13600).rail,null);
+});

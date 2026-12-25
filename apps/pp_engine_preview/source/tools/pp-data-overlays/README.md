@@ -1,6 +1,6 @@
 # PP DATA Overlays for iDrive 8
 
-PP DATA `0.2.63` requires the PP DATA Overlays tool `0.1.33` or later. The Store installs or updates the tool as part of installing PP DATA. PP DATA supplies the settings screen and the tool draws the shortcut and heat icons through Robert's mgu-render. The tool uses the installed iDrive firmware for screen navigation and climate requests.
+PP DATA `0.2.64` requires the PP DATA Overlays tool `0.1.34` or later. The Store installs or updates the tool as part of installing PP DATA. PP DATA supplies the settings screen and the tool draws the shortcut and heat icons through Robert's mgu-render. The tool uses the installed iDrive firmware for screen navigation and climate requests.
 
 Settings → Overlays shows three equal-width cards for shortcuts, M Mode mappings, and shift lights. The lower climate bar still shows the live seat and steering-wheel heat icons. Tap a shortcut slot to open its destination and icon controls inline. The picker and assigned slots show the artwork used on the lower bar. App previews load only for visible choices and slots.
 
@@ -18,7 +18,7 @@ When installing or updating Overlays, MGU Store shows **Restart pending** on the
 
 Select **PP DATA** for turbo gauge pressure in psi before the throttle (generic boost when unavailable), ignition angles in cylinder order 1–6, mean knock retard, fuel alcohol percentage and intake temperature above ambient. Cylinder angles are not individual knock corrections. Select **PP FUEL** for HPFP rail pressure and lambda versus targets, LPFP low-side pressure and fuel alcohol percentage. All pressures are in psi. IAT diff is the rise in °F. Blue ignition bars indicate positive angles and red bars indicate negative angles. Support varies by DME. A dash indicates unavailable data. Readings are sampled at different times and are unsuitable for tuning logs.
 
-Overlays owns both entries. The selected widget can request measurements while the engine runs with PP DATA closed. The Engine page uses its existing diagnostic queue when visible. Other app tabs pause widget diagnostic requests. No MHD commands run in either widget.
+Overlays owns both entries. The selected widget can request measurements while the engine runs with PP DATA closed. The selected widget shares one diagnostic queue with Engine, Fuel & Air, Transmission, Details and Settings. Fault Codes reserves the queue. An active Engine simulation overrides live widget sampling. Diagnostics Off applies across both processes. No MHD commands run in either widget.
 
 In Settings, enable **Shift Encouragement** for live RPM or **Simulate** for a parked preview. Set **Shift images** to **Head unit** (default), **Dash**, or **Both**. Dash replaces whichever PP widget is selected and restores it when the picture clears. Allow five seconds for saved changes. For Simulate, open Engine with fresh zero vehicle speed. The preview uses only the artwork and stops on loss of focus, movement or missing speed.
 
@@ -63,8 +63,8 @@ The builder writes these files to `--out`. Keep them together under `mgu-repo/` 
 
 | File | Purpose |
 | --- | --- |
-| `pp_engine_preview@0.2.63.tgz` | PP DATA app source package. The Store builds it on the MGU with a stock BMW SDK donor. |
-| `pp-data-overlays@0.1.33.tgz` | Overlay companion. Requires mgu-deploy `0.7.11` or later and mgu-render `0.6.10` or later. |
+| `pp_engine_preview@0.2.64.tgz` | PP DATA app source package. The Store builds it on the MGU with a stock BMW SDK donor. |
+| `pp-data-overlays@0.1.34.tgz` | Overlay companion. Requires mgu-deploy `0.7.11` or later and mgu-render `0.6.10` or later. |
 | `catalog.json` and `PP.png` | Store listing, package sizes, SHA-256 hashes, and PP DATA artwork. |
 
 ## Head-unit integration

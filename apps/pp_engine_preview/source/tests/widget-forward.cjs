@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const EventEmitter = require('node:events');
 const {createWidget} = require('../package/renderer/cluster-widget');
 
-test('Engine sends bounded samples on one connection, suspends diagnostics on other tabs and releases on exit', () => {
+test('Foreground sends bounded samples on one connection, supports suspension and releases on exit', () => {
     let time = 0;
     const sent = [];
     const socket = Object.assign(new EventEmitter(), { resume() {}, write(s) { sent.push(JSON.parse(s)); },
@@ -61,6 +61,42 @@ test('Selected widget requests share the app queue and six matching angles decod
     assert(!reads().some(r=>r.group || r.id === 0x4205));
 });
 
+test('PP FUEL reads five words atomically, preserves page data and falls back on rejected or malformed batches', async () => {
+    const {Features} = require('../package/data/features');
+    const {Diagnostics, uds} = require('../package/data/diagnostics');
+    const {FUEL_WORDS, IGNITION} = require('../package/data/cluster-signals');
+    const good = Buffer.from([98,...FUEL_WORDS.flatMap((id,i)=>[id>>8,id&255,16,i])]);
+    const wrong = Buffer.from(good);
+    wrong[1] ^= 1;
+    for (const bad of [[127,34,49],wrong,good.slice(0,-1),null,new Error('read failed')]) {
+        const diagnostics = new Diagnostics();
+        const state = {page:'fuel', clusterTarget:'ppfuel', diagnostics, uds(){}};
+        const reads = () => Features.prototype.requests.call(state,Date.now());
+        const batch = reads().find(r=>r.group);
+        assert.deepEqual(batch.group,[0x5658,0x56c1,0x5889,0x5816,0x58f3]);
+        assert.ok(!reads().some(r=>r.id===0x58f3));
+        assert.ok(reads().some(r=>r.id===0x550d && !r.group));
+        diagnostics.link = {silent:()=>false, readMany:async(ecu,ids)=>{
+            assert.equal(ecu,18);
+            assert.deepEqual(ids,FUEL_WORDS);
+            return good;
+        }};
+        await diagnostics.poll(batch,0,Date.now(),true);
+        const data = () => FUEL_WORDS.map(id=>diagnostics.reply(uds(id),Date.now(),6500)[4]);
+        assert.deepEqual(data(),[0,1,2,3,4]);
+        diagnostics.link.readMany = async()=>{ if (bad instanceof Error) throw bad; return bad; };
+        await diagnostics.poll(batch,0,Date.now(),true);
+        assert.deepEqual(data(),[0,1,2,3,4]);
+        assert.deepEqual(reads().filter(r=>FUEL_WORDS.includes(r.id) && !r.group).map(r=>r.id),FUEL_WORDS);
+        assert.equal(diagnostics.pending,false);
+        assert.equal(diagnostics.retryAt,0);
+        state.clusterTarget = 'ppdata';
+        assert.equal(reads().find(r=>r.group).group,IGNITION);
+        state.clusterTarget = null;
+        assert.equal(reads().find(r=>r.id===0x58f3).interval,10000);
+    }
+});
+
 test('Foreground widget shares one paced queue with Engine, and ordinary cadence returns immediately on deselection', async t => {
     const { Diagnostics, uds, obd } = require('../package/data/diagnostics');
     t.mock.timers.enable({ apis: ['Date'], now: 10000 });
@@ -103,7 +139,7 @@ test('Foreground widget shares one paced queue with Engine, and ordinary cadence
     assert.equal(sent.length, before+1);
 });
 
-test('Only a live Engine visit with a selected PP widget enables accelerated diagnostic reads', t => {
+test('Selected widgets share eligible tabs but never compete with Faults or Engine preview', t => {
     const fs = require('node:fs');
     const dir = fs.mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'pp-widget-gate-'));
     t.after(() => fs.rmSync(dir,{recursive:true,force:true}));
@@ -114,7 +150,8 @@ test('Only a live Engine visit with a selected PP widget enables accelerated dia
     f.diagnostics.tick = (requests, now, preferred, fallback, widget) => { fast = widget; };
     for (const [page,target,simulate,expected] of [
         ['engine',null,false,false], ['engine','ppdata',false,true], ['engine','ppfuel',false,true],
-        ['engine','ppdata',true,false], ['settings','ppdata',false,false], ['fuel','ppfuel',false,false],
+        ['engine','ppdata',true,false], ['settings','ppdata',false,true], ['fuel','ppfuel',false,true],
+        ['details','ppfuel',true,true], ['transmission','ppdata',false,true], ['faults','ppdata',false,false],
     ]) {
         f.select(page);
         f.clusterTarget = target;
@@ -122,6 +159,53 @@ test('Only a live Engine visit with a selected PP widget enables accelerated dia
         fast = undefined;
         f.update(readings({},page),{},Date.now());
         assert.equal(fast,expected);
+    }
+});
+
+test('Both selected widgets receive fresh shared readings on each permitted page and submenu', t => {
+    const fs = require('node:fs');
+    const dir = fs.mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'pp-widget-data-'));
+    t.after(() => fs.rmSync(dir,{recursive:true,force:true}));
+    const {Features} = require('../package/data/features');
+    const {readings} = require('../src/telemetry');
+    const {key} = require('../package/data/diagnostics');
+    const {IGNITION} = require('../package/data/cluster-signals');
+    const f = new Features(() => {},dir);
+    const now = Date.now();
+    f.diagnostics.tick = (requests, at, preferred, fallback, fast) => {
+        assert.equal(fast,true);
+        if (f.page === 'details') {
+            const priority = preferred.filter(Boolean).map(r => r.id);
+            assert.ok(priority.includes(f.clusterTarget === 'ppfuel' ? 0x5658 : IGNITION[0]));
+        }
+        assert.equal(new Set(requests.map(key)).size,requests.length);
+        if (f.clusterTarget === 'ppfuel') assert.equal(requests.find(r=>r.group && r.group.includes(0x58f3)).interval,500);
+        for (const r of requests) {
+            for (const id of r.group || [r.id]) {
+                const bytes = id === 15 || id === 0x46 ? [65,id,id === 15 ? 74 : 60] :
+                    [98,id>>8,id&255,...(IGNITION.includes(id) ? [0,50] : id===0x5889 ? [16,0] : [100,0])];
+                f.diagnostics.records.set(key({...r,id}),{reply:Buffer.from(bytes),at});
+            }
+        }
+    };
+    for (const page of ['engine','fuel','transmission','details','settings','overlays']) {
+        if (page === 'overlays') {
+            f.overlays.open = true;
+            f.overlays.view = () => ({});
+        } else f.select(page);
+        for (const target of ['ppdata','ppfuel']) {
+            f.clusterTarget = target;
+            f.diagnostics.records.clear();
+            const data = f.update({...readings({},f.page),boostBar:1.2},{},now).widget;
+            assert.equal(data.fuel,target==='ppfuel');
+            if (data.fuel) assert.equal(data.lambda,1);
+            else {
+                assert.equal(data.boost,1.2);
+                assert.equal(data.preBoost,1);
+                assert.equal(data.heat,14);
+                assert.deepEqual(data.angles,[5,5,5,5,5,5]);
+            }
+        }
     }
 });
 

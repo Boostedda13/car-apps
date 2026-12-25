@@ -73,7 +73,6 @@ class Telemetry {
     }
 
     show(page = 'engine') {
-        const rate = page === 'engine' ? ENGINE_REFRESH_MS : REFRESH_MS;
         let session = this.session;
         if (!session) {
             session = { raw: {}, timer: null, page: null, rate: 0 };
@@ -87,12 +86,20 @@ class Telemetry {
             delete session.raw.speed;
         }
         session.page = page;
+        this.setWidgetActive(false);
+        this.refresh(session);
+    }
+
+    setWidgetActive(active) {
+        const session = this.session;
+        if (!session) return;
+        const rate = session.page === 'engine' ? ENGINE_REFRESH_MS :
+            active && session.page !== 'faults' ? 200 : REFRESH_MS;
         if (session.rate !== rate) {
             clearInterval(session.timer);
             session.rate = rate;
             session.timer = setInterval(() => this.refresh(session), rate);
         }
-        this.refresh(session);
     }
 
     hide() {

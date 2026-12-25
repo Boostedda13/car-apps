@@ -164,3 +164,23 @@ test('a pending speed read cannot qualify a different Engine visit or keep an ex
     enabled = true;
     assert.equal(current().stationary, null, 'reactivation requires another real speed getter');
 });
+
+test('selected widgets accelerate the one foreground timer without changing fault timing or surviving hide', t => {
+    t.mock.timers.enable({apis:['setInterval','Date'],now:10000});
+    let count=0;
+    const telemetry=new Telemetry(async()=>({}),()=>count++);
+    telemetry.show('settings');
+    for (let i=0;i<20;i++) telemetry.setWidgetActive(true);
+    t.mock.timers.tick(1000);
+    assert.equal(count,6);
+    telemetry.setWidgetActive(false);
+    t.mock.timers.tick(1000);
+    assert.equal(count,8);
+    telemetry.show('faults');
+    telemetry.setWidgetActive(true);
+    t.mock.timers.tick(1000);
+    assert.equal(count,11);
+    telemetry.hide();
+    t.mock.timers.tick(1000);
+    assert.equal(count,11);
+});

@@ -15,7 +15,7 @@ function createWidget(connect = () => net.createConnection('/run/pp-data-overlay
         if (data == null) return close();
         const now = clock();
         if (enabled === diagnosticsEnabled && now < due) return;
-        due = now + 250;
+        due = now + 125;
         try {
             if (!socket) {
                 const current = socket = connect();

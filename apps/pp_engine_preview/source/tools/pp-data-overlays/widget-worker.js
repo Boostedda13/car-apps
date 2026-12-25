@@ -347,7 +347,7 @@ if (require.main === module) {
         const database = await loadDatabase();
         if (closing) return;
         const native = require('/usr/lib/someip.node');
-        intake = require('./widget-intake').createIntake(database, native, generateConfigs);
+        intake = require('./widget-intake').createIntake(database, native, generateConfigs, Date.now, invoke);
         intake.setFuel(fuel);
         worker = createWidgetWorker(database, native, sample => {
             sample.fuel = fuel;

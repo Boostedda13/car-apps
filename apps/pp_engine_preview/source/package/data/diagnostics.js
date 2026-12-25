@@ -4,7 +4,7 @@ const { ReadOnlyDiag } = require('./kit/readonly-diag');
 const { OBD, ENUMS } = require('./kit/std');
 const { decode } = require('./kit/sgbd');
 
-const { splitAngles, IGNITION } = require('./cluster-signals');
+const { splitWords, IGNITION, FUEL_WORDS } = require('./cluster-signals');
 const DME = 0x12;
 const EGS = 0x18;
 const MIN_READ_INTERVAL_MS = 500;
@@ -156,6 +156,16 @@ class Diagnostics {
         }
     }
 
+    rejectGroup(request, record, now) {
+        if (request.group === FUEL_WORDS) this.singleFuel = true;
+        else if (request.group === IGNITION) this.singleAngles = true;
+        else return false;
+        // The group shares its key with the first single read. A refused
+        // batch must not suppress that DID or erase the last good sample.
+        record.next = now;
+        return true;
+    }
+
     async poll(request, generation, now, widget = false) {
         if (!this.enabled || generation !== this.generation) return;
         this.pending = true;
@@ -172,17 +182,18 @@ class Diagnostics {
             if (generation !== this.generation) return;
             const { ecu, service, id: identifier } = request;
             if (this.link.silent(ecu)) this.link.wake(ecu);
-            if (request.group === IGNITION && ecu === DME && service === 0x22) {
-                const result = await this.link.readMany(DME, IGNITION, 1000);
+            const group = request.group;
+            if ((group === IGNITION || group === FUEL_WORDS) && ecu === DME && service === 0x22) {
+                const result = await this.link.readMany(DME, group, 1000);
                 if (generation !== this.generation) return;
-                const parts = splitAngles(result);
+                const parts = splitWords(result, group);
                 if (!parts) {
-                    this.singleAngles = true;
-                    record.next = now + 1000;
+                    this.rejectGroup(request, record, now);
                     return;
                 }
                 const at = Date.now();
-                IGNITION.forEach((did, i) => this.records.set(key(uds(did)), {
+                this.status = 'ECU connected';
+                group.forEach((did, i) => this.records.set(key(uds(did)), {
                     startedAt: now, next: now + request.interval, reply: parts[i], at,
                     replyStartedAt: now, replyGeneration: generation,
                 }));
@@ -218,7 +229,7 @@ class Diagnostics {
             if (generation !== this.generation) return;
             record.replyGeneration = undefined;
             this.status = 'Diagnostic service unavailable';
-            if (request.group === IGNITION) this.singleAngles = true;
+            if (this.link && this.rejectGroup(request, record, now)) return;
             if (request.optional && this.link) record.next = Math.max(record.next, Date.now() + 15000);
             else this.retryAt = Date.now() + 15000;
         } finally {

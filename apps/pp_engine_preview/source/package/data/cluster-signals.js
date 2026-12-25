@@ -60,7 +60,8 @@ function decodeCluster(reply, outside, intakeFallback) {
 }
 
 
-const FUEL_REQUESTS = [0x5658, 0x56c1, 0x5889, 0x5816, 0x58f3, 0x550d, 0x52]
+const FUEL_WORDS = [0x5658, 0x56c1, 0x5889, 0x5816, 0x58f3];
+const FUEL_REQUESTS = FUEL_WORDS.concat(0x550d, 0x52)
     .map(id => request(id, id === 0x550d || id === 0x52 ? 30000 : 500));
 function decodeFuel(reply) {
     const read = id => {
@@ -78,4 +79,4 @@ function decodeFuel(reply) {
         lambda: value(0x5889, 1 / 4096), lambdaTarget: value(0x5816, 1 / 4096),
         lowPsi: value(0x58f3, 0.0001 * psiPerMPa), ethanol: alcoholPercent(reply) };
 }
-module.exports = { splitWords, REQUESTS, IGNITION, splitAngles, decodeCluster, FUEL_REQUESTS, decodeFuel };
+module.exports = { splitWords, REQUESTS, IGNITION, splitAngles, decodeCluster, FUEL_WORDS, FUEL_REQUESTS, decodeFuel };
