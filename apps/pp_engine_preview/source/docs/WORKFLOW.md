@@ -295,7 +295,7 @@ Cluster Renderer reports the loaded filename, so give any changed widget registr
 
 ## Build and validate a candidate
 
-Bump one patch version for each changed runtime component, unless the user specifies a different version. Keep the app version aligned in `mgu-app.json`, `package/package.json`, `package/npm-shrinkwrap.json`, and `package/rhmiData/application.json`. Keep the companion version in `tools/pp-data-overlays/component.json`. When the app needs a companion update, bump the app too and set the matching `mguRequires.pp-data-overlays` in `package/package.json`. Artwork shared by both packages is one example. Update live version references when releasing. Keep the released versions and archives for changes limited to tests, developer tools, or documentation.
+Bump one patch version for each changed runtime component, unless the user specifies a different version. Keep the app version aligned in `mgu-app.json`, `package/package.json`, `package/npm-shrinkwrap.json`, and `package/rhmiData/application.json`. Keep the on-demand reader version in `tools/pp-data-overlays/diagnostics-component.json` aligned with both app and overlay requirements. Keep the companion version in `tools/pp-data-overlays/component.json`. When the app needs a companion update, bump the app too and set the matching `mguRequires.pp-data-overlays` in `package/package.json`. Artwork shared by both packages is one example. Update live version references when releasing. Keep the released versions and archives for changes limited to tests, developer tools, or documentation.
 
 ```sh
 pp_release_dir=$(mktemp -d)
@@ -338,11 +338,12 @@ On the head unit, check a cold start from Apps and a second launch from the PP s
 2. Copy the candidate's `store-stage/` contents over the Store checkout without deleting its history or root README. Then remove the previous versioned app archive from `apps/pp_engine_preview/`, so that only the current one is on the branch. MGU Store refuses a source whose branch download is larger than 64 MiB and reports `More than expected 67108864 bytes`; the 0.2.48 release ran into this with 33 archives on the branch. Removed archives stay in the Store repository's history. Check the size with `git archive --format=tar.gz HEAD | wc -c` before pushing. Review any payload paths deleted from the companion manifest and remove only those obsolete files from its staged source directory. The builder prepares these paths:
 
    - `apps/pp_engine_preview/app.json`, `icon.png`, and `pp_engine_preview@<app-version>.tgz`
+   - `native/pp-data-diagnostics/component.json` and its declared files, including the reader and intake
    - `native/pp-data-overlays/component.json`, its declared payload, and companion README
    - `mgu-repo.json`, `tools/store-fault-catalog.py`, and `tools/prepare-fault-catalog.py` for the branch build. The Store needs these scripts alongside the bare source archive.
 
 3. On the Store's `main`, compare the staged archive with the built one. Check that `app.json` lists the app version and the required companion version, that `component.json` agrees and that its `from` paths exist. Check that only PP DATA and its companion are discoverable, then commit and push the Store changes together. Do not upload the USB/HTTPS catalog bundle to this branch. The car builds the system package from the versioned source archive and the Store builds the companion from its native manifest.
-4. After each push compare `git rev-parse HEAD` with `git ls-remote origin refs/heads/main`. Include the Store commit link, both versions for runtime changes, what passed, and outstanding real-car checks when handing off. Follow the current docs and normal Git credential helper. Keep tokens out of logs, commands, URL strings, and docs. A GitHub connector permission denial is an access problem to report and resolve on the user's repos.
+4. After each push compare `git rev-parse HEAD` with `git ls-remote origin refs/heads/main`. Include the Store commit link, all three versions for runtime changes, what passed, and outstanding real-car checks when handing off. Follow the current docs and normal Git credential helper. Keep tokens out of logs, commands, URL strings, and docs. A GitHub connector permission denial is an access problem to report and resolve on the user's repos.
 
 To stage the generated Store files, set `PP_STORE_CHECKOUT` to the absolute path of your verified Store checkout and use the build's `pp_release_dir`:
 

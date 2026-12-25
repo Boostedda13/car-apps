@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { createNativeInvoker } = require('../tools/pp-data-overlays/native-invoke');
 const { createWidgetWorker } = require('../tools/pp-data-overlays/widget-worker');
 
 const VEHICLE = 'de.bmw.infotainment.vehicle.Vehicle';
@@ -216,4 +217,51 @@ test('native value wrappers preserve crankshaft RPM and boost without a foregrou
     await f.advance(1000,125);
     assert.equal(f.events.at(-1).rpm,2100);
     assert(f.events.at(-1).boost > 1);
+});
+
+test('native setup and TASU take fresh turns and passive getter waits do not delay the next request', async () => {
+    const invoke = createNativeInvoker();
+    const events = [];
+    let finishSetup, finishRead;
+    const setup = invoke(() => new Promise(resolve => {
+        events.push('setup');
+        finishSetup = resolve;
+    }));
+    const getter = invoke.getter(() => new Promise(resolve => {
+        events.push('getter');
+        finishRead = resolve;
+    }));
+    const tasu = invoke(() => events.push('tasu'));
+    await Promise.resolve();
+    assert.deepEqual(events,[]);
+    await settle();
+    await settle();
+    assert.deepEqual(events,['setup']);
+    finishSetup();
+    await setup;
+    assert.deepEqual(events,['setup']);
+    await settle();
+    assert.deepEqual(events,['setup','getter']);
+    await tasu;
+    assert.deepEqual(events,['setup','getter','tasu']);
+    finishRead();
+    await getter;
+    await assert.rejects(invoke(() => { throw Error('no service'); }),/no service/);
+    assert.equal(await invoke(() => 42),42);
+});
+
+test('native work is bounded and expired or discarded operations never reach a proxy', async () => {
+    let now = 1000;
+    const invoke = createNativeInvoker(() => now);
+    let count = 0;
+    const job = () => ++count;
+    const expired = Array.from({length:12}, () => assert.rejects(invoke(job),/expired/));
+    await assert.rejects(invoke(job),/queue full/);
+    now += 1000;
+    await Promise.all(expired);
+    const closing = assert.rejects(invoke(job),/closing/);
+    invoke.discard();
+    await closing;
+    assert.equal(await invoke(() => 'shutdown'),'shutdown');
+    assert.equal(count,0);
 });

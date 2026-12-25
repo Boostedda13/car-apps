@@ -86,6 +86,11 @@ def main():
             target.mkdir()
             subprocess.run(["tar", "-xzf", str(archive), "-C", str(target)], check=True)
             root = target / "files" if component == "pp-data-overlays" else target
+            if component == "pp-data-overlays":
+                # Replay the worker and its on-demand reader together, using
+                # only the two packaged file trees, never the working sources.
+                reader = artifacts / components["pp-data-diagnostics"]["artifact"]["name"]
+                subprocess.run(["tar", "-xzf", str(reader), "-C", str(target), "files/"], check=True)
             shutil.copytree(SOURCE / "tests", root / "tests")
             packaged.update(check(root, suites, archive.name))
         # Pair only cross-component cases after isolated dependency checks.

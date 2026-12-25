@@ -133,7 +133,18 @@ function drawOverlays(canvas, view, targets, t) {
 
     section('Settings / Overlays', LEFT, 178, 800, SHORTCUT_COLOR);
     button('back', 'Back to Settings', RIGHT - 292, 141, 292, { accent: COLOR.rowBorder });
+    function widgetToggle() {
+        if (typeof view.backgroundDiagnostics !== 'boolean') return;
+        const on = view.backgroundDiagnostics;
+        const shade = on ? METRIC_COLORS.coolant : METRIC_COLORS.oil;
+        const x = SHIFT_X + PAD, y = TOP + 456;
+        button('widget-diagnostics', '', x, y, INNER_W, { accent: shade, selected: on, h: 54 });
+        text('Widget diagnostics', x + 18, y + 37, INNER_W - 200, SIZE.label);
+        text(on ? 'On' : 'Off', x + INNER_W - 20, y + 37, 150, SIZE.label, COLOR.text, RIGHT_VALUE);
+        targets[targets.length - 1].knobGroup = 2;
+    }
     if (!slots) {
+        widgetToggle();
         text(view.status || 'Connecting to PP DATA Overlays', LEFT, 280, 2000, SIZE.row, THRESHOLD_COLORS.warn);
         if (view.status !== 'Connecting to PP DATA Overlays') {
             text('Retrying while this page is open.', LEFT, 342, 2000, SIZE.label);
@@ -190,6 +201,7 @@ function drawOverlays(canvas, view, targets, t) {
         cardHeader(SHIFT_X, 'Shift lights', OVERLAY_COLORS.sections.shiftLights);
         const shiftStart = targets.length;
         drawShiftLights(view.shift, busy, SHIFT_X + PAD, TOP, INNER_W, ui);
+        widgetToggle();
         for (let i = shiftStart; i < targets.length; i++) targets[i].knobGroup = 2;
         return;
     }

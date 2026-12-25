@@ -292,3 +292,22 @@ test('confirmed fresh install stores a diagnostics preference, queued Off overri
     assert.equal(next.diagnostics.enabled,false);
     assert.equal(b.read().language,'es');
 });
+
+test('Background diagnostics is separate from global permission and replays pending Off after recovery', t => {
+    const { open, read } = fixture(t);
+    const pending = open();
+    assert.equal(pending.display.backgroundDiagnostics, true);
+    assert(pending.action('settings:background-diagnostics'));
+    pending.pause();
+    const next = open();
+    assert(next.restoreSettings({ diagnosticsEnabled: true, backgroundDiagnostics: true }));
+    assert.equal(read().backgroundDiagnostics, false);
+    assert.equal(next.diagnostics.enabled, true);
+    assert(next.action('settings:diagnostics'));
+    assert(next.action('settings:background-diagnostics'));
+    next.flushSettings();
+    const restored = open();
+    assert.equal(restored.display.backgroundDiagnostics, true);
+    assert.equal(restored.diagnostics.enabled, false);
+    assert.equal(fixture(t, { backgroundDiagnostics: 'true' }).open().display.backgroundDiagnostics, false);
+});

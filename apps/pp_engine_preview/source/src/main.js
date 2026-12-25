@@ -179,7 +179,7 @@ class EnginePage extends OnlineApp {
                 const page = this.features.page;
                 const changed = this.features.action(action, held);
                 if (held && !changed) return false;
-                if (action === 'settings:diagnostics' && this.widget) {
+                if ((action === 'settings:diagnostics' || action === 'overlay:widget-diagnostics') && this.widget) {
                     this.widget.update(false, this.widgetPermission());
                 }
                 if (this.features.page !== page) {
@@ -412,6 +412,12 @@ class EnginePage extends OnlineApp {
         if (this.isActive()) {
             if (this.focusTimer) return;
             if (this.dialPhase === 'active' && !this.features.dialEdit) this.closeDialEdit(false, true);
+            // Notify the reader before the first foreground telemetry cycle.
+            if (!this.widget && !this.widgetUnavailable) {
+                try { this.widget = require(path.join(SOURCE, 'renderer', 'cluster-widget.js')).createWidget(); }
+                catch (error) { this.widgetUnavailable = true; console.warn('PP DATA widget:', error.message); }
+            }
+            if (this.widget && this.features) this.widget.update(false, this.widgetPermission());
             if (this.settingsRecovery) this.settingsRecovery.resume();
             if (this.dashboard) this.dashboard.show();
             if (this.features && this.dashboard && this.dashboard.client && this.dashboard.client.visible) this.features.overlays.resume();
@@ -450,7 +456,7 @@ class EnginePage extends OnlineApp {
 
     widgetPermission() {
         // A temporary recovery pause is not the owner's persistent Off command.
-        if (!this.features.display.diagnosticsEnabled) return false;
+        if (!this.features.display.diagnosticsEnabled || this.features.display.backgroundDiagnostics === false) return false;
         return this.features.diagnostics.enabled ? true : null;
     }
 
@@ -482,10 +488,6 @@ class EnginePage extends OnlineApp {
             }
         }
         if (this.isActive() && !this.focusTimer && this.features) {
-            if (!this.widget && !this.widgetUnavailable) {
-                try { this.widget = require(path.join(SOURCE, 'renderer', 'cluster-widget.js')).createWidget(); }
-                catch (error) { this.widgetUnavailable = true; console.warn('PP DATA widget:', error.message); }
-            }
             if (this.widget) this.widget.update(view.widget || false,
                 this.widgetPermission());
         }

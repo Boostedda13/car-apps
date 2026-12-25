@@ -29,7 +29,8 @@ const OPTIONAL_GEARBOX_ID = Object.assign({ optional: true }, GEARBOX_ID);
 const OPTIONAL_EGS_GEAR = Object.assign({ optional: true }, EGS_GEAR);
 const SHIFT_RPM_REQUEST = Object.assign(obd(0x0c, 5000), { optional: true, successInterval: 1500 });
 const finite = Number.isFinite;
-const DISPLAY_TOGGLES = { diagnostics: 'diagnosticsEnabled', spanish: 'language', mhd: 'mhdStrip', 'shift-point-encouragement': 'shiftPointEncouragement' };
+const DISPLAY_TOGGLES = { diagnostics: 'diagnosticsEnabled', 'background-diagnostics': 'backgroundDiagnostics',
+    spanish: 'language', mhd: 'mhdStrip', 'shift-point-encouragement': 'shiftPointEncouragement' };
 const SHIFT_FIELDS = { start: 'shiftStartRpm', optimal: 'shiftOptimalRpm', destination: 'shiftDestination' };
 const n = (value, unit, digits) => finite(value) ? value.toFixed(digits || 0) + (unit ? ' ' + unit : '') : '—';
 const text = (value) => value === undefined || value === null ? '—' : String(value);
@@ -247,6 +248,14 @@ class Features {
             return true;
         }
         if (this.page === 'settings' && this.overlays.open && id.indexOf('overlay:') === 0) {
+            if (id === 'overlay:widget-diagnostics') {
+                if (held || this.dialEdit) return false;
+                const key = 'settings:background-diagnostics';
+                this.display.action(key);
+                this.rememberDisplay(key);
+                this.saveSettings();
+                return true;
+            }
             this.overlays.action(id);
             return true;
         }
@@ -600,7 +609,7 @@ class Features {
         }
         if (this.page === 'settings') {
             const edit = this.dialEdit;
-            frame.content = this.overlays.open ? { overlays: this.overlays.view() } :
+            frame.content = this.overlays.open ? { overlays: Object.assign({}, this.overlays.view(), { backgroundDiagnostics: this.display.backgroundDiagnostics }) } :
                 { settings: (edit ? edit.display : this.display).view() };
             if (frame.content.settings) {
                 frame.content.settings.simulate = this.simulate;

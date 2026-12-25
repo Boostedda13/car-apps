@@ -7,7 +7,8 @@ async function readWidgetSettings(options) {
     const saved = await readCurrentDisplaySettings(options);
     const display = new DisplaySettings(saved || {});
     return {
-        diagnosticsEnabled: !!saved && (saved.diagnosticsEnabled === undefined || saved.diagnosticsEnabled === true),
+        diagnosticsEnabled: !!saved && (saved.backgroundDiagnostics === undefined || saved.backgroundDiagnostics === true) &&
+            (saved.diagnosticsEnabled === undefined || saved.diagnosticsEnabled === true),
         units: display.units,
         language: display.language,
         boostMax: display.scales.boost,

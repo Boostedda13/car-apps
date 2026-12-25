@@ -1,5 +1,6 @@
 'use strict';
 
+const { createNativeInvoker, guarded } = require('./native-invoke');
 const { generateConfigs, loadDatabase } = require('./navigation-worker');
 
 const SHIFT_TICK_MS = 125;
@@ -126,7 +127,7 @@ function createWidgetWorker(database, native, send, generate = generateConfigs, 
         const boost = rawBoost === null || (!unit && rawBoost !== 0) ? null : unit === 'PSI' ? rawBoost / 10 / PSI_PER_BAR : rawBoost / 100;
         const outside = byte((current('outside') || {}).temperatureExterior);
         const rpm = (current('rpm') || {}).actualValueRPMEngineCrankshaft;
-        // The gated read-only adapter may add intake and delta before IPC.
+        // This process publishes passive signals only.
         send({ boost, rpmAt: rpm == null ? null : samples.rpm.at,
             outside: outside === null ? null : outside / 2 - 40, rpm: Number.isInteger(rpm) && rpm >= 0 && rpm < 65535 ? rpm / 4 : null,
             intake: null, heat: null, sae: unit ? unit === 'PSI' : null, at });
@@ -177,9 +178,9 @@ function createWidgetWorker(database, native, send, generate = generateConfigs, 
                     link.fields.forEach((request) => { request.due = 0; });
                 }
             }
-            await invoke(() => stopped ? undefined : proxy.subscribeToAvailability(availability));
+            await invoke(() => stopped || link.proxy !== proxy ? undefined : proxy.subscribeToAvailability(availability));
             if (!stopped && !reported && typeof proxy.isAvailable === 'function') {
-                const current = await invoke(() => proxy.isAvailable());
+                const current = await invoke(() => !stopped && link.proxy === proxy && proxy.isAvailable());
                 if (!reported) availability(current);
             }
         } catch (error) {
@@ -213,7 +214,11 @@ function createWidgetWorker(database, native, send, generate = generateConfigs, 
                     initial = undefined;
                 }
             } else {
-                const result = await invoke(() => current() ? proxy.getValue(request.field, REQUEST_MS) : undefined);
+                const get = invoke.getter || invoke;
+                const result = await get(() => current() && (!fuelOnly || request.key === 'rpm') &&
+                    (request.key !== 'boost' || pressure === pressureRevision) &&
+                    (request.key !== 'rpm' || shift === shiftRevision) ?
+                    proxy.getValue(request.field, REQUEST_MS) : undefined);
                 if (current() && clock() >= now && clock() - now < REQUEST_MS &&
                     (request.key !== 'boost' || pressure === pressureRevision) && (request.key !== 'rpm' || shift === shiftRevision)) {
                     update(request, result, now);
@@ -300,19 +305,13 @@ function createWidgetWorker(database, native, send, generate = generateConfigs, 
 }
 
 if (require.main === module) {
-    let worker, intake;
+    let worker;
     let closing = false;
     let sending = false;
     let waiting;
     let shifting = false;
     let fuel = false;
-    function invoke(operation, timeout = 3000) {
-        const deadline = setTimeout(() => process.exit(1), timeout);
-        return Promise.resolve().then(operation).then((value) => {
-            clearTimeout(deadline);
-            return value;
-        }, (error) => { clearTimeout(deadline); throw error; });
-    }
+    const invoke = createNativeInvoker();
     function transmit(sample) {
         if (closing || !process.connected) return;
         if (sending) { waiting = sample; return; }
@@ -329,29 +328,23 @@ if (require.main === module) {
         closing = true;
         waiting = undefined;
         if (!worker) process.exit(0);
-        invoke(() => Promise.all([worker.close(), intake.close()]), 1100).then(() => process.exit(0), () => process.exit(1));
+        invoke.discard();
+        guarded(() => worker.close(), 1100).then(() => process.exit(0), () => process.exit(1));
     }
     process.once('disconnect', close);
     process.once('SIGTERM', close);
     process.on('message', (message) => {
         if (!message || typeof message.shift !== 'boolean') return;
         fuel = !!message.fuel;
-        if (intake) {
-            intake.setFuel(fuel);
-            intake.allow(message.diagnosticUntil);
-        }
         shifting = message.shift;
         if (worker) { worker.setFuel(fuel); worker.setShift(shifting); }
     });
-    invoke(async () => {
+    guarded(async () => {
         const database = await loadDatabase();
         if (closing) return;
         const native = require('/usr/lib/someip.node');
-        intake = require('./widget-intake').createIntake(database, native, generateConfigs, Date.now, invoke);
-        intake.setFuel(fuel);
         worker = createWidgetWorker(database, native, sample => {
             sample.fuel = fuel;
-            intake.sample(sample);
             transmit(sample);
         }, generateConfigs, invoke);
         worker.setFuel(fuel);

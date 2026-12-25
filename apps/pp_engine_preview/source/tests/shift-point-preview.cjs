@@ -180,6 +180,11 @@ test('regular Settings switches units and opens Overlays by touch and iDrive pre
     }
     tap('settings:overlays', 0.95);
     assert(dashboard.frame.content.overlays && !knobSlots().has('units:toggle'));
+    tap('overlay:widget-diagnostics');
+    assert.equal(dashboard.frame.content.overlays.backgroundDiagnostics,false);
+    assert.equal(features.diagnostics.enabled,true);
+    press('overlay:widget-diagnostics');
+    assert.equal(dashboard.frame.content.overlays.backgroundDiagnostics,true);
     press('overlay:back');
     assert.equal(oilMax(), '150 °C');
     press('settings:overlays');

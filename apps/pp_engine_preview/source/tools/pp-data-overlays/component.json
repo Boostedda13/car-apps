@@ -1,13 +1,14 @@
 {
   "id": "pp-data-overlays",
   "kind": "tool",
-  "version": "0.1.34",
+  "version": "0.1.35",
   "title": "PP DATA Overlays",
   "description": "iDrive 8 cluster widget, shortcuts, heater buttons, shift lights, and M Mode mappings for PP DATA.",
   "mguHmi": ["ID8"],
   "optional": true,
   "uninstallable": true,
   "requires": {
+    "pp-data-diagnostics": "0.1.0",
     "cluster-render": "0.11.0",
     "mgu-deploy": "0.7.11",
     "mgu-render": "0.6.10"
@@ -18,7 +19,7 @@
     { "path": "tools/pp-data-overlays/widget-layer.js", "from": "widget-layer.js", "mode": "0644" },
     { "path": "tools/pp-data-overlays/widget-settings.js", "from": "widget-settings.js", "mode": "0644" },
     { "path": "tools/pp-data-overlays/widget-worker.js", "from": "widget-worker.js", "mode": "0644" },
-    { "path": "tools/pp-data-overlays/widget-intake.js", "from": "widget-intake.js", "mode": "0644" },
+    { "path": "tools/pp-data-overlays/native-invoke.js", "from": "native-invoke.js", "mode": "0644" },
     { "path": "package/data/display-settings.js", "from": "../../package/data/display-settings.js", "mode": "0644" },
     { "path": "package/data/shift-encouragement.js", "from": "../../package/data/shift-encouragement.js", "mode": "0644" },
     { "path": "package/data/cluster-signals.js", "from": "../../package/data/cluster-signals.js", "mode": "0644" },

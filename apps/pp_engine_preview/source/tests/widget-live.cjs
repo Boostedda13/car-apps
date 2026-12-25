@@ -4,18 +4,22 @@ const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const { startWidget } = require('../tools/pp-data-overlays/widget');
 const { createIntake } = require('../tools/pp-data-overlays/widget-intake');
+function mockReader() {
+    return Object.assign(new EventEmitter(), { connected:true, send(m,cb){this.last=m;cb();},
+        disconnect(){this.connected=false;this.emit('close');}, kill(){} });
+}
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
 test('Cluster selection owns the reader across app exit, parking and reconnect', async t => {
     t.mock.timers.enable({ apis:['setInterval','Date','setTimeout'], now:10000 });
-    const children = [], frames = [];
+    const children = [], frames = [], readers = [];
     const client = Object.assign(new EventEmitter(), {
         backend:'id8',targets:'ppdata:2240x896',
         connect(){ this.emit('ready'); }, close(){this.closed=true;}, drop(){},
         image(options){assert.equal(options.remember,1);return 1;},
         pixels(ref, rects, pixels){ frames.push(pixels.length);return true; },
     });
-    const widget = startWidget({open:()=>client,read:async()=>({diagnosticsEnabled:true}),spawn(){
+    const widget = startWidget({spawnReader:()=>{const c=mockReader();readers.push(c);return c;},open:()=>client,read:async()=>({diagnosticsEnabled:true}),spawn(){
         const child=Object.assign(new EventEmitter(),{connected:true, send(m, cb){this.last=m;cb();},
             disconnect(){this.connected=false;},kill(){}});
         children.push(child);return child;
@@ -28,8 +32,10 @@ test('Cluster selection owns the reader across app exit, parking and reconnect',
     assert.equal(child.last.diagnosticUntil,0);
     t.mock.timers.tick(125);
     assert.ok(child.last.diagnosticUntil>Date.now());
+    assert.equal(readers.length,1);
     const app={};
     widget.receive(app,{at:Date.now(),data:{boost:1.6}});
+    assert.equal(readers[0].connected,false);
     t.mock.timers.tick(125);
     assert.equal(child.last.diagnosticUntil,0);
     widget.leave(app);
@@ -38,8 +44,10 @@ test('Cluster selection owns the reader across app exit, parking and reconnect',
     await settle();
     t.mock.timers.tick(125);
     assert.ok(child.last.diagnosticUntil>Date.now());
+    assert.equal(readers.length,2);
     assert.equal(child.connected,true);
     client.emit('target','ppdata','parked');
+    assert.equal(readers[1].connected,false);
     assert.equal(child.connected,false);
     client.emit('target','ppdata','shown');
     assert.equal(children.length,1);
@@ -92,7 +100,7 @@ function background(t, options = {}) {
         await settle();
         return data;
     };
-    return { sample, advance, reply, calls, diag };
+    return { sample, advance, reply, calls, diag, event: data => receive(data) };
 }
 
 test('DME reads require fresh RPM and a live lease, match echoes, leave FES boost intact and yield on app entry', async t => {
@@ -248,7 +256,7 @@ async function shiftCluster(t, destination, enabled = true) {
         connected:true, send(message, cb){this.last = message; cb();},
         disconnect(){this.connected=false;}, kill(){},
     });
-    const widget = startWidget({open:()=>client, spawn:()=>child, clock:()=>now,
+    const widget = startWidget({spawnReader:mockReader,open:()=>client, spawn:()=>child, clock:()=>now,
         read:async()=>({diagnosticsEnabled:true, shiftDestination:destination, shiftPointEncouragement:enabled,
             shiftStartRpm:6000, shiftOptimalRpm:7200})});
     const app = {};
@@ -428,7 +436,7 @@ test('Diagnostics Off wins over late settings reads, app exit and widget changes
         connected:true, send(m,cb){this.last=m;cb();}, disconnect(){this.connected=false;}, kill(){},
     });
     let release;
-    const widget = startWidget({open:()=>client,spawn:()=>child,read:()=>new Promise(resolve=>{ release=resolve; })});
+    const widget = startWidget({spawnReader:mockReader,open:()=>client,spawn:()=>child,read:()=>new Promise(resolve=>{ release=resolve; })});
     t.after(()=>{widget.close(); child.emit('close');});
     const app = {};
     const notify = diagnosticsEnabled => widget.receive(app, {at:Date.now(),data:false,diagnosticsEnabled});
@@ -564,4 +572,46 @@ test('partial updates keep recent readings independently without renewing gaps o
     assert.equal(fuel.lambda,1);
     assert.equal(fuel.rail,3000);
     assert.equal(hold.merge({fuel:true},13000,13600).rail,null);
+});
+
+test('short gateway refusals release the queue after backoff without waiting for a timeout', async t => {
+    const {advance, calls, event} = background(t);
+    await advance(125);
+    event({udsResponse:[0,0,127,0,33]});
+    await advance(999);
+    assert.equal(calls.length,1);
+    await advance(1);
+    assert.equal(calls.length,2);
+    event({errorCode:2});
+    await advance(1000);
+    assert.equal(calls.length,3);
+});
+
+test('the independent reader only runs under a lease and ignores late replies after handoff', t => {
+    const {diagnosticClient} = require('../tools/pp-data-overlays/widget');
+    const {run} = require('../tools/pp-data-overlays/diagnostic-reader');
+    const children = [], leases = [];
+    let now = 10000;
+    const client = diagnosticClient(() => {
+        const child = mockReader(), wire = new EventEmitter();
+        children.push(child);
+        wire.connected = true;
+        child.send = (message,cb) => {wire.emit('message',message);cb();};
+        wire.send = (data,cb) => {child.emit('message',data);cb();};
+        child.disconnect = () => {wire.connected = false;wire.emit('disconnect');};
+        run(wire, { setFuel(fuel){ assert.equal(fuel,false); }, allow(until){leases.push(until);},
+            sample(data){assert.equal(data.rpm,900);data.preBoost=1.25;} },()=>now,()=>child.emit('close'));
+        return child;
+    },()=>now);
+    t.after(()=>client.stop());
+    client.sample(false,0,{});
+    assert.equal(children.length,0);
+    const result = client.sample(false,now+1000,{rpm:900,rpmAt:now});
+    assert.equal(result.preBoost,1.25);
+    now+=125;
+    client.stop();
+    assert.deepEqual(leases,[11000,0]);
+    children[0].emit('message',{fuel:false,at:now,preBoost:9});
+    assert.equal(client.sample(false,0,{}),undefined);
+    assert.equal(children.length,1);
 });

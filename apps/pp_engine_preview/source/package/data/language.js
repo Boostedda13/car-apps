@@ -179,6 +179,7 @@ const ES = new Map(Object.entries({
     'Display units': 'Unidades',
     'Metric': 'Métrico',
     'Diagnostics': 'Diagnóstico',
+    'Widget diagnostics': 'Diagnóstico de widgets',
     'Diagnostics off': 'Diagnóstico desactivado',
     'MHD strip': 'Barra MHD',
     'Gauge': 'Indicador',

@@ -81,17 +81,24 @@ function createIntake(database, native, generate, clock = Date.now, invoke = fn 
         const now = clock(), request = waiting;
         const probe = request && request.items[0] === speed;
         if (event && event.value && event.udsResponse === undefined && event.value.udsResponse) event = event.value;
-        if (!request || !(probe ? leased(now) : active(now)) || now < request.at || now - request.at >= TIMEOUT || !event ||
-            ![undefined, 0, '0', 'NO_ERROR'].includes(event.errorCode)) return;
+        if (!request || !(probe ? leased(now) : active(now)) || now < request.at || now - request.at >= TIMEOUT || !event) return;
+        function refused() {
+            report('gateway refused request');
+            session.timeouts = 0;
+            next = now + 1000;
+            failure(request, now);
+        }
+        if (![undefined, 0, '0', 'NO_ERROR'].includes(event.errorCode)) return refused();
         const frame = event.udsResponse || event;
         let bytes = frame.data || frame;
         if (bytes && bytes.data) bytes = bytes.data;
         if (bytes && typeof bytes === 'object' && Number.isInteger(bytes.length) && bytes.length <= 34 &&
-            bytes.length >= 12 && !Array.isArray(bytes) && !(bytes instanceof Uint8Array)) {
+            bytes.length >= 5 && !Array.isArray(bytes) && !(bytes instanceof Uint8Array)) {
             bytes = Array.prototype.slice.call(bytes);
         }
-        if (!(bytes instanceof Uint8Array || Array.isArray(bytes)) || bytes.length < 12 || bytes.length > 34 ||
-            bytes[2] === 0x7f || bytes[6] !== 0x12) return;
+        if (!(bytes instanceof Uint8Array || Array.isArray(bytes)) || bytes.length > 34) return;
+        if (bytes.length >= 5 && bytes[2] === 0x7f) return refused();
+        if (bytes.length < 12 || bytes[6] !== 0x12) return;
         const first = request.items[0];
         if (bytes[9] === 0x7f && bytes[10] === first.service) {
             session.timeouts = 0;
@@ -130,6 +137,7 @@ function createIntake(database, native, generate, clock = Date.now, invoke = fn 
         }
         waiting = null;
         session.timeouts = 0;
+        report('DME measurement received');
         request.items.forEach((item, i) => {
             item.at = now;
             item.reply = replies[i];
@@ -174,7 +182,7 @@ function createIntake(database, native, generate, clock = Date.now, invoke = fn 
             const link = session = { proxy, online: false, timeouts: 0 };
             await invoke(() => proxy.init());
             if (!current(link)) return;
-            await invoke(() => proxy.subscribeToAvailability(available => {
+            if (typeof proxy.subscribeToAvailability === 'function') await invoke(() => proxy.subscribeToAvailability(available => {
                 if (!current(link)) return;
                 if (link.online && !available) retire(link);
                 link.online = !!available;
@@ -188,6 +196,7 @@ function createIntake(database, native, generate, clock = Date.now, invoke = fn 
             if (available) link.online = true;
         }
         if (!link.online) {
+            report('waiting for TASU availability');
             next = clock() + 1000;
             return;
         }

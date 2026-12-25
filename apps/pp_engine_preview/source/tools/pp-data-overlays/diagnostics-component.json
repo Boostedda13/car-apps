@@ -1,0 +1,20 @@
+{
+  "id": "pp-data-diagnostics",
+  "kind": "tool",
+  "version": "0.1.0",
+  "title": "PP DATA Diagnostics",
+  "description": "Reads vehicle data on demand for PP DATA cluster widgets when diagnostics are enabled.",
+  "mguHmi": ["ID8"],
+  "optional": true,
+  "uninstallable": true,
+  "requires": {
+    "mgu-deploy": "0.7.11"
+  },
+  "files": [
+    { "path": "tools/pp-data-overlays/diagnostic-reader.js", "from": "diagnostic-reader.js", "mode": "0644" },
+    { "path": "tools/pp-data-overlays/native-invoke.js", "from": "native-invoke.js", "mode": "0644" },
+    { "path": "tools/pp-data-overlays/widget-intake.js", "from": "widget-intake.js", "mode": "0644" },
+    { "path": "tools/pp-data-overlays/navigation-worker.js", "from": "navigation-worker.js", "mode": "0644" },
+    { "path": "package/data/cluster-signals.js", "from": "../../package/data/cluster-signals.js", "mode": "0644" }
+  ]
+}

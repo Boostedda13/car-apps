@@ -12,6 +12,64 @@ function spawnWorker() {
     return fork(path.join(__dirname, 'widget-worker.js'), [], { env });
 }
 
+function spawnDiagnostics() {
+    const env = Object.assign({}, process.env, { VSOMEIP_APPLICATION_NAME: 'pp-data-diagnostics-' + process.pid });
+    return fork('/var/opt/pp-data-diagnostics/current/tools/pp-data-overlays/diagnostic-reader.js', [], { env });
+}
+
+// Only one child, including during shutdown. A busy IPC channel drops ticks
+// rather than queuing expired permissions or delaying foreground takeover.
+function diagnosticClient(spawn, clock) {
+    let active, latest, retry = 0;
+    function stop() {
+        latest = null;
+        const s = active;
+        if (!s || s.closing) return;
+        s.closing = true;
+        s.deadline = setTimeout(() => { if (s.child.exitCode == null) s.child.kill('SIGKILL'); }, 1200);
+        if (s.child.connected) s.child.disconnect();
+        else s.child.kill();
+    }
+    function sample(fuel, until, passive) {
+        const now = clock();
+        if (until <= now) { stop(); return; }
+        if (!active && (now >= retry || retry - now > 5000)) {
+            let child;
+            try { child = spawn(); }
+            catch (error) { retry = now + 5000; console.warn('PP DATA Diagnostics:', error.message); return; }
+            const s = active = { child, heard: now, fuel };
+            child.on('error', () => { if (active === s) stop(); });
+            child.on('close', () => {
+                clearTimeout(s.deadline);
+                if (active !== s) return;
+                latest = active = null;
+                if (!s.closing) retry = clock() + 5000;
+            });
+            child.on('message', d => {
+                const at = clock();
+                if (active !== s || s.closing || !d || d.fuel !== s.fuel ||
+                    !Number.isFinite(d.at) || d.at > at || at - d.at >= 500) return;
+                s.heard = at;
+                latest = d;
+            });
+        }
+        const s = active;
+        if (!s || s.closing) return;
+        if (s.fuel !== fuel) { stop(); return; }
+        if (now < s.heard || now - s.heard > 6000) { retry = now + 5000; stop(); return; }
+        if (!s.writing && s.child.connected) {
+            s.writing = true;
+            const { rpm, rpmAt, outside } = passive;
+            s.child.send({fuel, until, rpm, rpmAt, outside}, error => {
+                s.writing = false;
+                if (error && active === s) stop();
+            });
+        }
+        if (latest && now >= latest.at && now - latest.at < 500) return latest;
+    }
+    return { stop, sample };
+}
+
 // Single selected-widget cache. Never feed display carryover into RPM,
 // permissions, diagnostics or shift control. Missing samples cannot renew it.
 function createContinuity() {
@@ -43,7 +101,8 @@ function createContinuity() {
     };
 }
 
-function startWidget({ spawn = spawnWorker, open, read = readWidgetSettings, clock = Date.now } = {}) {
+function startWidget({ spawn = spawnWorker, spawnReader = spawnDiagnostics, open, read = readWidgetSettings, clock = Date.now } = {}) {
+    const reader = diagnosticClient(spawnReader, clock);
     const continuity = createContinuity();
     let fuel = false;
     let current, sample, engine, preview, foreground, timer, artwork, selected = false, closed = false;
@@ -83,6 +142,7 @@ function startWidget({ spawn = spawnWorker, open, read = readWidgetSettings, clo
     function visibility(active, target) {
         if (fuel !== (target === 'ppfuel')) {
             fuel = target === 'ppfuel';
+            reader.stop();
             sample = engine = null;
             continuity.clear();
             if (current) current.next = 0;
@@ -97,6 +157,7 @@ function startWidget({ spawn = spawnWorker, open, read = readWidgetSettings, clo
         } else {
             preview = null;
             continuity.clear();
+            reader.stop();
             clearInterval(timer);
             retire();
             if (artwork) artwork.close();
@@ -135,7 +196,10 @@ function startWidget({ spawn = spawnWorker, open, read = readWidgetSettings, clo
         }
         const permitted = !inhibited && now < trustedUntil && trustedUntil - now <= 6000;
         const background = permitted && !foreground;
-        const live = sample && sample.fuel === fuel && now >= sample.at && now - sample.at < 1000 ? sample : {};
+        const passiveData = sample && sample.fuel === fuel && now >= sample.at && now - sample.at < 1000 ? sample : {};
+        const until = background ? Math.min(trustedUntil, now + 1000) : 0;
+        const diagnostic = reader.sample(fuel, until, passiveData);
+        const live = diagnostic ? Object.assign({}, passiveData, diagnostic) : passiveData;
         const app = engine && now >= engine.at && now - engine.at < 1200 ? engine.data : null;
         const shift = settings.shiftPointEncouragement && ['both','dash'].includes(settings.shiftDestination);
         if (current && !current.retiring && current.child.connected && !current.writing &&
@@ -144,7 +208,7 @@ function startWidget({ spawn = spawnWorker, open, read = readWidgetSettings, clo
             session.next = now + 500;
             session.background = background;
             session.writing = true;
-            session.child.send({ fuel, shift: !!shift, diagnosticUntil: background ? Math.min(trustedUntil, now + 1000) : 0 }, () => { session.writing = false; });
+            session.child.send({ fuel, shift: !!shift, diagnosticUntil: until }, () => { session.writing = false; });
         }
         const sim = preview && now >= preview.at && now - preview.at < 500;
         const frame = sim ? preview.frame : shift &&
@@ -185,6 +249,7 @@ function startWidget({ spawn = spawnWorker, open, read = readWidgetSettings, clo
                 inhibited = disable;
                 invalidatePermission();
             }
+            reader.stop();
             foreground = client;
             lastApp = clock();
             preview = null;
@@ -216,4 +281,4 @@ function startWidget({ spawn = spawnWorker, open, read = readWidgetSettings, clo
     };
 }
 
-module.exports = { startWidget, createContinuity };
+module.exports = { startWidget, createContinuity, diagnosticClient };

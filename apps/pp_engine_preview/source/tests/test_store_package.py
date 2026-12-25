@@ -31,14 +31,14 @@ class StorePackageTest(unittest.TestCase):
             build(artifacts, repo_out=store)
 
             catalog = read_json(artifacts / "catalog.json")
-            app, companion = catalog["components"]
+            app, companion, diagnostics = catalog["components"]
             self.assertEqual(catalog["schema"], 2)
             self.assertEqual((app["id"], app["version"]), (source["id"], source["version"]))
             self.assertEqual((companion["id"], companion["version"]), (tool_source["id"], tool_source["version"]))
             self.assertEqual(app["mguHmi"], ["ID8"])
             self.assertEqual(app["requires"][companion["id"]], companion["version"])
             self.assertEqual(companion["requires"]["cluster-render"], "0.11.0")
-            for component in (app, companion):
+            for component in (app, companion, diagnostics):
                 artifact = component["artifact"]
                 data = (artifacts / artifact["name"]).read_bytes()
                 self.assertEqual(len(data), artifact["size"])
@@ -53,7 +53,18 @@ class StorePackageTest(unittest.TestCase):
             self.assertEqual(recipe["python"], "tools/store-fault-catalog.py")
             for script in [recipe["python"], *recipe["shared"]]:
                 self.assertEqual((store / script).read_bytes(), (ROOT / "tools/dev" / Path(script).name).read_bytes())
-            tool, = listing["tools"]
+            tool, reader = listing["tools"]
+            self.assertEqual(reader["id"], "pp-data-diagnostics")
+            for parent in [app, companion]:
+                self.assertEqual(parent["requires"][reader["id"]], diagnostics["version"])
+            root = store / reader["path"]
+            with tarfile.open(artifacts / diagnostics["artifact"]["name"], "r:gz") as archive:
+                spec = read_json(root / "component.json")
+                self.assertEqual(spec["version"], diagnostics["version"])
+                self.assertFalse(spec.get("units"))
+                self.assertIn("files/tools/pp-data-overlays/diagnostic-reader.js", archive.getnames())
+                for entry in spec["files"]:
+                    self.assertEqual(archive.extractfile("files/" + entry["path"]).read(), (root / entry["from"]).read_bytes())
             self.assertEqual(tool["id"], companion["id"])
             app_dir = store / "apps" / app["id"]
             staged_app = read_json(app_dir / "app.json")
@@ -185,7 +196,8 @@ class StorePackageTest(unittest.TestCase):
                     self.assertIn("files/package/renderer/kit/fonts/" + font, members)
                 self.assertEqual({name for name in members if "/shift-artwork/" in name},
                                  {f"files/package/renderer/shift-artwork/{i}.rgba.gz" for i in range(1, 9)})
-                for module in ("widget", "widget-worker", "widget-layer", "widget-intake", "widget-settings"):
+                self.assertNotIn("files/tools/pp-data-overlays/widget-intake.js", members)
+                for module in ("widget", "widget-worker", "widget-layer", "native-invoke", "widget-settings"):
                     self.assertIn(f"files/tools/pp-data-overlays/{module}.js", members)
 
             tool_dir = store / tool["path"]
@@ -239,7 +251,7 @@ class StorePackageTest(unittest.TestCase):
             (shadow / pack_name).write_bytes(b"stale private catalog")
             build_command = [sys.executable, str(shadow / "tools/pp-data-overlays/build.py"), "--out", str(artifacts)]
             subprocess.run(build_command, check=True, capture_output=True, text=True)
-            app, companion = read_json(artifacts / "catalog.json")["components"]
+            app, companion, diagnostics = read_json(artifacts / "catalog.json")["components"]
             archive_path = artifacts / app["artifact"]["name"]
             with tarfile.open(archive_path, "r:gz") as archive:
                 baseline = {member.name: hashlib.sha256(archive.extractfile(member).read()).digest()
@@ -248,8 +260,9 @@ class StorePackageTest(unittest.TestCase):
 
             subprocess.run(build_command + ["--repo-out", str(store), "--fault-catalog", str(tables)],
                            check=True, capture_output=True, text=True)
-            bundled_app, bundled_tool = read_json(artifacts / "catalog.json")["components"]
+            bundled_app, bundled_tool, bundled_reader = read_json(artifacts / "catalog.json")["components"]
             self.assertEqual(bundled_tool, companion)
+            self.assertEqual(bundled_reader, diagnostics)
             self.assertEqual(bundled_app["id"], app["id"])
             self.assertEqual(bundled_app["requires"], app["requires"])
             staged = store / "apps" / app["id"] / bundled_app["artifact"]["name"]

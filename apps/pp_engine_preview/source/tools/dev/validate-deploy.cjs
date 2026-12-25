@@ -29,6 +29,7 @@ function validate(deployFile, output) {
     assert.deepEqual(components.map(({ id, kind }) => [id, kind]), [
         ['pp_engine_preview', 'app'],
         ['pp-data-overlays', 'tool'],
+        ['pp-data-diagnostics', 'tool'],
     ]);
     const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'pp-data-archive-check-'));
     try {

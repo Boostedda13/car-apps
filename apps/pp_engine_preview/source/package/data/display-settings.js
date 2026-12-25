@@ -49,6 +49,7 @@ class DisplaySettings {
         this.units = saved.units === 'sae' || saved.units === 'metric' ? saved.units : undefined;
         this.language = saved.language === 'es' ? 'es' : 'en';
         this.diagnosticsEnabled = saved.diagnosticsEnabled === undefined || saved.diagnosticsEnabled === true;
+        this.backgroundDiagnostics = saved.backgroundDiagnostics === undefined || saved.backgroundDiagnostics === true;
         this.mhdStrip = saved.mhdStrip === true;
         this.shiftPointEncouragement = saved.shiftPointEncouragement === true;
         this.shiftDestination = validShiftDestination(saved.shiftDestination) ? saved.shiftDestination : 'head-unit';
@@ -62,6 +63,7 @@ class DisplaySettings {
     saved() {
         return { scales: this.scales, thresholds: this.thresholds, units: this.units, mhdStrip: this.mhdStrip,
             diagnosticsEnabled: this.diagnosticsEnabled,
+            backgroundDiagnostics: this.backgroundDiagnostics,
             language: this.language, shiftPointEncouragement: this.shiftPointEncouragement, shiftDestination: this.shiftDestination,
             shiftStartRpm: this.shiftStartRpm, shiftOptimalRpm: this.shiftOptimalRpm };
     }
@@ -125,6 +127,10 @@ class DisplaySettings {
             this.diagnosticsEnabled = !this.diagnosticsEnabled;
             return true;
         }
+        if (id === 'settings:background-diagnostics') {
+            this.backgroundDiagnostics = !this.backgroundDiagnostics;
+            return true;
+        }
         if (id === 'settings:mhd') {
             this.mhdStrip = !this.mhdStrip;
             return true;
@@ -186,6 +192,7 @@ class DisplaySettings {
         });
         const ordered = cards.filter(({ limits }) => limits.length).concat(cards.filter(({ limits }) => !limits.length));
         const view = { sae: this.sae, cards: ordered, diagnosticsEnabled: this.diagnosticsEnabled,
+            backgroundDiagnostics: this.backgroundDiagnostics,
             mhdStrip: this.mhdStrip, shiftPointEncouragement: this.shiftPointEncouragement };
         if (this.shiftPointEncouragement) {
             const canNarrow = this.shiftStartRpm + 1 < this.shiftOptimalRpm;

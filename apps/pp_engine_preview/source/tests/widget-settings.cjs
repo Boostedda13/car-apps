@@ -90,3 +90,31 @@ test('background requires trusted diagnostics permission and no unresolved journ
     f.write(home + '/data/pp-settings-pending.json',{edits:[{keys:['diagnosticsEnabled'],value:false}]});
     assert.equal((await f.read()).diagnosticsEnabled,false);
 });
+
+test('installed metadata accepts one UTF-8 BOM without bypassing validation or spamming the journal', async t => {
+    const f = fixture(t);
+    const warnings = [];
+    t.mock.method(console, 'warn', message => warnings.push(message));
+    for (const name of [registry, pkg]) {
+        const file = f.file(name);
+        fs.writeFileSync(file, '\ufeff' + fs.readFileSync(file, 'utf8'));
+    }
+    assert.equal((await f.read()).diagnosticsEnabled, true);
+    f.write(settings, {diagnosticsEnabled: false});
+    assert.equal((await f.read()).diagnosticsEnabled, false);
+    assert.deepEqual(warnings, []);
+    fs.writeFileSync(f.file(pkg), '\ufeff\ufeff{"private":"do not log"}');
+    for (let i = 0; i < 3; i++) assert.deepEqual(await f.read(), defaults);
+    assert.deepEqual(warnings, ['PP DATA widget profile unavailable at package (invalid JSON)']);
+    fs.writeFileSync(f.file(registry), '\ufeff{"constructor":1,"userId":13001}');
+    assert.deepEqual(await f.read(), defaults);
+    assert.equal(warnings[1], 'PP DATA widget profile unavailable at registry (verification failed)');
+});
+
+test('Widget diagnostics can veto a saved global On but never override global Off', async t => {
+    const f = fixture(t);
+    for (const [global,background,allowed] of [[true,false,false],[false,true,false],[true,true,true],[true,'yes',false]]) {
+        f.write(settings,{diagnosticsEnabled:global,backgroundDiagnostics:background});
+        assert.equal((await f.read()).diagnosticsEnabled,allowed);
+    }
+});

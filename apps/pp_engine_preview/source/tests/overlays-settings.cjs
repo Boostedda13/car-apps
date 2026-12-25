@@ -53,7 +53,7 @@ function state(count) {
 }
 
 function render(language = 'en', name) {
-    const view = overlays.view();
+    const view = Object.assign({}, overlays.view(), {backgroundDiagnostics:true});
     const editing = view.shift && view.shift.editing ? 'edit:overlay:shift:' + view.shift.editing : null;
     grid.update({ page: 'settings', pages: PAGES, language, editing, controlFocus: editing, content: { overlays: view } });
     const targets = grid.targets;
@@ -109,7 +109,7 @@ function checkKnobGroups() {
         const expected = grid.targets.filter((box) => !box.id.startsWith('page:') &&
             (dialAvailable ? !box.adjustment : !box.knobOnly)).map(({ id }) => id);
         assert.deepStrictEqual(new Set(ids), new Set(expected), 'every enabled target has one native focus slot');
-        const groups = ids.map((id) => id.includes(':shift:') ? 2 : id.startsWith('overlay:m-mode:') ? 1 : 0);
+        const groups = ids.map((id) => id.includes(':shift:') || id === 'overlay:widget-diagnostics' ? 2 : id.startsWith('overlay:m-mode:') ? 1 : 0);
         assert.deepStrictEqual([...new Set(groups)], [0, 1, 2]);
         assert.deepStrictEqual(groups, [...groups].sort(), 'rotation finishes each card before entering the next');
     }
@@ -190,7 +190,7 @@ function checkOverview(language, expected, removed, preview) {
         }
     }
     for (const target of grid.targets.filter(({ y }) => y >= cards[0].y)) {
-        const index = target.id.includes(':shift:') ? 2 : target.id.startsWith('overlay:m-mode:') ? 1 : 0;
+        const index = target.id.includes(':shift:') || target.id === 'overlay:widget-diagnostics' ? 2 : target.id.startsWith('overlay:m-mode:') ? 1 : 0;
         assert(insideCard(target.x, target.x + target.w, target.y, target.y + target.h, cards[index]),
             'control outside its own overview card: ' + target.id);
     }

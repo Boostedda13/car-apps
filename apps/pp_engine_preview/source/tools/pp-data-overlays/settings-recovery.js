@@ -16,7 +16,7 @@ const TRASH = ID8 + '/trash';
 const PREINSTALLED = '/usr/lib/oap-mainapp21/preinstalled_apps/';
 const VERSION = /^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$/;
 const STAMP = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(\d{3})Z$/;
-const SETTINGS_KEYS = ['diagnosticsEnabled', 'language', 'units', 'scales', 'thresholds', 'fuelScale', 'mhdStrip', 'shiftPointEncouragement',
+const SETTINGS_KEYS = ['diagnosticsEnabled', 'backgroundDiagnostics', 'language', 'units', 'scales', 'thresholds', 'fuelScale', 'mhdStrip', 'shiftPointEncouragement',
     'shiftDestination', 'shiftStartRpm', 'shiftOptimalRpm'];
 
 const object = (value) => !!value && typeof value === 'object' && !Array.isArray(value);
@@ -94,7 +94,7 @@ function reader(root, rootUid, managerUid, fileUid) {
         });
     }
 
-    function json(file, bin, uid, owners, limit) {
+    function json(file, bin, uid, owners, limit, metadata = false) {
         return regular(file, bin, uid, owners, async (fd, stat) => {
             requireEvidence(stat.size > 0 && stat.size <= limit);
             const buffer = Buffer.alloc(stat.size);
@@ -107,7 +107,9 @@ function reader(root, rootUid, managerUid, fileUid) {
             requireEvidence(statKey(await fstat(fd)) === statKey(stat));
             const text = buffer.toString('utf8');
             requireEvidence(buffer.equals(Buffer.from(text, 'utf8')));
-            return JSON.parse(text, (key, value) => {
+            // Match the registry reader in config.js. Keep PP settings as
+            // strict as the foreground storage reader, including UTF-8 checks.
+            return JSON.parse(metadata ? text.replace(/^\ufeff/, '') : text, (key, value) => {
                 requireEvidence(key !== '__proto__' && key !== 'constructor' && key !== 'prototype');
                 return value;
             });
@@ -141,9 +143,9 @@ function appSettingsReader({ root = '/', rootUid = 0, managerUid = 12201, fileUi
     const io = reader(root, rootUid, managerUid, fileUid);
     const registry = appHome(managerUid) + '/data/apps/' + APP_ID + '.json';
     const authorities = [rootUid, fileUid(managerUid)];
-    const readEntry = (bin) => io.json(bin + registry, bin, managerUid, authorities, 65536);
+    const readEntry = (bin) => io.json(bin + registry, bin, managerUid, authorities, 65536, true);
     const readPackage = (bin, uid) => io.json(bin + appHome(uid) + '/source/package.json', bin, uid,
-        authorities.concat(fileUid(uid)), 65536);
+        authorities.concat(fileUid(uid)), 65536, true);
     const readSettings = (bin, uid) => io.json(bin + appHome(uid) + '/data/pp-settings.json', bin, uid, [fileUid(uid)], 32768);
     return { io, registry, readEntry, readPackage, readSettings };
 }
@@ -152,27 +154,46 @@ function validPackage(pkg) {
     return object(pkg) && pkg.name === APP_ID && typeof pkg.version === 'string' && VERSION.test(pkg.version);
 }
 
+// A selected widget rechecks every five seconds. Report each failure once
+// per service lifetime without disclosing JSON contents, paths or identifiers.
+const profileWarnings = new Set();
+function unavailable(stage, reason) {
+    const issue = stage + ' (' + reason + ')';
+    if (profileWarnings.has(issue)) return;
+    profileWarnings.add(issue);
+    console.warn('PP DATA widget profile unavailable at ' + issue);
+}
+
 async function readCurrentDisplaySettings(options) {
     const { io, readEntry, readPackage, readSettings } = appSettingsReader(options);
+    let stage = 'registry';
     try {
         const entry = await readEntry('');
-        if (!sameApp(entry)) return undefined;
+        if (!sameApp(entry)) return unavailable(stage, 'invalid identity');
         const uid = entry.userId;
+        stage = 'package';
         const pkg = await readPackage('', uid);
-        if (!validPackage(pkg)) return undefined;
+        if (!validPackage(pkg)) return unavailable(stage, 'invalid identity or version');
+        stage = 'settings';
         const doc = await readSettings('', uid);
-        if (!object(doc)) return undefined;
+        if (!object(doc)) return unavailable(stage, 'invalid document');
         // The primary may predate a pending Off edit following a failed write.
-        if (await io.exists(appHome(uid) + '/data/pp-settings-pending.json', uid)) return undefined;
+        stage = 'journal';
+        if (await io.exists(appHome(uid) + '/data/pp-settings-pending.json', uid)) {
+            return unavailable(stage, 'pending edits');
+        }
 
         // An update can replace the registered home while its preferences are being read.
+        stage = 'package recheck';
         const active = await readPackage('', uid);
+        if (!validPackage(active) || active.version !== pkg.version) return unavailable(stage, 'changed');
+        stage = 'registry recheck';
         const current = await readEntry('');
-        if (sameApp(current) && current.userId === uid && validPackage(active) && active.version === pkg.version) return doc;
+        if (!sameApp(current) || current.userId !== uid) return unavailable(stage, 'changed');
+        return doc;
     } catch (error) {
-        // A missing, untrusted or retiring app profile supplies no preferences.
+        return unavailable(stage, error instanceof SyntaxError ? 'invalid JSON' : error.code || 'verification failed');
     }
-    return undefined;
 }
 
 async function recoverDisplaySettings(authorizedUid, options = {}) {
