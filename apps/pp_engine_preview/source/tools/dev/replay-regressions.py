@@ -15,6 +15,7 @@ import xml.etree.ElementTree as ET
 SOURCE = Path(__file__).resolve().parents[2]
 SUITES = {
     "pp-data-overlays": (
+        "performance-widget.cjs", "cluster-widget.cjs", "widget-worker.cjs", "widget-settings.cjs", "widget-live.cjs",
         "seat-led-strip.cjs", "seat-climate.cjs", "seat-fourth-tap.cjs", "seat-draw-commands.cjs",
         "seat-alpha.cjs", "seat-composition.cjs", "seat-iterio-ownership.cjs",
         "overlay-strip-recovery.cjs", "overlays-service-start.cjs", "seat-climate-worker.cjs",
@@ -28,7 +29,7 @@ SUITES = {
         "hmi-visibility.cjs", "display-unit-toggle.cjs", "settings-recovery-client.cjs",
         "settings-recovery.cjs", "settings-toggle-appearance.cjs", "shift-encouragement.cjs",
         "shift-simulation.cjs", "simulate-telemetry.cjs", "tab-controls.cjs",
-        "mhd-feedback.cjs", "mhd-startup.cjs", "performance-widget.cjs", "cluster-widget.cjs",
+        "mhd-feedback.cjs", "mhd-startup.cjs", "widget-forward.cjs",
     ),
 }
 

@@ -10,6 +10,15 @@ const FRAME_COUNT = FRAME_FILES.length;
 const MAX_RPM = 12000;
 const DEFAULT_START = 6000;
 const DEFAULT_OPTIMAL = 7200;
+const SHIFT_DESTINATIONS = ['head-unit', 'dash', 'both'];
+
+function validShiftDestination(value) {
+    return SHIFT_DESTINATIONS.includes(value);
+}
+
+function nextShiftDestination(value) {
+    return SHIFT_DESTINATIONS[(SHIFT_DESTINATIONS.indexOf(value) + 1) % SHIFT_DESTINATIONS.length];
+}
 
 function validRpm(value) {
     return Number.isInteger(value) && value >= 1 && value <= MAX_RPM;
@@ -55,4 +64,5 @@ class ShiftEncouragement {
     }
 }
 
-module.exports = { ShiftEncouragement, frameAtRpm, shiftPoints, validRpm, MAX_RPM, FRAME_COUNT, FRAME_FILES };
+module.exports = { ShiftEncouragement, frameAtRpm, shiftPoints, validShiftDestination, nextShiftDestination,
+    validRpm, MAX_RPM, FRAME_COUNT, FRAME_FILES };

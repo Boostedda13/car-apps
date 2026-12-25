@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const EventEmitter = require('node:events');
-const { createWidget } = require('../package/renderer/cluster-widget');
+const { createWidget } = require('../tools/pp-data-overlays/widget-layer');
 function mock() {
     const c = new EventEmitter();
     return Object.assign(c, {
@@ -14,12 +14,12 @@ function mock() {
     });
 }
 
-test('Engine offers only the selectable PP widget, draws on selection, caps rate and clears parked pixels', () => {
+test('Companion offers only the selectable PP widget, draws on selection, caps rate and clears parked pixels', () => {
     const c = mock();
     let time = 0;
     const widget = createWidget(() => c, undefined, () => time);
     widget.update({boost: 0});
-    assert.deepEqual(c.layers.map(l => [l.target,l.remember,l.prewarm]), [['ppdata',0,1]]);
+    assert.deepEqual(c.layers.map(l => [l.target,l.remember,l.prewarm]), [['ppdata',1,1]]);
     c.emit('target','map','shown');
     widget.update({boost: 1});
     assert.equal(c.frames.length,0);
@@ -58,4 +58,32 @@ test('Reconnect drops cached telemetry and needs a new selection, missing target
     c.emit('ready');
     assert.ok(c.closed);
     assert.equal(c.layers.length,2);
+});
+
+test('All eight original images render centered and return immediately to gauges', async t => {
+    const art = require('../package/renderer/shift-artwork').createShiftArtwork();
+    const c = mock();
+    const layer = createWidget(() => c);
+    t.after(() => { art.close(); layer.close(); });
+    layer.offer();
+    c.emit('target', 'ppdata', 'shown');
+    const output = Buffer.alloc(600 * 440 * 4);
+    for (let i = 0; i < 8; i++) {
+        await art.load(i);
+        const picture = art.picture(i);
+        layer.update({}, picture);
+        const frame = c.frames[i];
+        let offset = 0;
+        for (const r of frame.rects || [{y:0,h:440}]) {
+            const end = offset + r.h * 2400;
+            frame.bytes.copy(output, r.y * 2400, offset, end);
+            offset = end;
+        }
+        const expected = Buffer.alloc(output.length);
+        for (let y = 0; y < 384; y++)
+            picture.data.copy(expected, ((28 + y) * 600 + 108) * 4, y * 1536, (y+1)*1536);
+        assert.ok(output.equals(expected));
+    }
+    layer.update({boost: 1});
+    assert.equal(c.frames.length, 9);
 });

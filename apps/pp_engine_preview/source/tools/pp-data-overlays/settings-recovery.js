@@ -16,7 +16,8 @@ const TRASH = ID8 + '/trash';
 const PREINSTALLED = '/usr/lib/oap-mainapp21/preinstalled_apps/';
 const VERSION = /^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$/;
 const STAMP = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(\d{3})Z$/;
-const SETTINGS_KEYS = ['language', 'units', 'scales', 'thresholds', 'fuelScale', 'mhdStrip', 'shiftPointEncouragement'];
+const SETTINGS_KEYS = ['language', 'units', 'scales', 'thresholds', 'fuelScale', 'mhdStrip', 'shiftPointEncouragement',
+    'shiftDestination', 'shiftStartRpm', 'shiftOptimalRpm'];
 
 const object = (value) => !!value && typeof value === 'object' && !Array.isArray(value);
 const appUid = (uid) => Number.isInteger(uid) && uid >= 12202 && uid < 65534;
@@ -136,16 +137,47 @@ function reader(root, rootUid, managerUid, fileUid) {
 
 // No path or identity comes from the socket request. The optional parameters adapt
 // Linux paths and ownership to an isolated, unprivileged test filesystem.
-async function recoverDisplaySettings(authorizedUid, options = {}) {
-    if (!appUid(authorizedUid)) return none();
-    const { root = '/', rootUid = 0, managerUid = 12201, fileUid = (uid) => uid } = options;
+function appSettingsReader({ root = '/', rootUid = 0, managerUid = 12201, fileUid = (uid) => uid } = {}) {
     const io = reader(root, rootUid, managerUid, fileUid);
     const registry = appHome(managerUid) + '/data/apps/' + APP_ID + '.json';
     const authorities = [rootUid, fileUid(managerUid)];
-    const local = appHome(authorizedUid) + '/data/pp-settings.json';
     const readEntry = (bin) => io.json(bin + registry, bin, managerUid, authorities, 65536);
     const readPackage = (bin, uid) => io.json(bin + appHome(uid) + '/source/package.json', bin, uid,
         authorities.concat(fileUid(uid)), 65536);
+    const readSettings = (bin, uid) => io.json(bin + appHome(uid) + '/data/pp-settings.json', bin, uid, [fileUid(uid)], 32768);
+    return { io, registry, readEntry, readPackage, readSettings };
+}
+
+function validPackage(pkg) {
+    return object(pkg) && pkg.name === APP_ID && typeof pkg.version === 'string' && VERSION.test(pkg.version);
+}
+
+async function readCurrentDisplaySettings(options) {
+    const { readEntry, readPackage, readSettings } = appSettingsReader(options);
+    try {
+        const entry = await readEntry('');
+        if (!sameApp(entry)) return undefined;
+        const uid = entry.userId;
+        const pkg = await readPackage('', uid);
+        if (!validPackage(pkg)) return undefined;
+        const doc = await readSettings('', uid);
+        if (!object(doc)) return undefined;
+
+        // An update can replace the registered home while its preferences are being read.
+        const active = await readPackage('', uid);
+        const current = await readEntry('');
+        if (sameApp(current) && current.userId === uid && validPackage(active) && active.version === pkg.version) return doc;
+    } catch (error) {
+        // A missing, untrusted or retiring app profile supplies no preferences.
+    }
+    return undefined;
+}
+
+async function recoverDisplaySettings(authorizedUid, options = {}) {
+    if (!appUid(authorizedUid)) return none();
+    const { rootUid = 0 } = options;
+    const { io, registry, readEntry, readPackage, readSettings } = appSettingsReader(options);
+    const local = appHome(authorizedUid) + '/data/pp-settings.json';
     const optional = (error) => { if (error.code !== 'ENOENT') throw error; };
     const record = (name) => io.json(ID8 + '/' + name, '', null, [rootUid], 256 * 1024).catch(optional);
     const fileStat = (path) => io.regular(path, '', null, [rootUid], (fd, stat) => stat);
@@ -158,7 +190,7 @@ async function recoverDisplaySettings(authorizedUid, options = {}) {
         const entry = await readEntry('');
         requireEvidence(sameApp(entry) && entry.userId === authorizedUid);
         const pkg = await readPackage('', authorizedUid);
-        requireEvidence(object(pkg) && pkg.name === APP_ID && typeof pkg.version === 'string' && VERSION.test(pkg.version));
+        requireEvidence(validPackage(pkg));
         liveReady = true;
         if (await io.exists(local, authorizedUid)) return none();
 
@@ -218,7 +250,7 @@ async function recoverDisplaySettings(authorizedUid, options = {}) {
         requireEvidence(object(source) && source.name === APP_ID && older(source.version, pkg.version) &&
             (previous ? source.version === previous : log.includes(archive(source.version))));
         if (!previous) await io.regular(bin + archive(source.version), bin, null, [rootUid], () => true);
-        const doc = await io.json(bin + appHome(uid) + '/data/pp-settings.json', bin, uid, [fileUid(uid)], 32768);
+        const doc = await readSettings(bin, uid);
         requireEvidence(object(doc) && SETTINGS_KEYS.some((key) => Object.prototype.hasOwnProperty.call(doc, key)));
 
         // Check identity and placement again after the reads. The app also performs a
@@ -236,4 +268,4 @@ async function recoverDisplaySettings(authorizedUid, options = {}) {
     }
 }
 
-module.exports = { recoverDisplaySettings };
+module.exports = { recoverDisplaySettings, readCurrentDisplaySettings };

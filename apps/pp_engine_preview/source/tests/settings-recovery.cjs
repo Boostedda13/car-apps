@@ -163,6 +163,22 @@ test('a shift RPM edit survives restart and merges with the other recovered RPM 
     }
 });
 
+test('a shift destination edit survives a queued settings restore without replacing saved RPM thresholds', (t) => {
+    const { file, open, read } = fixture(t);
+    const first = open();
+    first.action('settings:shift-point-encouragement');
+    assert.equal(first.action('shift:destination'), true);
+    assert.equal(fs.existsSync(file), false);
+
+    const restored = open();
+    assert.equal(restored.display.shiftDestination, 'dash');
+    const previous = { ...preferences(), shiftDestination: 'both', shiftStartRpm: 6250, shiftOptimalRpm: 7600 };
+    assert.equal(restored.restoreSettings(previous), true);
+    assert.deepEqual(read(), { ...previous, shiftDestination: 'dash' });
+    assert.equal(restored.display.shiftOnHeadUnit, false);
+    assert.deepEqual([restored.display.shiftStartRpm, restored.display.shiftOptimalRpm], [6250, 7600]);
+});
+
 test('first install saves queued edits once the companion confirms it has no backup', (t) => {
     const { file, open, read } = fixture(t);
     const features = open();

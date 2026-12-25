@@ -27,6 +27,7 @@ const OPTIONAL_EGS_GEAR = Object.assign({ optional: true }, EGS_GEAR);
 const SHIFT_RPM_REQUEST = Object.assign(obd(0x0c, 5000), { optional: true, successInterval: 1500 });
 const finite = Number.isFinite;
 const DISPLAY_TOGGLES = { spanish: 'language', mhd: 'mhdStrip', 'shift-point-encouragement': 'shiftPointEncouragement' };
+const SHIFT_FIELDS = { start: 'shiftStartRpm', optimal: 'shiftOptimalRpm', destination: 'shiftDestination' };
 const n = (value, unit, digits) => finite(value) ? value.toFixed(digits || 0) + (unit ? ' ' + unit : '') : '—';
 const text = (value) => value === undefined || value === null ? '—' : String(value);
 const u16 = (data, index) => data && data.length > index + 1 ? data[index] * 256 + data[index + 1] : undefined;
@@ -148,7 +149,7 @@ class Features {
             const field = key === 'units' ? 'units' : DISPLAY_TOGGLES[control];
             store.edit([field], this.display[field]);
         } else if (key === 'shift') {
-            const field = control === 'start' ? 'shiftStartRpm' : 'shiftOptimalRpm';
+            const field = SHIFT_FIELDS[control];
             store.edit([field], this.display[field]);
         } else if (control === 'alarm' || control === 'warn') {
             const limit = this.display.thresholds[key];
@@ -475,7 +476,7 @@ class Features {
 
     update(values, raw, now, shiftState) {
         const motion = this.page === 'engine' ? this.motion(raw, now) : undefined;
-        const useMeasuredRpm = motion && shiftState && !this.simulate && this.display.shiftPointEncouragement;
+        const useMeasuredRpm = motion && shiftState && !this.simulate && this.display.shiftOnHeadUnit;
         const rpmRequest = useMeasuredRpm && shiftState.rpm == null && shiftState.at - shiftState.since >= 500 &&
             this.diagnostics.hasRequested(ENGINE_READS[1]) ? SHIFT_RPM_REQUEST : null;
         const gearRequest = motion ? this.engineGearRequest(liveGear(raw, motion.speed), now) : undefined;

@@ -31,6 +31,8 @@ def payload(file):
 
 
 def pack(file, entries):
+    if any(name.lower().endswith((".tgz", ".tar.gz", ".tar", ".zip")) for name in entries):
+        raise ValueError("Nested release archives are forbidden")
     with file.open("wb") as raw, gzip.GzipFile(filename="", fileobj=raw, mode="wb", mtime=0) as compressed:
         with tarfile.open(fileobj=compressed, mode="w", format=tarfile.USTAR_FORMAT) as archive:
             for name, (data, mode) in sorted(entries.items()):
@@ -93,6 +95,8 @@ def stage_repo(out, app_component, tool, release):
     """Stage files for the personal Store's existing main-branch source."""
     app_id = app_component["id"]
     app = out / "apps" / app_id
+    if any(p.name != app_component["artifact"]["name"] for p in app.glob("*.tgz")):
+        raise ValueError("Old app archive in Store staging. Use a fresh output directory.")
     app.mkdir(parents=True, exist_ok=True)
     metadata = {key: app_component[key] for key in
                 ("id", "version", "title", "description", "mguHmi", "requires")}

@@ -1,6 +1,6 @@
 # PP DATA development
 
-The personal Store serves PP DATA `0.2.59` with PP DATA Overlays `0.1.29`. In MGU Store, add the full source URL `https://github.com/Boostedda13/PP-ID8-APPS/tree/main` and install PP DATA. The Store installs the companion as a dependency. [Personal Store](https://github.com/Boostedda13/PP-ID8-APPS/tree/main)
+The personal Store serves PP DATA `0.2.60` with PP DATA Overlays `0.1.30`. In MGU Store, add the full source URL `https://github.com/Boostedda13/PP-ID8-APPS/tree/main` and install PP DATA. The Store installs the companion as a dependency. [Personal Store](https://github.com/Boostedda13/PP-ID8-APPS/tree/main)
 
 Development source, tests, and notes live on `main` in `Boostedda13/car-apps`, under `apps/pp_engine_preview/source`. Change the source there and use the separate Store repository for installable packages.
 
@@ -12,7 +12,11 @@ Development source, tests, and notes live on `main` in `Boostedda13/car-apps`, u
 
 ## PP DATA cluster widget test
 
-When installing or updating Overlays, MGU Store shows **Restart pending** on the companion if Cluster Renderer has not confirmed loading the PP DATA widget registration. While parked, use **MGU Store → Settings → Restart head unit** once if prompted. The update never requests an automatic reboot. If the registration is already loaded, proceed directly. Open **PP DATA → Engine** and leave it visible. In the instrument cluster's widget or content menu, use the steering-wheel controls to select **PP DATA**. Try ROAD first. Pick the BMW map again to switch back. The widget only appears while Engine is active with simulation off. BMW controls availability in each layout.
+When installing or updating Overlays, MGU Store shows **Restart pending** on the companion if Cluster Renderer has not confirmed loading the PP DATA widget registration. While parked, use **MGU Store → Settings → Restart head unit** once if prompted. The update never requests an automatic reboot. If the registration is already loaded, proceed directly. While parked, try ROAD and use the steering-wheel content selector to choose **PP DATA**. Switch back by choosing Maps. BMW controls availability by layout.
+
+Overlays owns the PP TUNED widget, so the center-screen app can stay closed. The reader runs only while the widget is shown. Engine can supply its existing readings. With PP DATA closed and the engine running, the companion can read intake temperature. Without intake readings the lower rows show coolant and outside temperature. No MHD commands run in the widget.
+
+In regular Settings, enable **Shift Encouragement** and press **Shift images** to cycle **Head unit** (default), **Dash**, or **Both**. Dash uses the selected PP DATA widget. Allow five seconds for saved changes. Simulate previews the head unit only.
 
 The companion requires **Cluster renderer 0.11.0 or later** from Robert Nisipeanu’s iDrive Apps Store source. Maps on Cluster is unnecessary. The renderer reads the companion's registration at startup. Never manually restart the cluster renderer on iDrive 8.
 

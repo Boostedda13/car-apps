@@ -346,6 +346,7 @@ async function run() {
     const initial = await load(SETTINGS);
     const createClimate = require('./climate');
     const hmi = navigation();
+    const widget = require('./widget').startWidget();
     const clients = new Set();
     let strip;
     let rendererRetry;
@@ -549,6 +550,7 @@ async function run() {
             clearTimeout(deadline);
             previews.close();
             clients.delete(client);
+            widget.leave(client);
         });
         send(client, { state: controller.view() });
         async function command(message) {
@@ -579,7 +581,8 @@ async function run() {
                 try { message = JSON.parse(fragment.slice(0, end)); }
                 catch (error) { client.destroy(); return; }
                 fragment = fragment.slice(end + 1);
-                if (message && message.op === 'previews') previews.replace(message);
+                if (message && message.op === 'engine-widget' && authorizedUid === owner && !stopping) widget.receive(client, message);
+                else if (message && message.op === 'previews') previews.replace(message);
                 else if (pending) { client.destroy(); return; }
                 else command(message);
             }
@@ -631,8 +634,9 @@ async function run() {
     startRenderer();
     climate.start();
     mModeTransport.start();
+    widget.offer();
     // Leave the strip independent of the app. The socket remains root-only until PP DATA is installed.
-    const owners = setInterval(() => { updateOwner(); guardSeatButtons(); }, 5000);
+    const owners = setInterval(() => { updateOwner(); guardSeatButtons(); widget.offer(); }, 5000);
     updateOwner().then(() => controller.catalog()).catch(() => {});
 
     function stop() {
@@ -647,6 +651,7 @@ async function run() {
         hmi.close();
         climate.close();
         mModeTransport.close();
+        widget.close();
         appIcons.close();
         if (strip) strip.close();
         dropIcons(heatIcons);

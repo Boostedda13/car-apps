@@ -44,7 +44,7 @@ test('upgrading an existing PP DATA settings file preserves every saved value th
         assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), expected);
         const relaunched = load();
         assert.deepEqual({ fuelScale: relaunched.flow.k, ...relaunched.display.saved() },
-            { ...expected, shiftStartRpm: 6000, shiftOptimalRpm: 7523 });
+            { ...expected, shiftDestination: 'head-unit', shiftStartRpm: 6000, shiftOptimalRpm: 7523 });
         relaunched.diagnostics.tick = () => {};
         const driving = { since: 10000, rpm: previous.thresholds.rpm.alarm };
         const final = engineFrame(relaunched, 10000, driving).shiftEncouragement;
@@ -69,6 +69,42 @@ function foreground(t, saved) {
 function engineFrame(features, now, state, raw = { stage: 'D', speed: 2560, rpm: 0 }) {
     return features.update(readings(raw, features.page), raw, now, state && { ...state, at: now }).engine;
 }
+
+test('destination persists independently of enablement and gates only the normal head-unit images', (t) => {
+    const features = foreground(t, { shiftStartRpm: 6000, shiftOptimalRpm: 7400 });
+    const file = features.settingsStore.file;
+    const state = { since: 10000, rpm: 6400, stationary: true };
+    assert.deepEqual(engineFrame(features, 10000, state).shiftEncouragement, { frame: 2, rpm: 6400 });
+
+    features.select('settings');
+    assert.equal(features.action('shift:destination'), true);
+    assert.equal(features.action('shift:destination:invalid'), undefined);
+    assert.equal(features.display.shiftOnHeadUnit, false);
+    features.select('engine');
+    assert.equal(engineFrame(features, 10100, state).shiftEncouragement, undefined);
+    features.select('settings');
+    assert.equal(features.action('settings:simulate'), true);
+    features.select('engine');
+    assert.deepEqual(engineFrame(features, 10200, state).shiftEncouragement, { frame: 0 });
+
+    const reopened = new Features(() => {}, path.dirname(file));
+    reopened.diagnostics.tick = () => {};
+    assert.equal(reopened.display.shiftDestination, 'dash');
+    assert.equal(reopened.display.shiftPointEncouragement, true);
+    assert.equal(engineFrame(reopened, 10300, state).shiftEncouragement, undefined);
+    reopened.select('settings');
+    reopened.action('shift:destination');
+    reopened.select('engine');
+    assert.deepEqual(engineFrame(reopened, 10400, state).shiftEncouragement, { frame: 2, rpm: 6400 });
+
+    reopened.select('settings');
+    reopened.action('settings:shift-point-encouragement');
+    assert.equal(reopened.action('shift:destination'), undefined);
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.equal(saved.shiftDestination, 'both');
+    assert.equal(saved.shiftPointEncouragement, false);
+    assert.deepEqual([saved.shiftStartRpm, saved.shiftOptimalRpm], [6000, 7400]);
+});
 
 test('normal pictures immediately follow measured RPM in either direction at any vehicle speed or gear', (t) => {
     const features = foreground(t, { shiftStartRpm: 6000, shiftOptimalRpm: 7400 });

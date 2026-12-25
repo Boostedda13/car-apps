@@ -393,7 +393,7 @@ class EnginePage extends OnlineApp {
         if (this.features) {
             this.features.overlays.suspend();
             this.features.cancelMhdOperation();
-            if (this.features.page === 'engine' && (this.features.display.shiftPointEncouragement || this.features.simulate)) {
+            if (this.features.page === 'engine' && (this.features.display.shiftOnHeadUnit || this.features.simulate)) {
                 this.telemetry.shiftPreviewState(false, Date.now());
                 this.features.shiftEncouragement.reset();
             }
@@ -458,7 +458,7 @@ class EnginePage extends OnlineApp {
         if (this.features) {
             try {
                 const shiftEnabled = this.features.page === 'engine' &&
-                    (this.features.display.shiftPointEncouragement || this.features.simulate);
+                    (this.features.display.shiftOnHeadUnit || this.features.simulate);
                 const shiftState = shiftEnabled ? this.telemetry.shiftPreviewState(
                     this.isActive() && !this.focusTimer && renderer && renderer.ready && renderer.visible, Date.now()) : null;
                 view = this.features.update(values, raw, now, shiftState);
@@ -473,7 +473,7 @@ class EnginePage extends OnlineApp {
                 catch (error) { this.widgetUnavailable = true; console.warn('PP DATA widget:', error.message); }
             }
             if (this.widget) this.widget.update(view.page === 'engine' && !this.features.simulate &&
-                view.engine && view.engine.widget || null);
+                view.engine && view.engine.widget || false);
         }
         if (this.dashboard && this.dashboard.update(view)) return;
         if (this.painting) return;

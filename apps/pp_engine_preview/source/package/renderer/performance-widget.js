@@ -1,75 +1,146 @@
 'use strict';
 
 const { Canvas, withAlpha } = require('./kit/canvas');
-const { COLOR, FONT, SIZE, METRIC_COLORS } = require('./theme');
+const { COLOR, FONT, METRIC_COLORS } = require('./theme');
 const { translator } = require('../data/language');
 const { displayUnit, formatBoost, toDisplay } = require('../data/units');
 
 const WIDGET_WIDTH = 600;
 const WIDGET_HEIGHT = 440;
+const CENTER = WIDGET_WIDTH / 2;
 const LEFT = 36;
 const RIGHT = WIDGET_WIDTH - LEFT;
-const BOOST_TRACK = { y: 128, height: 24, slant: 7 };
+const BOOST_COLOR = METRIC_COLORS.boost;
+const TRACK = withAlpha(BOOST_COLOR, 0.18);
+const RAIL = withAlpha(BOOST_COLOR, 0.53);
 const DEFAULT_BOOST_MAX = 2.5;
 const MISSING = '—';
 const LABEL = { font: FONT.label };
+const CENTER_LABEL = { font: FONT.label, align: 'center' };
 const RIGHT_LABEL = { font: FONT.label, align: 'right' };
+const CENTER_NUMBER = { font: FONT.number, align: 'center' };
 const RIGHT_VALUE = { font: FONT.value, align: 'right' };
-const TEMPERATURES = [
-    { key: 'oil', label: 'Engine oil', baseline: 243 },
-    { key: 'intake', label: 'Intake air', baseline: 315 },
-    { key: 'heat', label: 'Intake above outside', baseline: 387, difference: true },
-];
 
-function text(canvas, value, x, baseline, size, color, style) {
-    canvas.text(value, x + 2, baseline + 2, size, COLOR.background, style);
-    canvas.text(value, x, baseline, size, color, style);
+const OIL = { key: 'oil', label: 'Engine oil' };
+const INTAKE = { key: 'intake', label: 'Intake air' };
+const HEAT = { key: 'heat', label: 'Intake above outside', difference: true };
+const COOLANT = { key: 'coolant', label: 'Coolant' };
+const OUTSIDE = { key: 'outside', label: 'Outside', color: METRIC_COLORS.heat };
+
+function mirror(points) {
+    return points.map(([x, y]) => [WIDGET_WIDTH - x, y]);
 }
 
-function measurement(canvas, value, unit, baseline, size, color) {
-    const unitWidth = unit ? canvas.textWidth(unit, SIZE.unit, RIGHT_LABEL) + 10 : 0;
-    const valueWidth = canvas.textWidth(value, size, RIGHT_VALUE);
-    const fittedSize = size * Math.min(1, 132 / Math.max(valueWidth, 1));
-    text(canvas, value, RIGHT - unitWidth, baseline, fittedSize, COLOR.text, RIGHT_VALUE);
-    if (unit) text(canvas, unit, RIGHT, baseline, SIZE.unit, color, RIGHT_LABEL);
+// Both wings share one left-to-right scale. The moving edge is clipped to
+// its current segment, so the reading stays continuous between the ticks.
+const leftWing = Array.from({ length: 7 }, (_, index) => {
+    const x = 36 + index * 20;
+    const top = 116 + index * 8;
+    const bottom = 178 + index * 4;
+    return [[x, top], [x + 14, top + 5], [x + 22, bottom + 3], [x + 8, bottom]];
+});
+const rightWing = leftWing.map((segment) => {
+    const [topRight, topLeft, bottomLeft, bottomRight] = mirror(segment);
+    return [topLeft, topRight, bottomRight, bottomLeft];
+}).reverse();
+const segments = leftWing.concat(rightWing);
+const upperRail = [[31, 103], [154, 150], [177, 158]];
+const lowerRail = [[43, 190], [164, 214], [187, 214]];
+const meterRails = [upperRail, lowerRail, mirror(upperRail), mirror(lowerRail)];
+
+function interpolate(a, b, amount) {
+    return [a[0] + (b[0] - a[0]) * amount, a[1] + (b[1] - a[1]) * amount];
 }
 
-function boostBar(canvas, fraction, color) {
-    const { y, height, slant } = BOOST_TRACK;
-    const width = (RIGHT - LEFT - slant - 2) * fraction;
-    if (width < 1) return;
-    const corners = [[LEFT + slant + 1, y + 1], [LEFT + slant + width + 1, y + 1],
-        [LEFT + width + 1, y + height - 1], [LEFT + 1, y + height - 1]];
-    canvas.quad(corners, color);
-    canvas.polyline(corners.concat([corners[0]]), 2, color);
+function drawMeter(canvas, fraction) {
+    const filled = fraction * segments.length;
+    for (const rail of meterRails) canvas.polyline(rail, 2, RAIL);
+    segments.forEach((segment, index) => {
+        const amount = filled - index;
+        canvas.quad(segment, amount >= 1 ? BOOST_COLOR : TRACK);
+        if (amount > 0 && amount < 1) {
+            const [topLeft, topRight, bottomRight, bottomLeft] = segment;
+            canvas.quad([topLeft, interpolate(topLeft, topRight, amount),
+                interpolate(bottomLeft, bottomRight, amount), bottomLeft], BOOST_COLOR);
+        }
+    });
 }
 
-function drawWidget(snapshot) {
-    const values = snapshot || {};
-    const { boost, boostMax, units, language } = values;
-    const canvas = new Canvas(WIDGET_WIDTH, WIDGET_HEIGHT);
-    const sae = units === 'sae';
-    const t = translator(language);
-    const limit = Number.isFinite(boostMax) && boostMax > 0 ? boostMax : DEFAULT_BOOST_MAX;
-    const validBoost = Number.isFinite(boost) && Number.isFinite(toDisplay(boost, 'bar', sae));
-    const barColor = METRIC_COLORS.boost;
-    const [value, unit] = validBoost ? formatBoost(boost, sae).split(' ') : [MISSING, ''];
-    text(canvas, t('Boost'), LEFT, 93, SIZE.gaugeLabel, barColor, LABEL);
-    measurement(canvas, value, unit, 101, SIZE.smallGauge, barColor);
-    boostBar(canvas, 1, COLOR.track);
-    if (validBoost) boostBar(canvas, Math.max(0, Math.min(1, boost / limit)), barColor);
-    text(canvas, '0', LEFT, 184, SIZE.scaleTick, COLOR.text, LABEL);
-    text(canvas, formatBoost(limit, sae), RIGHT, 184, SIZE.scaleTick, COLOR.text, RIGHT_LABEL);
+function fit(canvas, value, size, width, style) {
+    return size * Math.min(1, width / Math.max(1, canvas.textWidth(value, size, style)));
+}
 
-    TEMPERATURES.forEach(({ key, label, baseline, difference }) => {
+function drawWordmark(canvas) {
+    const size = 42;
+    const mark = 'PP';
+    const name = 'TUNED';
+    const gap = 10;
+    const markWidth = canvas.textWidth(mark, size, LABEL);
+    const left = CENTER - (markWidth + gap + canvas.textWidth(name, size, LABEL)) / 2;
+    canvas.text(mark, left, 58, size, COLOR.selected, LABEL);
+    canvas.text(name, left + markWidth + gap, 58, size, COLOR.text, LABEL);
+    const accent = withAlpha(COLOR.selected, 0.72);
+    const end = [[LEFT, 54], [106, 54], [116, 43]];
+    canvas.polyline(end, 2, accent);
+    canvas.polyline(mirror(end), 2, accent);
+}
+
+function drawBoost(canvas, values, t, sae) {
+    const { boost, boostMax } = values;
+    const limit = Number.isFinite(boostMax) && boostMax > 0 && Number.isFinite(toDisplay(boostMax, 'bar', sae))
+        ? boostMax : DEFAULT_BOOST_MAX;
+    const valid = Number.isFinite(boost) && Number.isFinite(toDisplay(boost, 'bar', sae));
+    const reading = valid ? formatBoost(boost, sae).split(' ')[0] : MISSING;
+    drawMeter(canvas, valid ? Math.max(0, Math.min(1, boost / limit)) : 0);
+    canvas.text(t('Boost'), CENTER, 107, 27, BOOST_COLOR, CENTER_LABEL);
+    canvas.text(reading, CENTER, 192, fit(canvas, reading, 100, 216, CENTER_NUMBER), COLOR.text, CENTER_NUMBER);
+    canvas.text(displayUnit('bar', sae), CENTER, 227, 27, BOOST_COLOR, CENTER_LABEL);
+
+    canvas.fillRect(LEFT, 245, RIGHT - LEFT, 1, RAIL);
+    for (const [index, x] of [LEFT, 168, CENTER, 432, RIGHT].entries()) {
+        canvas.fillRect(x - 1, index % 2 ? 243 : 240, 2, index % 2 ? 5 : 10, BOOST_COLOR);
+    }
+    const half = formatBoost(limit / 2, sae).split(' ')[0];
+    const max = formatBoost(limit, sae).split(' ')[0];
+    canvas.text('0', LEFT, 275, 23, COLOR.text, LABEL);
+    canvas.text(half, CENTER, 275, fit(canvas, half, 23, 128, CENTER_LABEL), COLOR.text, CENTER_LABEL);
+    canvas.text(max, RIGHT, 275, fit(canvas, max, 23, 128, RIGHT_LABEL), COLOR.text, RIGHT_LABEL);
+}
+
+function temperatureRows(values) {
+    return [OIL,
+        values.background && !Number.isFinite(values.intake) ? COOLANT : INTAKE,
+        values.background && !Number.isFinite(values.heat) ? OUTSIDE : HEAT];
+}
+
+function drawTemperatures(canvas, values, t, sae) {
+    temperatureRows(values).forEach(({ key, label, difference, color }, index) => {
         const reading = Number.isFinite(values[key]) ? toDisplay(values[key], '°C', sae, difference) : NaN;
         const valid = Number.isFinite(reading);
-        const color = METRIC_COLORS[key];
-        canvas.fillRect(LEFT, baseline + 20, RIGHT - LEFT, 2, withAlpha(color, 0.45));
-        text(canvas, t(label), LEFT, baseline, SIZE.description, color, LABEL);
-        measurement(canvas, valid ? reading.toFixed(0) : MISSING, valid ? displayUnit('°C', sae) : '', baseline, SIZE.faultCode, color);
+        const accent = color || METRIC_COLORS[key];
+        const baseline = 325 + index * 44;
+        const caption = t(label);
+        const value = valid ? reading.toFixed(0) : MISSING;
+        const unit = displayUnit('°C', sae);
+        const unitWidth = canvas.textWidth(unit, 25, RIGHT_LABEL) + 11;
+        const markerTop = baseline - 23;
+        canvas.quad([[LEFT + 5, markerTop], [LEFT + 11, markerTop],
+            [LEFT + 6, baseline - 1], [LEFT, baseline - 1]], accent);
+        canvas.fillRect(LEFT, baseline + 9, RIGHT - LEFT, 1, withAlpha(accent, 0.33));
+        canvas.text(caption, LEFT + 23, baseline - 3, fit(canvas, caption, 29, 323, LABEL), accent, LABEL);
+        canvas.text(value, RIGHT - unitWidth, baseline, fit(canvas, value, 40, 118, RIGHT_VALUE), COLOR.text, RIGHT_VALUE);
+        if (valid) canvas.text(unit, RIGHT, baseline - 2, 25, accent, RIGHT_LABEL);
     });
+}
 
+function drawWidget(snapshot, canvas = new Canvas(WIDGET_WIDTH, WIDGET_HEIGHT)) {
+    const values = snapshot || {};
+    canvas.d.fill(0);
+    const sae = values.units === 'sae';
+    const t = translator(values.language);
+    drawWordmark(canvas);
+    drawBoost(canvas, values, t, sae);
+    drawTemperatures(canvas, values, t, sae);
     return Buffer.from(canvas.d.buffer, canvas.d.byteOffset, canvas.d.byteLength);
 }
 

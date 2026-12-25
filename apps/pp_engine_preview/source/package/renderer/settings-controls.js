@@ -3,6 +3,7 @@
 const { COLOR, FONT, METRIC_COLORS, PAGE_COLORS, SIZE } = require('./theme');
 
 const CENTER_VALUE = { font: FONT.value, align: 'center' };
+const SHIFT_DESTINATION_LABELS = { 'head-unit': 'Head unit', dash: 'Dash', both: 'Both' };
 
 // Keep the thumb and the state word inside the same track at both control sizes.
 function drawSwitch(canvas, x, centerY, width, thumbRight, accent, label, highlighted = thumbRight) {
@@ -37,6 +38,20 @@ function drawShiftRpm(canvas, targets, x, y, width, field, label, value, control
     drawStepButtons(canvas, targets, x + width - 16, y + 15, field, controls, accent);
 }
 
+function drawShiftDestination(canvas, targets, x, y, selected, t) {
+    const accent = METRIC_COLORS.rpm;
+    const box = { id: 'shift:destination', x, y, w: 592, h: 76 };
+    canvas.roundRect(x, y, box.w, box.h, 12, accent + '16');
+    canvas.strokeRoundRect(x, y, box.w, box.h, 12, 3, accent);
+    canvas.text(t('Shift images'), x + 20, y + 48, SIZE.caption, COLOR.text);
+    canvas.roundRect(x + 286, y + 16, 286, 44, 8, accent + '38');
+    canvas.strokeRoundRect(x + 286, y + 16, 286, 44, 8, 2, accent);
+    canvas.text(t(SHIFT_DESTINATION_LABELS[selected]), x + 418, y + 47, SIZE.caption, COLOR.text, CENTER_VALUE);
+    canvas.polyline([[x + 544, y + 34], [x + 550, y + 28], [x + 556, y + 34]], 2, COLOR.text);
+    canvas.polyline([[x + 544, y + 42], [x + 550, y + 48], [x + 556, y + 42]], 2, COLOR.text);
+    targets.push(box);
+}
+
 function drawPreferenceRows(canvas, targets, x, y, settings, language, t, editing) {
     const width = 708;
     const simulateWidth = 420;
@@ -62,6 +77,9 @@ function drawPreferenceRows(canvas, targets, x, y, settings, language, t, editin
             settings.shiftOptimalRpm, settings.shiftRpmControls.optimal);
     }
     row(x, y + step, width, 'settings:mhd', 'MHD strip', settings.mhdStrip, METRIC_COLORS.speed);
+    if (settings.shiftPointEncouragement) {
+        drawShiftDestination(canvas, targets, x + width + gap, y + step, settings.shiftDestination, t);
+    }
     row(x, y + 2 * step, width, 'settings:spanish', 'Español', language === 'es', METRIC_COLORS.intake);
     row(x, y + 3 * step, width, 'units:toggle', 'Display units', settings.sae, PAGE_COLORS.settings, settings.sae ? 'SAE' : 'Metric');
     y += 4 * step + 12;

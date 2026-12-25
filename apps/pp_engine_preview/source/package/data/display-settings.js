@@ -1,7 +1,7 @@
 'use strict';
 
 const { displayUnit, toDisplay, fromDisplay, formatBoost } = require('./units');
-const { MAX_RPM, shiftPoints } = require('./shift-encouragement');
+const { MAX_RPM, shiftPoints, validShiftDestination, nextShiftDestination } = require('./shift-encouragement');
 
 // [label, native unit, default max, min, max, Metric hold step, SAE hold step]
 const SCALES = {
@@ -50,15 +50,17 @@ class DisplaySettings {
         this.language = saved.language === 'es' ? 'es' : 'en';
         this.mhdStrip = saved.mhdStrip === true;
         this.shiftPointEncouragement = saved.shiftPointEncouragement === true;
+        this.shiftDestination = validShiftDestination(saved.shiftDestination) ? saved.shiftDestination : 'head-unit';
         Object.assign(this, shiftPoints(saved, this.thresholdValue('rpm', 'alarm')));
         this.sae = this.units === 'sae';
     }
 
     get override() { return this.units === undefined ? undefined : this.units === 'sae'; }
+    get shiftOnHeadUnit() { return this.shiftPointEncouragement && this.shiftDestination !== 'dash'; }
 
     saved() {
         return { scales: this.scales, thresholds: this.thresholds, units: this.units, mhdStrip: this.mhdStrip,
-            language: this.language, shiftPointEncouragement: this.shiftPointEncouragement,
+            language: this.language, shiftPointEncouragement: this.shiftPointEncouragement, shiftDestination: this.shiftDestination,
             shiftStartRpm: this.shiftStartRpm, shiftOptimalRpm: this.shiftOptimalRpm };
     }
 
@@ -126,6 +128,10 @@ class DisplaySettings {
             return true;
         }
         const [key, control, direction] = id.split(':');
+        if (id === 'shift:destination' && this.shiftPointEncouragement) {
+            this.shiftDestination = nextShiftDestination(this.shiftDestination);
+            return true;
+        }
         if (key === 'shift' && this.shiftPointEncouragement && (control === 'start' || control === 'optimal') &&
             (direction === '+' || direction === '-')) {
             const start = control === 'start';
@@ -176,6 +182,7 @@ class DisplaySettings {
         const view = { sae: this.sae, cards: ordered, mhdStrip: this.mhdStrip, shiftPointEncouragement: this.shiftPointEncouragement };
         if (this.shiftPointEncouragement) {
             const canNarrow = this.shiftStartRpm + 1 < this.shiftOptimalRpm;
+            view.shiftDestination = this.shiftDestination;
             view.shiftStartRpm = this.shiftStartRpm;
             view.shiftOptimalRpm = this.shiftOptimalRpm;
             view.shiftRpmControls = {

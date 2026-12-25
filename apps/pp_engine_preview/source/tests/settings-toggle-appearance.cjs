@@ -186,7 +186,7 @@ test('five-digit shift RPM settings fit in both languages with complete controll
         const t = translator(language);
         for (const [w, h] of [[2880, 960], [1920, 720], [1280, 480]]) {
             const scene = snapshot(language, true, 'edit:shift:optimal', Math.min(w / SCREEN.w, h / SCREEN.h),
-                { shiftStartRpm: 10000, shiftOptimalRpm: 11999 });
+                { shiftStartRpm: 10000, shiftOptimalRpm: 11999, shiftDestination: 'dash' });
             const toggle = target(scene, 'settings:shift-point-encouragement');
             const mhd = target(scene, 'settings:mhd');
             for (const [field, label, value] of [['start', 'Start RPM', '10000'], ['optimal', 'Optimal shift point RPM', '11999']]) {
@@ -204,6 +204,12 @@ test('five-digit shift RPM settings fit in both languages with complete controll
                     assert(within({ x: 0, y: APP.y, w: SCREEN.w, h: APP.h }, step));
                 }
             }
+            const destination = target(scene, 'shift:destination');
+            assert(within({ x: 0, y: APP.y, w: SCREEN.w, h: APP.h }, destination));
+            assert(destination.x > mhd.x + mhd.w && destination.y === mhd.y);
+            const destinationLabel = caption(scene, destination, t('Shift images'));
+            const destinationValue = caption(scene, destination, t('Dash'));
+            assert(destinationLabel && destinationValue && destinationLabel.left + destinationLabel.w < destinationValue.left);
             const controls = scene.targets.filter((item) => !item.id.startsWith('page:'));
             for (const filtered of [controls.filter((item) => !item.knobOnly), controls.filter((item) => !item.adjustment)]) {
                 assert(filtered.length <= MAX_CONTROLS && filtered.some((item) => item.id.startsWith('torque:') || item.id === 'edit:torque'));

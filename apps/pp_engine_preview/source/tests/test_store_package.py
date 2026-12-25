@@ -174,8 +174,12 @@ class StorePackageTest(unittest.TestCase):
                 self.assertIn("files/tools/pp-data-overlays/shift-renderer.js", members)
                 self.assertIn("files/tools/pp-data-overlays/shift-worker.js", members)
                 self.assertEqual(archive.extractfile("files/" + packed_icon).read(), icon)
-                self.assertFalse(any("/kit/fonts/" in name for name in members))
-                self.assertFalse(any("/shift-artwork" in name for name in members))
+                for font in ("label.json", "num.json", "value.json", "NOTICE"):
+                    self.assertIn("files/package/renderer/kit/fonts/" + font, members)
+                self.assertEqual({name for name in members if "/shift-artwork/" in name},
+                                 {f"files/package/renderer/shift-artwork/{i}.rgba.gz" for i in range(1, 9)})
+                for module in ("widget", "widget-worker", "widget-layer", "widget-intake", "widget-settings"):
+                    self.assertIn(f"files/tools/pp-data-overlays/{module}.js", members)
 
             tool_dir = store / tool["path"]
             staged_tool = read_json(tool_dir / "component.json")
@@ -189,6 +193,18 @@ class StorePackageTest(unittest.TestCase):
                 self.assertEqual((tool_dir / entry["path"]).read_bytes(), (TOOL / entry["from"]).read_bytes())
             for entry in staged_tool["files"] + staged_tool["units"] + staged_tool["dropins"]:
                 self.assertGreater((tool_dir / entry["from"]).stat().st_size, 0)
+
+    def test_no_old_or_nested_releases(self):
+        builder = runpy.run_path(str(TOOL / "build.py"))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with self.assertRaisesRegex(ValueError, "Nested release"):
+                builder["pack"](root / "new.tgz", {"package/old.tgz": (b"", 0o644)})
+            app = root / "apps/pp_engine_preview"
+            app.mkdir(parents=True)
+            (app / "old.tgz").touch()
+            with self.assertRaisesRegex(ValueError, "Old app archive"):
+                builder["stage_repo"](root, {"id":"pp_engine_preview", "artifact":{"name":"new.tgz"}}, {}, root)
 
     def test_explicit_catalog_build_only_adds_data_to_pp_app(self):
         pack_name = "package/data/fault-catalog.pack"

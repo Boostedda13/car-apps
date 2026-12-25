@@ -186,6 +186,16 @@ test('regular Settings switches units and opens Overlays by touch and iDrive pre
     assert.deepEqual([...editors.keys()].slice(0, 5), [TOGGLE, SIMULATE, 'edit:shift:start', 'edit:shift:optimal', 'settings:mhd']);
     assert.deepEqual([...knobSlots(false).keys()].slice(0, 7),
         [TOGGLE, SIMULATE, 'shift:start:-', 'shift:start:+', 'shift:optimal:-', 'shift:optimal:+', 'settings:mhd']);
+    const destination = 'shift:destination';
+    assert.equal([...editors.keys()][5], destination);
+    assert.equal([...knobSlots(false).keys()][7], destination);
+    toggleBox(destination);
+    tap(destination);
+    assert.equal(features.display.shiftDestination, 'dash');
+    press(destination);
+    assert.equal(features.display.shiftDestination, 'both');
+    press(destination);
+    assert.equal(features.display.shiftDestination, 'head-unit');
     const start = features.display.shiftStartRpm;
     const optimal = features.display.shiftOptimalRpm;
     tap('shift:start:+');
