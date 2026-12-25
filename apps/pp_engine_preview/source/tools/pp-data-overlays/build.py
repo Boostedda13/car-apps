@@ -45,7 +45,7 @@ def pack(file, entries):
 def tool_payload(component):
     entries = {}
     manifest = {key: component[key] for key in
-                ("id", "kind", "version", "title", "description", "mguHmi", "requires", "enable", "restart")}
+                ("id", "kind", "version", "title", "description", "mguHmi", "requires", "enable", "restart", "activate")}
     manifest["files"] = []
     for item in component["files"]:
         path = item["path"]

@@ -1,7 +1,7 @@
 {
   "id": "pp-data-overlays",
   "kind": "tool",
-  "version": "0.1.28",
+  "version": "0.1.29",
   "title": "PP DATA Overlays",
   "description": "iDrive 8 cluster widget, shortcuts, heater buttons, shift lights, and M Mode mappings for PP DATA.",
   "mguHmi": ["ID8"],
@@ -12,7 +12,9 @@
     "mgu-deploy": "0.7.11",
     "mgu-render": "0.6.10"
   },
+  "activate": ["node", "tools/pp-data-overlays/activate.js"],
   "files": [
+    { "path": "tools/pp-data-overlays/activate.js", "from": "activate.js", "mode": "0644" },
     { "path": "cluster-render.d/ppdata.conf", "from": "cluster-render.d/ppdata.conf", "mode": "0644" },
     { "path": "tools/pp-data-overlays/app-icons.js", "from": "app-icons.js", "mode": "0644" },
     { "path": "tools/pp-data-overlays/climate-worker.js", "from": "climate-worker.js", "mode": "0644" },

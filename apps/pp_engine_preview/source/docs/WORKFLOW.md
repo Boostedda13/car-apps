@@ -287,6 +287,12 @@ measures the optional installed scanner. The latter two diagnostics report
 unresolved reference rows and return failure for incomplete coverage.
 Vehicle checks still require an actual head unit and responding ECUs.
 
+## Restart warnings
+
+For a change that requires a full head-unit start, ship the Store's restart notice with the affected tool. Its Node 8 `activate` command returns a final JSON line with a `reboot` reason when needed. Preserve the hook in both the branch manifest and packed tool, bump the companion and app dependency together, and verify both the pending and already-loaded paths. Avoid restarting the cluster service directly. App-only releases with unchanged requirements need no new hook.
+
+Cluster Renderer reports the loaded filename, so give any changed widget registration a fresh filename and update the activation check, package test and expected hash together. Remove the superseded file from Store staging. After a firmware reset, follow Store's **Set up** action if tool activation is pending.
+
 ## Build and validate a candidate
 
 Bump one patch version for each changed runtime component, unless the user specifies a different version. Keep the app version aligned in `mgu-app.json`, `package/package.json`, `package/npm-shrinkwrap.json`, and `package/rhmiData/application.json`. Keep the companion version in `tools/pp-data-overlays/component.json`. When the app needs a companion update, bump the app too and set the matching `mguRequires.pp-data-overlays` in `package/package.json`. Artwork shared by both packages is one example. Update live version references when releasing. Keep the released versions and archives for changes limited to tests, developer tools, or documentation.

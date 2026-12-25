@@ -2,7 +2,7 @@
 
 ## Current release and next vehicle check
 
-PP DATA 0.2.58 and Overlays 0.1.28 add a manually selected G87 cluster widget. See [selection instructions](../README.md#pp-data-cluster-widget-test). Confirm the PP DATA entry after a normal full start, the four readings against Engine, ROAD and M clipping, return to Maps and removal on leaving Engine. On-car availability and startup remain unverified.
+PP DATA 0.2.59 and Overlays 0.1.29 request the Store’s native **Restart pending** notice for the companion when the renderer status lacks the exact loaded widget registration. Missing or unreadable status also triggers the precautionary warning. A restart clears the Store marker, so investigate a still-missing widget before restarting again. See [selection instructions](../README.md#pp-data-cluster-widget-test). Confirm the PP DATA entry after a normal full start, the four readings against Engine, ROAD and M clipping, return to Maps and removal on leaving Engine. On-car availability and startup remain unverified.
 
 The companion registers only the ppdata target in cluster-render.d. The app uses the installed Cluster renderer 0.11.0+ client and the Engine snapshot. No separate polling, map takeover, HUD, forced selection or renderer restart. The 600 × 440 transparent image at (820, 220) draws at most four times a second while shown. Missing data stays blank or dashed. If the widget is missing, check the Store for safe mode, versions and the renderer status for ppdata.conf loaded or skipped. Preserve recovery protections.
 
@@ -10,8 +10,8 @@ The companion registers only the ppdata target in cluster-render.d. The app uses
 
 ## Latest offline verification
 
-- All 368 JavaScript cases across 48 source suites and all 10 Python packaging tests passed. The release replay now covers the 17 suites previously omitted. It blocks missing or duplicate suite assignments, skipped cases and mismatches between source and packaged tests. [Release checks](WORKFLOW.md#tests-and-local-screen-preview)
-- All 366 runtime cases passed again against extracted packages, including 151 app cases, 190 companion cases and 25 paired cases. Two additional source cases test developer tools. Fault Codes and Overlays tests check displayed messages alongside enabled controls in English and Spanish.
+- All 369 JavaScript cases across 48 source suites and all 10 Python packaging tests passed. The release replay now covers the 17 suites previously omitted. It blocks missing or duplicate suite assignments, skipped cases and mismatches between source and packaged tests. [Release checks](WORKFLOW.md#tests-and-local-screen-preview)
+- All 367 runtime cases passed again against extracted packages, including 151 app cases, 191 companion cases and 25 paired cases. Two additional source cases test developer tools. Fault Codes and Overlays tests check displayed messages alongside enabled controls in English and Spanish.
 - All 14 installed-launch scenarios passed on each of two deploy versions under Node 8.16.2. With simulated vehicle replies, the dashboard opened Fault Codes, retried a temporary refusal, displayed the confirmed code and kept Clear disabled while moving. [Installed launch test](WORKFLOW.md#verify-idrive-launch)
 
 ## PP DATA 0.2.57 fault scan retries

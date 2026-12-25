@@ -1091,3 +1091,14 @@ test('Settings shows the renderer status the strip reports', async () => {
         }
     } finally { service.stop(); }
 });
+
+test('Store activation requests a restart only when the widget registration is unconfirmed', () => {
+    const { activation } = require('../tools/pp-data-overlays/activate');
+    const path = '/var/opt/pp-data-overlays/current/cluster-render.d/ppdata.conf';
+    assert.deepEqual(activation(() => 'header\ndrop-in loaded ' + path + '\nother'), {});
+    for (const read of [() => '', () => { throw new Error('missing status'); },
+        () => 'drop-in skipped ' + path, () => 'drop-in loaded ' + path + '.old',
+        () => 'drop-in loaded ' + path.replace('pp-data-overlays', 'another-tool')]) {
+        assert.match(activation(read).reboot, /Restart the head unit.*PP DATA/);
+    }
+});

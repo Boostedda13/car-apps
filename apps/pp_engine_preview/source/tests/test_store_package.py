@@ -121,9 +121,16 @@ class StorePackageTest(unittest.TestCase):
                 members = archive.getnames()
                 packed_tool = json.load(archive.extractfile("component.json"))
                 self.assertEqual(packed_tool["requires"], companion["requires"])
+                self.assertEqual(packed_tool["activate"], ["node", "tools/pp-data-overlays/activate.js"])
+                self.assertEqual(archive.extractfile("files/tools/pp-data-overlays/activate.js").read(), (TOOL / "activate.js").read_bytes())
                 widget_path = "cluster-render.d/ppdata.conf"
                 widget_file = archive.getmember("files/" + widget_path)
                 widget = archive.extractfile(widget_file).read()
+                # An older renderer reports only the path it loaded. Reusing the
+                # name for changed bytes would silently suppress the restart warning.
+                self.assertEqual(hashlib.sha256(widget).hexdigest(),
+                                 "8bba7b5cf29f5b864fae4f32a38609f11e7a7d3cfd59080a814b0474a937fd36",
+                                 "Version the widget filename and activation check when registration changes")
                 self.assertEqual(widget_file.mode, 0o644)
                 self.assertEqual(widget_file.uid, 0)
                 self.assertIn({"path": widget_path, "mode": "0644", "sha256": hashlib.sha256(widget).hexdigest()},
@@ -172,6 +179,7 @@ class StorePackageTest(unittest.TestCase):
 
             tool_dir = store / tool["path"]
             staged_tool = read_json(tool_dir / "component.json")
+            self.assertEqual(staged_tool["activate"], packed_tool["activate"])
             self.assertEqual(staged_tool["version"], companion["version"])
             self.assertEqual(staged_tool["requires"], companion["requires"])
             self.assertEqual(staged_tool["dropins"], [{"unit": "mgu-render.service", "name": "pp-data-overlays.conf",
