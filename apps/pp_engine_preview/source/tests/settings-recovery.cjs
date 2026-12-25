@@ -260,54 +260,15 @@ test('an atomic write failure preserves the last complete file and later retries
     assert.equal(restarted.flow.k, saved.fuelScale);
 });
 
-test('Diagnostics defaults on, persists off across restarts and survives unrelated settings edits', t => {
-    const saved = preferences();
-    const { open, read } = fixture(t, saved);
-    const first = open();
-    assert.equal(first.display.diagnosticsEnabled, true);
-    assert.equal(first.action('settings:diagnostics'), true);
-    first.flushSettings();
-    assert.deepEqual(read(), { ...saved, diagnosticsEnabled: false });
-    const second = open();
-    assert.equal(second.display.diagnosticsEnabled, false);
-    second.action('settings:spanish');
-    second.flushSettings();
-    assert.equal(open().display.diagnosticsEnabled, false);
-    assert.equal(second.action('settings:diagnostics'), true);
-    second.flushSettings();
-    assert.equal(open().display.diagnosticsEnabled, true);
-});
-
-test('confirmed fresh install stores a diagnostics preference, queued Off overrides an older backup', t => {
-    const a = fixture(t);
-    assert(a.open().restoreSettings(null));
-    assert.equal(a.read().diagnosticsEnabled,true);
-    const b = fixture(t);
-    const pending = b.open();
-    pending.action('settings:diagnostics');
-    pending.pause();
-    const next = b.open();
-    assert(next.restoreSettings({diagnosticsEnabled:true,language:'es'}));
-    assert.equal(b.read().diagnosticsEnabled,false);
-    assert.equal(next.diagnostics.enabled,false);
-    assert.equal(b.read().language,'es');
-});
-
-test('Background diagnostics is separate from global permission and replays pending Off after recovery', t => {
+test('legacy diagnostic switches cannot control widgets or disable a recovered foreground session', t => {
     const { open, read } = fixture(t);
-    const pending = open();
-    assert.equal(pending.display.backgroundDiagnostics, true);
-    assert(pending.action('settings:background-diagnostics'));
-    pending.pause();
-    const next = open();
-    assert(next.restoreSettings({ diagnosticsEnabled: true, backgroundDiagnostics: true }));
-    assert.equal(read().backgroundDiagnostics, false);
-    assert.equal(next.diagnostics.enabled, true);
-    assert(next.action('settings:diagnostics'));
-    assert(next.action('settings:background-diagnostics'));
-    next.flushSettings();
-    const restored = open();
-    assert.equal(restored.display.backgroundDiagnostics, true);
-    assert.equal(restored.diagnostics.enabled, false);
-    assert.equal(fixture(t, { backgroundDiagnostics: 'true' }).open().display.backgroundDiagnostics, false);
+    const app = open();
+    assert.equal(app.diagnostics.enabled, false);
+    assert(app.restoreSettings({ diagnosticsEnabled:false, backgroundDiagnostics:false, language:'es' }));
+    assert.equal(app.diagnostics.enabled, true);
+    app.select('settings');
+    assert(!app.action('settings:diagnostics'));
+    assert(!app.action('settings:background-diagnostics'));
+    assert.equal(read().language,'es');
+    assert.equal(open().diagnostics.enabled,true);
 });

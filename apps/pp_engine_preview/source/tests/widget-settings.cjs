@@ -11,7 +11,7 @@ const registry = 'var/opt/public/oap/oap_12201/data/apps/pp_engine_preview.json'
 const home = 'var/opt/public/oap/oap_13001';
 const pkg = home + '/source/package.json';
 const settings = home + '/data/pp-settings.json';
-const defaults = { diagnosticsEnabled:false, units: undefined, language: 'en', boostMax: 2.5, shiftDestination: 'head-unit',
+const defaults = { language: 'en', shiftDestination: 'head-unit',
     shiftPointEncouragement: false, shiftStartRpm: 6000, shiftOptimalRpm: 7200 };
 const preferences = { units: 'sae', language: 'es', scales: { boost: 3.15, rpm: 9500 }, mhdStrip: true,
     shiftDestination: 'both', shiftPointEncouragement: true, shiftStartRpm: 6400, shiftOptimalRpm: 7800 };
@@ -33,13 +33,13 @@ function fixture(t) {
 
 test('reads only the widget display preferences and follows the current saved file', async (t) => {
     const f = fixture(t);
-    assert.deepEqual(await f.read(), { ...defaults, diagnosticsEnabled:true, units: 'sae', language: 'es', boostMax: 3.15,
+    assert.deepEqual(await f.read(), { ...defaults, language: 'es',
         shiftDestination: 'both', shiftPointEncouragement: true, shiftStartRpm: 6400, shiftOptimalRpm: 7800 });
     f.write(settings + '.tmp', { units: 'metric', language: 'en', scales: { boost: 5 }, shiftDestination: 'dash' });
     fs.renameSync(f.file(settings + '.tmp'), f.file(settings));
-    assert.deepEqual(await f.read(), { ...defaults, diagnosticsEnabled:true, units: 'metric', boostMax: 5, shiftDestination: 'dash' });
+    assert.deepEqual(await f.read(), { ...defaults, shiftDestination: 'dash' });
     f.write(settings, { scales: { boost: 0.5, rpm: 9500 }, shiftPointEncouragement: true });
-    assert.deepEqual(await f.read(), { ...defaults, diagnosticsEnabled:true, boostMax: 0.5, shiftPointEncouragement: true, shiftOptimalRpm: 8550 });
+    assert.deepEqual(await f.read(), { ...defaults, shiftPointEncouragement: true, shiftOptimalRpm: 8550 });
 });
 
 test('defaults handle unavailable settings and invalid preference values', async (t) => {
@@ -47,7 +47,7 @@ test('defaults handle unavailable settings and invalid preference values', async
     for (const bad of ['3.5', 0.49, 5.01, null]) {
         f.write(settings, { units: 'auto', language: 'fr', scales: { boost: bad }, shiftDestination: 'anywhere',
             shiftStartRpm: 9500, shiftOptimalRpm: 6000 });
-        assert.deepEqual(await f.read(), { ...defaults, diagnosticsEnabled:true });
+        assert.deepEqual(await f.read(), defaults);
     }
     f.write(settings, { ...preferences, unrelated: 'x'.repeat(32768) });
     assert.deepEqual(await f.read(), defaults);
@@ -78,17 +78,10 @@ test('rejects unexpected app identities and linked or writable settings paths', 
     assert.deepEqual(await f.read(), defaults);
 });
 
-test('background requires trusted diagnostics permission and no unresolved journal', async t => {
-    const f = fixture(t);
-    assert.equal((await f.read()).diagnosticsEnabled,true);
-    for (const value of [false,null,'yes',1]) {
-        f.write(settings,{diagnosticsEnabled:value});
-        assert.equal((await f.read()).diagnosticsEnabled,false);
-    }
-    f.write(settings,{diagnosticsEnabled:true});
-    assert.equal((await f.read()).diagnosticsEnabled,true);
-    f.write(home + '/data/pp-settings-pending.json',{edits:[{keys:['diagnosticsEnabled'],value:false}]});
-    assert.equal((await f.read()).diagnosticsEnabled,false);
+test('pending journals suppress optional display preferences without supplying permission',async t=>{
+    const f=fixture(t);
+    f.write(home + '/data/pp-settings-pending.json',{edits:[]});
+    assert.deepEqual(await f.read(),defaults);
 });
 
 test('installed metadata accepts one UTF-8 BOM without bypassing validation or spamming the journal', async t => {
@@ -99,9 +92,9 @@ test('installed metadata accepts one UTF-8 BOM without bypassing validation or s
         const file = f.file(name);
         fs.writeFileSync(file, '\ufeff' + fs.readFileSync(file, 'utf8'));
     }
-    assert.equal((await f.read()).diagnosticsEnabled, true);
+    assert.equal((await f.read()).language, 'es');
     f.write(settings, {diagnosticsEnabled: false});
-    assert.equal((await f.read()).diagnosticsEnabled, false);
+    assert.deepEqual(await f.read(),defaults);
     assert.deepEqual(warnings, []);
     fs.writeFileSync(f.file(pkg), '\ufeff\ufeff{"private":"do not log"}');
     for (let i = 0; i < 3; i++) assert.deepEqual(await f.read(), defaults);
@@ -109,14 +102,6 @@ test('installed metadata accepts one UTF-8 BOM without bypassing validation or s
     fs.writeFileSync(f.file(registry), '\ufeff{"constructor":1,"userId":13001}');
     assert.deepEqual(await f.read(), defaults);
     assert.equal(warnings[1], 'PP DATA widget profile unavailable at registry (verification failed)');
-});
-
-test('Widget diagnostics can veto a saved global On but never override global Off', async t => {
-    const f = fixture(t);
-    for (const [global,background,allowed] of [[true,false,false],[false,true,false],[true,true,true],[true,'yes',false]]) {
-        f.write(settings,{diagnosticsEnabled:global,backgroundDiagnostics:background});
-        assert.equal((await f.read()).diagnosticsEnabled,allowed);
-    }
 });
 
 test('installed diagnostic configuration is pinned to the registered PP DATA home and service',async t=>{
@@ -131,8 +116,6 @@ test('installed diagnostic configuration is pinned to the registered PP DATA hom
     assert.deepEqual(await installedTasu(options),config);
     f.write(path,{...config,serviceId:1});
     assert.equal(await installedTasu(options),null);
-    f.write(settings,{backgroundDiagnostics:false});
-    assert.equal((await readWidgetSettings(options,true)).diagnosticsEnabled,true);
-    f.write(settings,{diagnosticsEnabled:false});
-    assert.equal((await readWidgetSettings(options,true)).diagnosticsEnabled,false);
+    f.write(settings,{backgroundDiagnostics:false,diagnosticsEnabled:false});
+    assert.deepEqual(await readWidgetSettings(options),defaults);
 });

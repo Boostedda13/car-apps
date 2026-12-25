@@ -1,6 +1,6 @@
 {
   "name": "pp_engine_preview",
-  "version": "0.2.66",
+  "version": "0.2.67",
   "description": "Live engine readings, fuel and air, and fault diagnostics for iDrive 8.",
   "main": "javascript/runner.js",
   "author": "custom",
@@ -11,7 +11,8 @@
   "mguLocalOnly": true,
   "mguRequires": {
     "mgu-deploy": "0.7.5",
-    "pp-data-overlays": "0.1.36",
+    "pp-data-overlays": "0.1.37",
+    "pp-data-widgets": "0.1.0",
     "pp-data-diagnostics": "0.1.1"
   },
   "engines": {

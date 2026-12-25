@@ -179,9 +179,6 @@ class EnginePage extends OnlineApp {
                 const page = this.features.page;
                 const changed = this.features.action(action, held);
                 if (held && !changed) return false;
-                if (action === 'settings:diagnostics' && this.widget) {
-                    this.widget.update(false, this.widgetPermission());
-                }
                 if (this.features.page !== page) {
                     // Preserve the cluster selection and the single queue across tab changes.
                     this.telemetry.show(this.features.page);
@@ -417,7 +414,7 @@ class EnginePage extends OnlineApp {
                 try { this.widget = require(path.join(SOURCE, 'renderer', 'cluster-widget.js')).createWidget(); }
                 catch (error) { this.widgetUnavailable = true; console.warn('PP DATA widget:', error.message); }
             }
-            if (this.widget && this.features) this.widget.update(false, this.widgetPermission());
+            if (this.widget && this.features) this.widget.update(false);
             if (this.settingsRecovery) this.settingsRecovery.resume();
             if (this.dashboard) this.dashboard.show();
             if (this.features && this.dashboard && this.dashboard.client && this.dashboard.client.visible) this.features.overlays.resume();
@@ -454,12 +451,6 @@ class EnginePage extends OnlineApp {
         }, 50);
     }
 
-    widgetPermission() {
-        // A temporary recovery pause is not the owner's persistent Off command.
-        if (!this.features.display.diagnosticsEnabled) return false;
-        return this.features.diagnostics.enabled ? true : null;
-    }
-
     async paint(raw, now) {
         this.latest = [raw, now];
         if (this.focusTimer && this.features && this.features.overlays.open) return;
@@ -488,8 +479,12 @@ class EnginePage extends OnlineApp {
             }
         }
         if (this.isActive() && !this.focusTimer && this.features) {
-            if (this.widget) this.widget.update(view.widget || false,
-                this.widgetPermission());
+            if (this.widget) {
+                const store = this.features.settingsStore;
+                const display = store && store.resolved && !store.pending && !this.features.dialEdit ?
+                    this.features.display : null;
+                this.widget.update(view.widget || false, display);
+            }
         }
         if (this.dashboard && this.dashboard.update(view)) return;
         if (this.painting) return;

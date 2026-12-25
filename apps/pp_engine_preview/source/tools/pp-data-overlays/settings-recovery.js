@@ -2,7 +2,8 @@
 
 const fs = require('fs');
 const { promisify } = require('util');
-const { APP_ID, APP_ROOT } = require('./config');
+const APP_ID = 'pp_engine_preview';
+const APP_ROOT = '/var/opt/public/oap';
 
 const open = promisify(fs.open);
 const close = promisify(fs.close);

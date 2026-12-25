@@ -1,6 +1,6 @@
 'use strict';
 
-// The companion owns one selectable layer, independent of center-screen focus.
+// PP Widgets owns one selectable layer, independent of center-screen focus.
 const { Canvas } = require('../../package/renderer/kit/canvas');
 const TARGET = 'ppdata';
 const W = 600, H = 440;
@@ -9,7 +9,7 @@ const AREA = { target: TARGET, klass: 'content', prewarm: 1, remember: 1,
 
 function connect() {
     const { ClusterRender } = require('/var/opt/cluster-render/current/cluster_render_client.js');
-    return new ClusterRender('pp-data-overlays');
+    return new ClusterRender('pp-data-widgets');
 }
 
 // Coalesce changes into horizontal bands. The client keeps one backing

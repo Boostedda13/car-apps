@@ -111,10 +111,10 @@ function startWidget({ enabled, spawn = spawnWorker, spawnReader = spawnDiagnost
     let fuel = false;
     let current, sample, engine, preview, foreground, timer, artwork, selected = false, closed = false;
     let lastApp = 0, retry = 0, settings = {}, settingsDue = 0, reading = false, visit = 0;
-    let inhibited = false, trustedUntil = 0, missingSince;
-    function invalidatePermission() {
+    let missingSince, hasDisplay = false;
+    function refreshPreferences() {
         visit++;
-        trustedUntil = settingsDue = 0;
+        settingsDue = 0;
     }
     const layer = createWidget(open, undefined, undefined, visibility);
     function retire() {
@@ -154,7 +154,7 @@ function startWidget({ enabled, spawn = spawnWorker, spawnReader = spawnDiagnost
         if (closed || selected === active) return;
         missingSince = undefined;
         selected = active;
-        invalidatePermission();
+        refreshPreferences();
         if (active) {
             settingsDue = retry = 0;
             timer = setInterval(tick, 125);
@@ -180,15 +180,14 @@ function startWidget({ enabled, spawn = spawnWorker, spawnReader = spawnDiagnost
     function refresh() {
         if (!selected) return;
         const now = clock();
-        if (!reading && (now >= settingsDue || settingsDue - now > 5000)) {
+        if (!hasDisplay && !reading && (now >= settingsDue || settingsDue - now > 5000)) {
             const generation = visit;
             reading = true;
             settingsDue = now + 5000;
-            Promise.resolve().then(() => read(undefined, enabled)).then(value => {
+            Promise.resolve().then(() => read()).then(value => {
                 if (visit !== generation) return;
                 settings = value || {};
-                trustedUntil = settings.diagnosticsEnabled === true ? now + 6000 : 0;
-            }).catch(() => { if (visit === generation) trustedUntil = 0; }).then(() => { reading = false; });
+            }).catch(() => { if (visit === generation) settings = {}; }).then(() => { reading = false; });
         }
         if (!current && (now >= retry || retry - now > 10000)) start();
         if (current && !current.retiring && (now < current.heard || now - current.heard > 12000)) {
@@ -199,10 +198,11 @@ function startWidget({ enabled, spawn = spawnWorker, spawnReader = spawnDiagnost
         if (foreground && (now < lastApp || now - lastApp >= 5000)) {
             foreground = engine = preview = null;
         }
-        const permitted = enabled !== false && !inhibited && now < trustedUntil && trustedUntil - now <= 6000;
-        const background = permitted && !foreground;
+        // PP Widgets owns the persisted opt-in. The app profile supplies display
+        // preferences only and must never grant or veto the reader lease.
+        const background = enabled !== false && !foreground;
         const passiveData = sample && sample.fuel === fuel && now >= sample.at && now - sample.at < 1000 ? sample : {};
-        const until = background ? Math.min(trustedUntil, now + 1000) : 0;
+        const until = background ? now + 1000 : 0;
         const diagnostic = reader.sample(fuel, until, passiveData);
         const live = diagnostic ? Object.assign({}, passiveData, diagnostic) : passiveData;
         const app = engine && now >= engine.at && now - engine.at < 1200 ? engine.data : null;
@@ -235,17 +235,14 @@ function startWidget({ enabled, spawn = spawnWorker, spawnReader = spawnDiagnost
         const passive = !fuel && !Number.isFinite(data.boost);
         if (passive) data.boost = live.boost;
         const stopped = Number.isFinite(live.rpm) && live.rpm <= 500;
-        if (inhibited || stopped || (!foreground && !permitted) || (foreground && !engine)) continuity.clear();
+        if (stopped || (foreground && !engine)) continuity.clear();
         else continuity.merge(data, app ? engine.at : live.at, now, passive ? live.at : app ? engine.at : live.at);
-        // A short on-screen reason helps distinguish a profile veto from a
-        // silent gateway on a car without access to the system journal.
         const measured = fuel ? [data.rail, data.lambda, data.lowPsi] :
             [data.preBoost, data.retard].concat(data.angles || []);
         if (foreground || measured.some(Number.isFinite) || picture) missingSince = undefined;
         else if (missingSince === undefined || now < missingSince) missingSince = now;
         else if (now - missingSince >= 4000) {
-            data.status = enabled === false ? 'PP off' : inhibited ? 'Diagnostics off' :
-                !permitted ? 'Check diagnostics' : !diagnostic ? 'Reader offline' :
+            data.status = !diagnostic ? 'Reader offline' :
                 diagnostic.issue || (stopped || !live.rpm ? 'Waiting for RPM' : 'Waiting for DME');
         }
         layer.update(data, picture);
@@ -256,28 +253,33 @@ function startWidget({ enabled, spawn = spawnWorker, spawnReader = spawnDiagnost
             lowPsi: d.lowPsi, rail: d.rail, railTarget: d.railTarget, lambda: d.lambda, lambdaTarget: d.lambdaTarget };
     }
     return {
+        setDisplay(value) {
+            if (closed) return;
+            hasDisplay = true;
+            visit++;
+            settings = value;
+        },
         setEnabled(value) {
             if (typeof value !== 'boolean' || value === enabled || closed) return;
             enabled = value;
-            invalidatePermission();
+            refreshPreferences();
             continuity.clear();
-            if (!value) reader.stop();
+            if (!value) {
+                reader.stop();
+                layer.close();
+                engine = preview = null;
+            } else layer.offer();
         },
         target() { return selected ? (fuel ? 'ppfuel' : 'ppdata') : null; },
-        offer() { if (!closed) layer.offer(); },
+        offer() { if (!closed && enabled !== false) layer.offer(); },
         receive(client, message) {
             const d = message.data;
-            const disable = message.diagnosticsEnabled === false;
-            if (typeof message.diagnosticsEnabled === 'boolean' && inhibited !== disable) {
-                inhibited = disable;
-                invalidatePermission();
-            }
             reader.stop();
             foreground = client;
             lastApp = clock();
             preview = null;
             engine = null;
-            if (!d || !Number.isFinite(message.at)) return;
+            if (!selected || !d || !Number.isFinite(message.at)) return;
             if (Object.prototype.hasOwnProperty.call(d, 'preview')) {
                 const index = d.preview;
                 if (selected && Number.isFinite(message.at) && message.at <= clock() && clock() - message.at < 500) {
@@ -293,7 +295,7 @@ function startWidget({ enabled, spawn = spawnWorker, spawnReader = spawnDiagnost
         leave(client) {
             if (foreground !== client) return;
             foreground = engine = preview = null;
-            invalidatePermission();
+            refreshPreferences();
         },
         close() {
             visibility(false);

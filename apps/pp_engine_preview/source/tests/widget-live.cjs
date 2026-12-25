@@ -19,7 +19,7 @@ test('Cluster selection owns the reader across app exit, parking and reconnect',
         image(options){assert.equal(options.remember,1);return 1;},
         pixels(ref, rects, pixels){ frames.push(pixels.length);return true; },
     });
-    const widget = startWidget({spawnReader:()=>{const c=mockReader();readers.push(c);return c;},open:()=>client,read:async()=>({diagnosticsEnabled:true}),spawn(){
+    const widget = startWidget({spawnReader:()=>{const c=mockReader();readers.push(c);return c;},open:()=>client,read:async()=>({}),spawn(){
         const child=Object.assign(new EventEmitter(),{connected:true, send(m, cb){this.last=m;cb();},
             disconnect(){this.connected=false;},kill(){}});
         children.push(child);return child;
@@ -29,7 +29,7 @@ test('Cluster selection owns the reader across app exit, parking and reconnect',
     client.emit('target','ppdata','shown');
     await settle();
     const child=children[0];
-    assert.equal(child.last.diagnosticUntil,0);
+    assert.ok(child.last.diagnosticUntil>Date.now());
     t.mock.timers.tick(125);
     assert.ok(child.last.diagnosticUntil>Date.now());
     assert.equal(readers.length,1);
@@ -40,30 +40,24 @@ test('Cluster selection owns the reader across app exit, parking and reconnect',
     assert.equal(child.last.diagnosticUntil,0);
     widget.leave(app);
     t.mock.timers.tick(125);
-    assert.equal(child.last.diagnosticUntil,0);
+    assert.ok(child.last.diagnosticUntil>Date.now());
     await settle();
     t.mock.timers.tick(125);
     assert.ok(child.last.diagnosticUntil>Date.now());
     assert.equal(readers.length,2);
     widget.setEnabled(false);
     assert.equal(readers[1].connected,false);
+    assert.equal(child.connected,false);
+    assert.equal(widget.target(),null);
+    child.emit('close');
     t.mock.timers.tick(500);
     await settle();
-    assert.equal(child.last.diagnosticUntil,0);
     assert.equal(readers.length,2);
     widget.setEnabled(true);
+    client.emit('target','ppdata','shown');
     t.mock.timers.tick(125);
     await settle();
-    t.mock.timers.tick(125);
     assert.equal(readers.length,3);
-    assert.equal(child.connected,true);
-    client.emit('target','ppdata','parked');
-    assert.equal(readers[2].connected,false);
-    assert.equal(child.connected,false);
-    client.emit('target','ppdata','shown');
-    assert.equal(children.length,1);
-    child.emit('close');
-    t.mock.timers.tick(125);
     assert.equal(children.length,2);
     client.emit('disconnected');
     assert.equal(children[1].connected,false);
@@ -268,7 +262,7 @@ async function shiftCluster(t, destination, enabled = true) {
         disconnect(){this.connected=false;}, kill(){},
     });
     const widget = startWidget({spawnReader:mockReader,open:()=>client, spawn:()=>child, clock:()=>now,
-        read:async()=>({diagnosticsEnabled:true, shiftDestination:destination, shiftPointEncouragement:enabled,
+        read:async()=>({shiftDestination:destination, shiftPointEncouragement:enabled,
             shiftStartRpm:6000, shiftOptimalRpm:7200})});
     const app = {};
     t.after(()=>{ widget.close(); child.emit('close'); });
@@ -305,10 +299,10 @@ for (const destination of ['dash','both']) test('Live shift art takes over and r
     assert.equal(c.child.last.shift,true);
     for (const target of ['ppdata','ppfuel']) {
         c.show(target);
-        c.rpm(6000);
-        await c.picture(0);
-        c.rpm(7200);
-        await c.picture(7);
+        for (let frame=0;frame<8;frame++) {
+            c.rpm(6000 + Math.ceil(frame * 1200 / 7));
+            await c.picture(frame);
+        }
         c.tick(500);
         c.gauges();
         c.rpm(7200);
@@ -437,49 +431,40 @@ test('missing CDS probe stops after three timeouts and never dispatches measurem
     assert.deepEqual(calls, [[1,12],[1,12],[1,12]]);
 });
 
-test('Diagnostics Off wins over late settings reads, app exit and widget changes until saved On', async t => {
+test('PP strip alone owns permission across missing profiles, late reads and app handoff',async t=>{
     t.mock.timers.enable({apis:['setInterval','setTimeout','Date'],now:10000});
-    const client = Object.assign(new EventEmitter(), {
-        backend:'id8', targets:'ppdata:2240x896,ppfuel:2240x896',
-        connect(){ this.emit('ready'); }, close(){}, image(o){return o.target;}, pixels(){return true;},
-    });
-    const child = Object.assign(new EventEmitter(),{
-        connected:true, send(m,cb){this.last=m;cb();}, disconnect(){this.connected=false;}, kill(){},
-    });
-    let release;
-    const widget = startWidget({spawnReader:mockReader,open:()=>client,spawn:()=>child,read:()=>new Promise(resolve=>{ release=resolve; })});
-    t.after(()=>{widget.close(); child.emit('close');});
-    const app = {};
-    const notify = diagnosticsEnabled => widget.receive(app, {at:Date.now(),data:false,diagnosticsEnabled});
-    const tick = async (ms=125) => { t.mock.timers.tick(ms); await settle(); };
+    let opens=0, readers=0, release;
+    const widget=startWidget({enabled:false,spawnReader(){readers++;return mockReader();},
+        open(){
+            opens++;
+            return Object.assign(new EventEmitter(),{backend:'id8',targets:'ppdata:2240x896',
+                connect(){this.emit('ready');this.emit('target','ppdata','shown');},
+                close(){},image(){return 1;},pixels(){return true;}});
+        },spawn:mockReader,read:()=>new Promise(resolve=>{release=resolve;})});
+    t.after(()=>widget.close());
     widget.offer();
-    client.emit('target','ppdata','shown');
-    await tick();
-    assert.equal(child.last.diagnosticUntil,0);
-    notify(false);
-    widget.leave(app);
+    assert.equal(opens,0);
+    widget.setEnabled(true);
+    await settle();
+    assert.equal(readers,1);
+    widget.setEnabled(false);
     release({diagnosticsEnabled:true});
     await settle();
-    await tick();
-    assert.equal(child.last.diagnosticUntil,0);
-    client.emit('target','ppfuel','shown');
-    release({diagnosticsEnabled:true});
+    t.mock.timers.tick(6000);
+    assert.equal(readers,1);
+    const app={};
+    widget.receive(app,{at:Date.now(),data:false});
+    widget.setEnabled(true);
     await settle();
-    await tick(5500);
-    assert.equal(child.last.diagnosticUntil,0);
-    notify(true);
-    widget.leave(app);
     release({diagnosticsEnabled:false});
     await settle();
-    await tick();
-    assert.equal(child.last.diagnosticUntil,0);
-    release({diagnosticsEnabled:true});
-    await settle();
-    await tick();
-    assert.ok(child.last.diagnosticUntil > Date.now());
-    notify(false);
-    await tick();
-    assert.equal(child.last.diagnosticUntil,0);
+    t.mock.timers.tick(250);
+    assert.equal(readers,1);
+    widget.leave(app);
+    t.mock.timers.tick(125);
+    assert.equal(readers,2);
+    widget.setEnabled(false);
+    assert.equal(widget.target(),null);
 });
 
 test('only explicit app handoff restores an exhausted RPM fallback budget', async t => {
@@ -638,4 +623,165 @@ test('a silent standalone reader gets a visible reason after four seconds', asyn
     c.preview(null);
     c.tick();
     c.gauges();
+});
+
+function widgetTransport(t) {
+    const fs = require('node:fs');
+    const os = require('node:os');
+    const path = require('node:path');
+    const { setTimeout: delay } = require('node:timers/promises');
+    const { startWidgetService } = require('../tools/pp-data-overlays/widget-service');
+    const { startWidget: startClient } = require('../tools/pp-data-overlays/widget-client');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pp-widget-ipc-'));
+    const socketPath = path.join(root, 'ctl.sock');
+    const settingsPath = path.join(root, 'settings.json');
+    const dt = [];
+    const state = [];
+    let service;
+    const client = startClient({ socketPath, onEnabled: (enabled) => state.push(enabled), pulseMs: 25, retryMs: 20, leaseMs: 1000 });
+    async function launch(options = {}) {
+        service = startWidgetService({ socketPath, settingsPath, tickMs: 10, leaseMs: 1000, ...options, create(init) {
+            assert.equal(init.enabled, false);
+            let active = false;
+            return {
+                setDisplay(value) { dt.push(['display',value]); },
+                setEnabled(value) { active = value; dt.push(['enabled', value]); },
+                offer() { assert.equal(active, true); dt.push(['offer']); },
+                target() { return active ? 'ppdata' : null; },
+                receive(peer, message) { dt.push(['receive', message]); },
+                leave() { dt.push(['leave']); },
+                close() { dt.push(['close']); },
+            };
+        } });
+        await service.ready;
+        return service;
+    }
+    async function until(predicate) {
+        const end = Date.now() + 2000;
+        while (!predicate()) {
+            if (Date.now() > end) assert.fail('Widget transport did not reach expected state');
+            await delay(10);
+        }
+    }
+    t.after(async () => { client.close(); if (service) await service.close(); fs.rmSync(root, { recursive: true, force: true }); });
+    return { client, delay, dt, fs, launch, settingsPath, socketPath, state, until };
+}
+
+test('standalone widget owns one durable PP switch and reconnect never replays a toggle', async (t) => {
+    const f = widgetTransport(t);
+    const previous = await f.launch();
+    assert.equal(f.fs.statSync(f.socketPath).mode & 0o777, 0o600);
+    assert.equal(f.client.toggle(), false);
+    assert.deepEqual(f.dt, []);
+    f.client.offer();
+    await f.until(() => f.state.length > 0);
+    assert.deepEqual(f.state, [false]);
+    assert.equal(f.fs.existsSync(f.settingsPath), false);
+    assert.equal(f.client.toggle(), true);
+    assert.equal(f.client.toggle(), false, 'a second toggle waits for an acknowledgment');
+    await f.until(() => f.state.at(-1) === true);
+    assert.equal(f.fs.statSync(f.settingsPath).mode & 0o777, 0o600);
+    assert.deepEqual(JSON.parse(f.fs.readFileSync(f.settingsPath)), { enabled: true });
+    assert.equal(f.client.target(), 'ppdata');
+
+    await previous.close();
+    await f.until(() => f.state.at(-1) === false);
+    assert.equal(f.client.target(), null);
+    assert.equal(f.client.toggle(), false);
+    assert.deepEqual(JSON.parse(f.fs.readFileSync(f.settingsPath)), { enabled: true });
+    const cut = f.dt.length;
+    await f.launch();
+    assert.deepEqual(f.dt.slice(cut), [], 'a saved On stays inactive until Overlays syncs');
+    await f.until(() => f.state.at(-1) === true);
+    assert.deepEqual(f.state, [false, true, false, true]);
+    assert.equal(f.client.toggle(), true);
+    await f.until(() => f.fs.existsSync(f.settingsPath) && JSON.parse(f.fs.readFileSync(f.settingsPath)).enabled === false);
+    await f.until(() => f.state.at(-1) === false);
+    assert.equal(f.client.target(), null);
+});
+
+test('periodic sync does not renew an app heartbeat and client loss disables its widget', async (t) => {
+    const f = widgetTransport(t);
+    await f.launch();
+    f.client.offer();
+    await f.until(() => f.state.length > 0);
+    const app = {};
+    f.client.receive(app, { at: Date.now(), data: { boost: 2.5 } });
+    await f.until(() => f.dt.some(([event]) => event === 'receive'));
+    await f.delay(110);
+    assert.equal(f.dt.filter(([event]) => event === 'receive').length, 1);
+    assert.equal(f.client.toggle(), true);
+    await f.until(() => f.state.at(-1) === true);
+    f.client.leave({});
+    assert.ok(!f.dt.some(([event]) => event === 'leave'));
+    f.client.leave(app);
+    await f.until(() => f.dt.some(([event]) => event === 'leave'));
+    f.client.close();
+    await f.until(() => f.dt.at(-1)[0] === 'enabled' && f.dt.at(-1)[1] === false);
+    assert.deepEqual(JSON.parse(f.fs.readFileSync(f.settingsPath)), { enabled: true });
+});
+
+test('an unsynced socket cannot toggle and a silent synced socket loses its lease', async (t) => {
+    const f = widgetTransport(t);
+    const net = require('node:net');
+    const { once } = require('node:events');
+    f.fs.writeFileSync(f.settingsPath, '{"enabled":true}', { mode: 0o600 });
+    await f.launch({ leaseMs: 120 });
+    assert.deepEqual(f.dt, []);
+    const unbound = net.createConnection(f.socketPath);
+    await once(unbound, 'connect');
+    const rejected = once(unbound, 'close');
+    unbound.write('{"op":"toggle","id":1,"was":true}\n');
+    await rejected;
+    assert.ok(!f.dt.some(([event]) => event === 'offer'));
+    assert.deepEqual(JSON.parse(f.fs.readFileSync(f.settingsPath)), { enabled: true });
+
+    const silent = net.createConnection(f.socketPath);
+    await once(silent, 'connect');
+    const closed = once(silent, 'close');
+    silent.resume();
+    silent.write('{"op":"sync","foreground":null}\n');
+    await f.until(() => f.dt.some(([event]) => event === 'offer'));
+    await closed;
+    assert.deepEqual(f.dt.at(-1), ['enabled', false]);
+});
+
+test('a failed Off write removes the obsolete On setting before restarting', async (t) => {
+    const f = widgetTransport(t);
+    f.fs.writeFileSync(f.settingsPath, '{"enabled":true}', { mode: 0o600 });
+    const previous = await f.launch();
+    f.client.offer();
+    await f.until(() => f.state.at(-1) === true);
+    f.fs.mkdirSync(f.settingsPath + '.next');
+    const warnings = [];
+    t.mock.method(console, 'warn', (...args) => warnings.push(args.join(' ')));
+    assert.equal(f.client.toggle(), true);
+    await f.until(() => !f.fs.existsSync(f.settingsPath));
+    await f.until(() => f.state.at(-1) === false);
+    assert.equal(warnings.length, 1);
+    await previous.close();
+    const offset = f.state.length;
+    await f.launch();
+    await f.until(() => f.state.length > offset);
+    assert.equal(f.state.at(-1), false);
+});
+
+
+test('Widget service remembers only committed shift preferences across a cold start',async t=>{
+    const f=widgetTransport(t);
+    const service=await f.launch();
+    f.client.offer();
+    await f.until(()=>f.state.length>0);
+    const owner={};
+    const artwork={language:'es',shiftDestination:'both',shiftStartRpm:5900,
+        shiftOptimalRpm:7000,shiftPointEncouragement:true};
+    f.client.receive(owner,{at:Date.now(),data:{preview:6},artwork:{...artwork,enabled:true}});
+    await f.until(()=>f.dt.some(([op])=>op==='display'));
+    f.client.leave(owner);
+    await service.close();
+    f.dt.length=0;
+    await f.launch();
+    assert.deepEqual(f.dt[0],['display',artwork]);
+    assert.equal(f.fs.existsSync(f.settingsPath),false);
+    assert.equal(f.client.target(),null);
 });

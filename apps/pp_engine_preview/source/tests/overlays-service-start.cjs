@@ -362,7 +362,7 @@ test('the service tells the strip whether a seat tap was sent to the car', async
     const dependencies = {
         net: { createServer: () => server },
         fs: { chmod: succeeded, chown: succeeded, unlink: (_, done) => done(Object.assign(new Error('absent'), { code: 'ENOENT' })) },
-        './widget': { startWidget: () => ({ offer(){}, close(){}, setEnabled(value){ permission.push(value); } }) },
+        './widget-client': { startWidget: ({onEnabled}) => ({ offer(){}, close(){}, toggle(){ permission.push(true); onEnabled(true); } }) },
         './config': { ...config, save: async (_, state) => saved.push(state.widget), load: async () => config.defaults(), registryUid: async () => 12227, installedApps: async () => [] },
         './navigation': () => ({ close() {}, current: async () => { screens.push('current screen'); throw new Error('No screen in this test'); } }),
         './m-mode-transport': () => ({ start() {}, close() {}, request() {} }),
@@ -383,8 +383,8 @@ test('the service tells the strip whether a seat tap was sent to the car', async
     try {
         assert.equal(gesture('widget',false),false);
         await new Promise(resolve=>setImmediate(resolve));
-        assert.deepEqual(saved,[false]);
-        assert.deepEqual(permission,[false]);
+        assert.deepEqual(saved,[]);
+        assert.deepEqual(permission,[true]);
         assert.deepEqual(asked,[]);
         assert.deepEqual(screens,[]);
         // The strip paints over a seat's LED strip the moment this answer is true.

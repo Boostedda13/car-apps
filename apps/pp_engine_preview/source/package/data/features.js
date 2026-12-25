@@ -29,8 +29,7 @@ const OPTIONAL_GEARBOX_ID = Object.assign({ optional: true }, GEARBOX_ID);
 const OPTIONAL_EGS_GEAR = Object.assign({ optional: true }, EGS_GEAR);
 const SHIFT_RPM_REQUEST = Object.assign(obd(0x0c, 5000), { optional: true, successInterval: 1500 });
 const finite = Number.isFinite;
-const DISPLAY_TOGGLES = { diagnostics: 'diagnosticsEnabled', 'background-diagnostics': 'backgroundDiagnostics',
-    spanish: 'language', mhd: 'mhdStrip', 'shift-point-encouragement': 'shiftPointEncouragement' };
+const DISPLAY_TOGGLES = { spanish: 'language', mhd: 'mhdStrip', 'shift-point-encouragement': 'shiftPointEncouragement' };
 const SHIFT_FIELDS = { start: 'shiftStartRpm', optimal: 'shiftOptimalRpm', destination: 'shiftDestination' };
 const n = (value, unit, digits) => finite(value) ? value.toFixed(digits || 0) + (unit ? ' ' + unit : '') : '—';
 const text = (value) => value === undefined || value === null ? '—' : String(value);
@@ -104,7 +103,7 @@ class Features {
     }
 
     syncDiagnostics() {
-        const enabled = !!this.settingsStore.resolved && !this.settingsStore.pending && this.display.diagnosticsEnabled !== false;
+        const enabled = !!this.settingsStore.resolved && !this.settingsStore.pending;
         if (this.diagnostics.enabled === enabled) return;
         this.diagnostics.setEnabled(enabled);
         this.faultScanOnEntry = enabled && this.page === 'faults';
@@ -258,7 +257,6 @@ class Features {
         }
         if (this.page === 'settings' && !this.overlays.open && this.display.action(id, held, this.simulate)) {
             this.rememberDisplay(id);
-            if (id === 'settings:diagnostics' && !this.display.diagnosticsEnabled) this.syncDiagnostics();
             if (!held) this.saveSettings();
             return true;
         }

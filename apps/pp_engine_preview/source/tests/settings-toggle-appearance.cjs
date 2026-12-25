@@ -21,7 +21,7 @@ const PREFERENCES = [
 ];
 
 function snapshot(language, on, controlFocus, scale = 1, saved = {}) {
-    const display = new DisplaySettings({ ...saved, language, diagnosticsEnabled: on, mhdStrip: on, shiftPointEncouragement: on, units: on ? 'sae' : 'metric' });
+    const display = new DisplaySettings({ ...saved, language, mhdStrip: on, shiftPointEncouragement: on, units: on ? 'sae' : 'metric' });
     const limits = [];
     for (const card of display.view().cards) {
         for (const limit of card.limits) {
@@ -108,6 +108,8 @@ test('regular Settings shows bordered switches and full localized state labels i
             assert(!off.labels.some((item) => item.str === t(label)));
         }
         for (const [scene, checked] of [[off, false], [on, true]]) {
+            assert(!scene.targets.some(({ id }) => id === 'settings:diagnostics' || id === 'settings:background-diagnostics'));
+            assert(!scene.labels.some(({ str }) => str === (language === 'es' ? 'Diagnóstico' : 'Diagnostics')));
             const rows = PREFERENCES.map(([id]) => target(scene, id));
             for (const [index, [id, label]] of PREFERENCES.entries()) {
                 const row = rows[index];
@@ -128,14 +130,6 @@ test('regular Settings shows bordered switches and full localized state labels i
                         'both unit systems have an active cyan rail');
                 }
             }
-            const diagnostics = target(scene, 'settings:diagnostics');
-            assert(within({ x: 0, y: APP.y, w: SCREEN.w, h: APP.h }, diagnostics));
-            assert(diagnostics.y === rows[2].y && diagnostics.x > rows[2].x + rows[2].w);
-            const diagnosticsLabel = caption(scene, diagnostics, language === 'es' ? 'Diagnóstico' : 'Diagnostics');
-            const diagnosticsTrack = checkSwitch(scene, 'settings:diagnostics', checked, t);
-            assert(diagnosticsLabel && diagnosticsLabel.left > diagnosticsTrack.x + diagnosticsTrack.w);
-            assert(scene.outlines.some(s => s.x === diagnostics.x && s.y === diagnostics.y &&
-                s.color === (checked ? METRIC_COLORS.coolant : METRIC_COLORS.oil)));
             const simulation = target(scene, 'settings:simulate');
             assert(within({ x: 0, y: APP.y, w: SCREEN.w, h: APP.h }, simulation));
             assert.equal(simulation.y, rows[0].y);
@@ -163,7 +157,7 @@ test('regular Settings shows bordered switches and full localized state labels i
             const [tip, middle] = arrow.points[1];
             assert.deepEqual(colorAt(scene, tip - 1, middle), rgba(arrow.color).slice(0, 3), 'the navigation chevron is visible');
         }
-        for (const id of ['settings:shift-point-encouragement', 'settings:mhd', 'settings:diagnostics', ...off.limits]) {
+        for (const id of ['settings:shift-point-encouragement', 'settings:mhd', ...off.limits]) {
             const idle = checkSwitch(off, id, false, t);
             const active = checkSwitch(on, id, true, t);
             // Sample inside the top edge, above the state word and either thumb.
@@ -173,7 +167,7 @@ test('regular Settings shows bordered switches and full localized state labels i
             assert(Math.min(...border) >= Math.max(...idleColor) + 50, id + ' Off outline remains clearly visible');
             assert(Math.max(...activeColor) - Math.max(...idleColor) >= 50, id + ' has a distinctly brighter filled On track');
         }
-        for (const id of [PREFERENCES[0][0], 'settings:simulate', 'settings:diagnostics', 'units:toggle', 'settings:overlays']) {
+        for (const id of [PREFERENCES[0][0], 'settings:simulate', 'units:toggle', 'settings:overlays']) {
             const focus = snapshot(language, false, id);
             const row = target(focus, id);
             assert(focus.outlines.some((shape) => shape.color === COLOR.tabFocus && within(row, shape) && shape.w > row.w * 0.9),

@@ -2,6 +2,8 @@ import gzip
 import hashlib
 import json
 from pathlib import Path
+import posixpath
+import re
 import runpy
 import shutil
 import subprocess
@@ -31,14 +33,14 @@ class StorePackageTest(unittest.TestCase):
             build(artifacts, repo_out=store)
 
             catalog = read_json(artifacts / "catalog.json")
-            app, companion, diagnostics = catalog["components"]
+            app, companion, diagnostics, widget_tool = catalog["components"]
             self.assertEqual(catalog["schema"], 2)
             self.assertEqual((app["id"], app["version"]), (source["id"], source["version"]))
             self.assertEqual((companion["id"], companion["version"]), (tool_source["id"], tool_source["version"]))
             self.assertEqual(app["mguHmi"], ["ID8"])
             self.assertEqual(app["requires"][companion["id"]], companion["version"])
             self.assertEqual(companion["requires"]["cluster-render"], "0.11.0")
-            for component in (app, companion, diagnostics):
+            for component in (app, companion, diagnostics, widget_tool):
                 artifact = component["artifact"]
                 data = (artifacts / artifact["name"]).read_bytes()
                 self.assertEqual(len(data), artifact["size"])
@@ -53,9 +55,28 @@ class StorePackageTest(unittest.TestCase):
             self.assertEqual(recipe["python"], "tools/store-fault-catalog.py")
             for script in [recipe["python"], *recipe["shared"]]:
                 self.assertEqual((store / script).read_bytes(), (ROOT / "tools/dev" / Path(script).name).read_bytes())
-            tool, reader = listing["tools"]
+            tool, reader, widget_entry = listing["tools"]
+            # Paired IPC tests intentionally combine archives. Validate local
+            # imports in isolation first so a sibling cannot mask missing files.
+            for entry in listing["tools"]:
+                directory = store / entry["path"]
+                files = read_json(directory / "component.json")["files"]
+                paths = {item["path"] for item in files}
+                self.assertEqual(len(paths), len(files))
+                for module in paths:
+                    if not module.endswith(".js"):
+                        continue
+                    text = (directory / module).read_text(encoding="utf-8")
+                    for name in re.findall(r"""require\(['"](\.[^'"]+)['"]\)""", text):
+                        dep = posixpath.normpath(posixpath.join(posixpath.dirname(module), name))
+                        self.assertTrue(dep in paths or dep + ".js" in paths, (entry["id"], module, dep))
             self.assertEqual(reader["id"], "pp-data-diagnostics")
+            self.assertEqual(widget_entry["id"], "pp-data-widgets")
+            self.assertEqual(widget_tool["id"], widget_entry["id"])
+            self.assertEqual(widget_tool["requires"]["cluster-render"], companion["requires"]["cluster-render"])
             for parent in [app, companion]:
+                self.assertEqual(parent["requires"][widget_entry["id"]], widget_tool["version"])
+            for parent in [app, companion, widget_tool]:
                 self.assertEqual(parent["requires"][reader["id"]], diagnostics["version"])
             root = store / reader["path"]
             with tarfile.open(artifacts / diagnostics["artifact"]["name"], "r:gz") as archive:
@@ -87,6 +108,8 @@ class StorePackageTest(unittest.TestCase):
                 self.assertIn("package/data/settings-store.js", members)
                 self.assertIn("package/data/shift-encouragement.js", members)
                 self.assertIn("package/renderer/shift-artwork.js", members)
+                for asset in ("performance-widget.js", "wordmark.gz", "turbo.gz"):
+                    self.assertNotIn("package/renderer/" + asset, members)
                 for module in ("fault-catalog.js", "fault-meanings.js", "fault-variant-meanings.js",
                                "fault-public-codes.json", "fault-public-codes.LICENSE", "fault-bulletin-labels.json",
                                "fault-pack.js", "fault-unit-names.js"):
@@ -194,11 +217,42 @@ class StorePackageTest(unittest.TestCase):
                 self.assertEqual(archive.extractfile("files/" + packed_icon).read(), icon)
                 for font in ("label.json", "num.json", "value.json", "NOTICE"):
                     self.assertIn("files/package/renderer/kit/fonts/" + font, members)
+                self.assertIn("files/tools/pp-data-overlays/widget-client.js", members)
+                self.assertFalse(any("/shift-artwork/" in name or name.endswith(("/wordmark.gz", "/turbo.gz", "/widget.js"))
+                                     for name in members))
+
+            widget_root = store / widget_entry["path"]
+            with tarfile.open(artifacts / widget_tool["artifact"]["name"], "r:gz") as archive:
+                members = archive.getnames()
+                spec = read_json(widget_root / "component.json")
+                packed_widget = json.load(archive.extractfile("component.json"))
+                for field in ("id", "version", "requires"):
+                    self.assertEqual(spec[field], widget_tool[field])
+                    self.assertEqual(spec[field], packed_widget[field])
+                unit = "pp-data-widgets.service"
+                self.assertEqual(packed_widget["restart"], [unit])
+                self.assertEqual(packed_widget["enable"], [{"unit": unit, "target": "multi-user.target"}])
+                self.assertEqual(packed_widget["units"], [{"name": unit}])
+                service = archive.extractfile("units/" + unit).read()
+                self.assertEqual(service, (widget_root / "systemd" / unit).read_bytes())
+                for setting in ("User=root", "RuntimeDirectory=pp-data-widgets", "RuntimeDirectoryMode=0700",
+                                "UMask=0077", "Restart=on-failure", "RequiresMountsFor=/var/opt",
+                                "ExecStart=/usr/bin/node /var/opt/pp-data-widgets/current/tools/pp-data-overlays/widget-service.js"):
+                    self.assertIn(setting, service.decode().splitlines())
+                self.assertNotIn("activate", packed_widget)
+                self.assertFalse(any("cluster-render.d/" in name or "/strip.js" in name or "/widget-client.js" in name
+                                     or "/widget-intake.js" in name for name in members))
                 self.assertEqual({name for name in members if "/shift-artwork/" in name},
                                  {f"files/package/renderer/shift-artwork/{i}.rgba.gz" for i in range(1, 9)})
-                self.assertNotIn("files/tools/pp-data-overlays/widget-intake.js", members)
-                for module in ("widget", "widget-worker", "widget-layer", "native-invoke", "widget-settings"):
+                for asset in ("performance-widget.js", "wordmark.gz", "turbo.gz"):
+                    self.assertIn("files/package/renderer/" + asset, members)
+                worker = archive.extractfile("files/tools/pp-data-overlays/widget-layer.js").read()
+                self.assertIn(b"new ClusterRender('pp-data-widgets')", worker)
+                for module in ("widget-service", "widget", "widget-worker", "widget-layer", "native-invoke",
+                               "navigation-worker", "settings-recovery", "widget-settings"):
                     self.assertIn(f"files/tools/pp-data-overlays/{module}.js", members)
+                for entry in spec["files"]:
+                    self.assertEqual(archive.extractfile("files/" + entry["path"]).read(), (widget_root / entry["from"]).read_bytes())
 
             tool_dir = store / tool["path"]
             staged_tool = read_json(tool_dir / "component.json")
@@ -251,7 +305,7 @@ class StorePackageTest(unittest.TestCase):
             (shadow / pack_name).write_bytes(b"stale private catalog")
             build_command = [sys.executable, str(shadow / "tools/pp-data-overlays/build.py"), "--out", str(artifacts)]
             subprocess.run(build_command, check=True, capture_output=True, text=True)
-            app, companion, diagnostics = read_json(artifacts / "catalog.json")["components"]
+            app, companion, diagnostics, widget_tool = read_json(artifacts / "catalog.json")["components"]
             archive_path = artifacts / app["artifact"]["name"]
             with tarfile.open(archive_path, "r:gz") as archive:
                 baseline = {member.name: hashlib.sha256(archive.extractfile(member).read()).digest()
@@ -260,9 +314,10 @@ class StorePackageTest(unittest.TestCase):
 
             subprocess.run(build_command + ["--repo-out", str(store), "--fault-catalog", str(tables)],
                            check=True, capture_output=True, text=True)
-            bundled_app, bundled_tool, bundled_reader = read_json(artifacts / "catalog.json")["components"]
+            bundled_app, bundled_tool, bundled_reader, bundled_widgets = read_json(artifacts / "catalog.json")["components"]
             self.assertEqual(bundled_tool, companion)
             self.assertEqual(bundled_reader, diagnostics)
+            self.assertEqual(bundled_widgets, widget_tool)
             self.assertEqual(bundled_app["id"], app["id"])
             self.assertEqual(bundled_app["requires"], app["requires"])
             staged = store / "apps" / app["id"] / bundled_app["artifact"]["name"]

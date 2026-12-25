@@ -1,20 +1,20 @@
 'use strict';
 
-// Forward existing Engine readings to the companion. No cluster connection
+// Forward active page readings and ownership to PP Widgets via Overlays. No cluster connection
 // belongs to the foreground app, so losing app focus cannot drop the widget.
 const net = require('net');
 function createWidget(connect = () => net.createConnection('/run/pp-data-overlays/ctl.sock'),
     clock = () => process.uptime() * 1000) {
-    let socket, target, enabled, expires = 0, due = 0;
+    let socket, target, expires = 0, due = 0;
     function close() {
         if (socket) socket.destroy();
         target = socket = null;
         due = 0;
     }
-    function update(data, diagnosticsEnabled = true) {
+    function update(data, display) {
         if (data == null) return close();
         const now = clock();
-        if (enabled === diagnosticsEnabled && now < due) return;
+        if (now < due) return;
         due = now + 125;
         try {
             if (!socket) {
@@ -44,8 +44,13 @@ function createWidget(connect = () => net.createConnection('/run/pp-data-overlay
                 current.resume();
             }
             if (!socket.destroyed && !socket.bufferSize) {
-                enabled = diagnosticsEnabled;
-                socket.write(JSON.stringify({ op: 'engine-widget', data, diagnosticsEnabled, at: Date.now() }) + '\n');
+                // Forward only committed artwork settings. Simulation stays in transient data.
+                const artwork = display ? {
+                    language: display.language, shiftDestination: display.shiftDestination,
+                    shiftPointEncouragement: display.shiftPointEncouragement,
+                    shiftStartRpm: display.shiftStartRpm, shiftOptimalRpm: display.shiftOptimalRpm,
+                } : undefined;
+                socket.write(JSON.stringify({ op: 'engine-widget', data, artwork, at: Date.now() }) + '\n');
             }
         } catch (error) { close(); due = now + 3000; }
     }

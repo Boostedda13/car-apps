@@ -119,7 +119,7 @@ function createController(initial, write, scan, hmi, changed, clock = Date.now, 
     }
 
     function view() {
-        return { count: state.count, backgroundDiagnostics: state.widget !== false, iconPreviews: true, slots: state.slots.map((slot) => describe(slot, apps)),
+        return { count: state.count, iconPreviews: true, slots: state.slots.map((slot) => describe(slot, apps)),
             render: renderStatus, navigation: navigationStatus, notice, climate, mMode: mMode.view(),
             shift: Object.assign({}, shift.view(), { settings: Object.assign({}, state.shift) }) };
     }
@@ -224,10 +224,6 @@ function createController(initial, write, scan, hmi, changed, clock = Date.now, 
             return { icons: { items: ICONS.filter(({ name }) => name.toLowerCase().includes(query)), pages: 1, page: 0 } };
         }
         const before = state;
-        if (op === 'widget-diagnostics') {
-            if (typeof message.value !== 'boolean') return { error: 'Invalid widget setting' };
-            return writeChange(before, { widget: message.value });
-        }
         if (op === 'shift') {
             const settings = changeShift(before.shift, message.key, message.value);
             if (!settings) return { error: 'Invalid shift light setting' };
@@ -326,7 +322,7 @@ function createController(initial, write, scan, hmi, changed, clock = Date.now, 
     }
 
     return {
-        view, command, gesture, catalog,
+        view, command, gesture, catalog, publish,
         needsApp(id) {
             return state.slots.slice(0, state.count).some((slot) => slot.target && slot.target.app === id) &&
                 !apps.some((app) => app.id === id);
@@ -348,15 +344,9 @@ function createController(initial, write, scan, hmi, changed, clock = Date.now, 
 
 async function run() {
     const initial = await load(SETTINGS);
-    // Carry forward an existing Off preference until the first explicit edit.
-    const readProfile = require('./settings-recovery').readCurrentDisplaySettings;
-    if (initial.widget === undefined && readProfile) {
-        const profile = await readProfile();
-        if (profile && profile.backgroundDiagnostics !== undefined) initial.widget = profile.backgroundDiagnostics === true;
-    }
     const createClimate = require('./climate');
     const hmi = navigation();
-    const widget = require('./widget').startWidget({enabled:initial.widget});
+    let widgetEnabled = false;
     const clients = new Set();
     let strip;
     let rendererRetry;
@@ -382,12 +372,16 @@ async function run() {
         record.dropImage(picture);
     });
     const mModeTransport = createMModeTransport((event) => controller.mModeEvent(event), () => controller.mModeDisconnected());
+    const widget = require('./widget-client').startWidget({onEnabled(value) {
+        if (stopping || widgetEnabled === value) return;
+        widgetEnabled = value;
+        controller.publish();
+    }});
     const controller = createController(initial, async next => {
         await save(SETTINGS, next);
-        if (!stopping && typeof next.widget === 'boolean') widget.setEnabled(next.widget);
     }, installedApps, hmi, (view, sources, destinations) => {
         if (stopping) return;
-        const controls = Object.assign({}, view.climate, {widget:view.backgroundDiagnostics});
+        const controls = Object.assign({}, view.climate, {widget:widgetEnabled});
         const key = JSON.stringify([view.count, view.slots, controls, sources, destinations]);
         if (strip && key !== geometry) {
             geometry = key;
@@ -523,9 +517,7 @@ async function run() {
         strip = startStrip(() => new RenderClient(APP, console, { mode: 'layer', kit: record, socket: '/run/mgu-render/render.sock' }), (key, held) => {
             // The strip covers a seat's LED strip as soon as its heat request has been sent.
             if (key === 'widget') {
-                controller.command({op:'widget-diagnostics', value:!controller.view().backgroundDiagnostics})
-                    .then(reply => { if (reply.error) console.warn('PP toggle:', reply.error); })
-                    .catch(error => console.warn('PP toggle:', error.message));
+                widget.toggle();
                 return false;
             }
             if (typeof key !== 'number') return climate.tap(key);

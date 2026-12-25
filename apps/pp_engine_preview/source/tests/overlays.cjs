@@ -629,5 +629,5 @@ test('PP switch sits beside passenger heat with no shortcuts and independent tou
     const file=path.join(folder,'settings.json');
     const config=require('../tools/pp-data-overlays/config');
     await config.save(file,{...config.defaults(),widget:false});
-    assert.equal(config.config(await config.readJson(file,8192,[process.getuid()])).widget,false);
+    assert.equal(config.config(await config.readJson(file,8192,[process.getuid()])).widget,undefined);
 });

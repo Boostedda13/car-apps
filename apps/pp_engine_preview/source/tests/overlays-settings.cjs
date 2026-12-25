@@ -53,7 +53,7 @@ function state(count) {
 }
 
 function render(language = 'en', name) {
-    const view = Object.assign({}, overlays.view(), {backgroundDiagnostics:true});
+    const view = overlays.view();
     const editing = view.shift && view.shift.editing ? 'edit:overlay:shift:' + view.shift.editing : null;
     grid.update({ page: 'settings', pages: PAGES, language, editing, controlFocus: editing, content: { overlays: view } });
     const targets = grid.targets;
@@ -64,6 +64,7 @@ function render(language = 'en', name) {
         assert(!seen.has(box.id), 'duplicate target ' + box.id);
         seen.add(box.id);
         assert(!box.id.startsWith('overlay:group:'), 'obsolete settings tab ' + box.id);
+        assert.notEqual(box.id, 'overlay:widget-diagnostics', 'the climate bar owns the PP switch');
         targets.slice(0, i).forEach((other) => assert(
             box.x >= other.x + other.w || other.x >= box.x + box.w ||
             box.y >= other.y + other.h || other.y >= box.y + box.h, box.id + ' overlaps ' + other.id));
@@ -109,7 +110,7 @@ function checkKnobGroups() {
         const expected = grid.targets.filter((box) => !box.id.startsWith('page:') &&
             (dialAvailable ? !box.adjustment : !box.knobOnly)).map(({ id }) => id);
         assert.deepStrictEqual(new Set(ids), new Set(expected), 'every enabled target has one native focus slot');
-        const groups = ids.map((id) => id.includes(':shift:') || id === 'overlay:widget-diagnostics' ? 2 : id.startsWith('overlay:m-mode:') ? 1 : 0);
+        const groups = ids.map((id) => id.includes(':shift:') ? 2 : id.startsWith('overlay:m-mode:') ? 1 : 0);
         assert.deepStrictEqual([...new Set(groups)], [0, 1, 2]);
         assert.deepStrictEqual(groups, [...groups].sort(), 'rotation finishes each card before entering the next');
     }
@@ -190,7 +191,7 @@ function checkOverview(language, expected, removed, preview) {
         }
     }
     for (const target of grid.targets.filter(({ y }) => y >= cards[0].y)) {
-        const index = target.id.includes(':shift:') || target.id === 'overlay:widget-diagnostics' ? 2 : target.id.startsWith('overlay:m-mode:') ? 1 : 0;
+        const index = target.id.includes(':shift:') ? 2 : target.id.startsWith('overlay:m-mode:') ? 1 : 0;
         assert(insideCard(target.x, target.x + target.w, target.y, target.y + target.h, cards[index]),
             'control outside its own overview card: ' + target.id);
     }
@@ -256,10 +257,12 @@ test('Overlays overview, native focus and shortcut pickers in English and Spanis
     deliver({ state: state(4) });
     assert.strictEqual(overlays.view().busy, false);
     const hideAction = 'hide-iterio-seat-buttons';
-    const stateWithHeat = state(4);
+    const stateWithHeat = { ...state(4), backgroundDiagnostics: true };
     const requestCount = requests.length;
     deliver({ update: true, state: stateWithHeat });
     assert.strictEqual(requests.length, requestCount, 'receiving seat state must not change another tool');
+    overlays.action('overlay:widget-diagnostics');
+    assert.strictEqual(requests.length, requestCount, 'retired Settings action sends no command');
     for (const language of ['en', 'es']) {
         const name = translator(language)('Hide IterioDev seat buttons');
         checkOverview(language, [name], []);
@@ -284,13 +287,13 @@ test('Overlays overview, native focus and shortcut pickers in English and Spanis
         'Signal source', 'Cluster renderer', '4500 rpm', '6500 rpm', 'Link to M1 / M2', 'Start in SPORT',
         'M1 on', 'M2 on', 'M1 / M2 off', 'M1 active · SPORT',
         'SPORT can change driver assistance. Select TRACK in BMW M Mode.'],
-        ['Climate', 'Driver seat heat', 'Passenger seat heat', 'Steering wheel heat']);
+        ['Climate', 'Driver seat heat', 'Passenger seat heat', 'Steering wheel heat', 'Widget diagnostics']);
     checkOverview('es', ['Accesos directos', 'Modo M', 'Luces de cambio', 'Encender luces a', 'Parpadear todas a',
         'Pantalla frontal', 'Fuente de la señal', 'Renderizador del cuadro', 'Vincular a M1 / M2',
         'Iniciar en SPORT', 'M1 activado', 'M2 activado', 'M1 / M2 desactivados', 'M1 activo · SPORT',
         'SPORT puede cambiar la asistencia al conductor. Selecciona TRACK en el Modo M de BMW.'],
         ['Climatización', 'Calor del asiento del conductor', 'Calor del asiento del pasajero', 'Calefacción del volante',
-            'Shift lights', 'Lights start at', 'All flash at', 'Head-up display', 'Cluster renderer', 'Signal source']);
+            'Shift lights', 'Lights start at', 'All flash at', 'Head-up display', 'Cluster renderer', 'Signal source', 'Diagnóstico de widgets']);
     checkKnobGroups();
     for (const capability of ['shared', 'split']) {
         const active = capability === 'shared' ? 'M1 / M2 active' : 'M2 active';

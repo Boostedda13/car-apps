@@ -54,7 +54,9 @@ Node 24 runs the tests, including the mock-timer API. Use the same page actions 
 
 Run `python3 -B tools/dev/replay-regressions.py` from the development source. It discovers the Python packaging checks and runs every top-level JavaScript suite from source. It then runs the runtime cases against freshly extracted app and companion archives. Each runtime case must match its source filename, test name and occurrence count. Missing assignments, duplicates, empty JS suites, failures, skipped cases and TODOs block release.
 
-Assign each new `tests/*.cjs` file once in `tools/dev/replay-regressions.py`. Use the standalone app or companion group where possible. Use `PAIRED` for tests requiring the app and tools together. Companion replay extracts Diagnostics alongside Overlays and `DEVELOPER` for tests of development tools. Run the linked-launch and full catalog checks separately for a release. [Heated-seat release status](HANDOFF.md#heated-seat-release-status)
+Before pairing any test fixtures, replay runs `tools/dev/verify-widget-package.cjs` against the four separately extracted packages. It exercises the real Unix socket, PP On with a missing app profile, foreground takeover, shift preference sync, app exit and PP Off. The vehicle inputs, child transport and renderer are simulated. Run it under Node 8 too with the extraction parent as its only argument.
+
+Assign each new `tests/*.cjs` file once in `tools/dev/replay-regressions.py`. Use the standalone app or companion group where possible. Use `PAIRED` for tests requiring the app and tools together. Use `WIDGET_PAIR` for the Widgets, Diagnostics and overlay client integration and `DEVELOPER` for developer tools. Run the linked-launch and full catalog checks separately for a release. [Heated-seat release status](HANDOFF.md#heated-seat-release-status)
 
 | Scenario | Observable result |
 | --- | --- |
@@ -295,7 +297,7 @@ Cluster Renderer reports the loaded filename, so give any changed widget registr
 
 ## Build and validate a candidate
 
-Bump one patch version for each changed runtime component, unless the user specifies a different version. Keep the app version aligned in `mgu-app.json`, `package/package.json`, `package/npm-shrinkwrap.json`, and `package/rhmiData/application.json`. Keep the on-demand reader version in `tools/pp-data-overlays/diagnostics-component.json` aligned with both app and overlay requirements. Keep the companion version in `tools/pp-data-overlays/component.json`. When the app needs a companion update, bump the app too and set the matching `mguRequires.pp-data-overlays` in `package/package.json`. Artwork shared by both packages is one example. Update live version references when releasing. Keep the released versions and archives for changes limited to tests, developer tools, or documentation.
+Bump one patch version for each changed runtime component, unless the user specifies a different version. Keep the app version aligned in `mgu-app.json`, `package/package.json`, `package/npm-shrinkwrap.json`, and `package/rhmiData/application.json`. Keep the on-demand reader version in `tools/pp-data-overlays/diagnostics-component.json` aligned with both app and overlay requirements. Keep the widget version in `tools/pp-data-overlays/widgets-component.json` aligned with both parent requirements. Keep the companion version in `tools/pp-data-overlays/component.json`. When the app needs a companion update, bump the app too and set the matching `mguRequires.pp-data-overlays` in `package/package.json`. Artwork shared by both packages is one example. Update live version references when releasing. Keep the released versions and archives for changes limited to tests, developer tools, or documentation.
 
 ```sh
 pp_release_dir=$(mktemp -d)
@@ -303,7 +305,7 @@ python3 -B tools/pp-data-overlays/build.py \
   --out "$pp_release_dir/artifacts" --repo-out "$pp_release_dir/store-stage"
 ```
 
-Always stage into a fresh directory. Reject nested release archives and verify only one app archive in the final branch download. The companion needs its own eight artwork files and three font atlases to render with the app closed. The builder emits deterministic archives and a catalog. The app archive is a BMW SDK donor-linked source package. Its only top-level entries are `mgu-app.json`, `package/`, and `src/`. Production dependencies and resources belong where the head unit expects them. The eight Shift Encouragement pictures are runtime artwork in `package/renderer/shift-artwork/`. Keep test fixtures, local SDK material, `node_modules`, developer tools, and exported screen previews outside the application package. Validate the dependency, component file list, root and packaged versions, file hashes, and declared iDrive generation.
+Always stage into a fresh directory. Reject nested release archives and verify only one app archive in the final branch download. Widgets needs its own eight artwork files and three font atlases to render with the app closed. The builder emits deterministic archives and a catalog. The app archive is a BMW SDK donor-linked source package. Its only top-level entries are `mgu-app.json`, `package/`, and `src/`. Production dependencies and resources belong where the head unit expects them. The eight Shift Encouragement pictures are runtime artwork in `package/renderer/shift-artwork/`. Keep test fixtures, local SDK material, `node_modules`, developer tools, and exported screen previews outside the application package. Validate the dependency, component file list, root and packaged versions, file hashes, and declared iDrive generation.
 
 Use Robert's validator for the companion's minimum supported deploy release and a current relevant revision. The example uses `0.7.11`, the current companion minimum, and upstream `main`. Record the actual commit or tag used. The local helper calls the archive validator in a temporary directory and never invokes its install command.
 
@@ -319,7 +321,7 @@ for pp_validator in deploy-min deploy-current; do
 done
 ```
 
-You can repeat the build to another temporary directory and compare all three archive hashes. The local archive validator and Python test do not link the car's donor or perform a MainApp installation. If a shell is already authorized on the target unit, the installed `mgu-deploy.sh check --artifact <app.tgz> --artifact <diagnostics.tgz> --artifact <overlays.tgz>` is the upstream read-only preflight for that environment. [MGU Store publishing guide](https://github.com/robertnisipeanu/mgu-store/blob/main/docs/PUBLISHING.md)
+You can repeat the build to another temporary directory and compare all four archive hashes. The local archive validator and Python test do not link the car's donor or perform a MainApp installation. If a shell is already authorized on the target unit, the installed `mgu-deploy.sh check --artifact <app.tgz> --artifact <widgets.tgz> --artifact <diagnostics.tgz> --artifact <overlays.tgz>` is the upstream read-only preflight for that environment. [MGU Store publishing guide](https://github.com/robertnisipeanu/mgu-store/blob/main/docs/PUBLISHING.md)
 
 ## Verify iDrive launch
 
@@ -338,11 +340,12 @@ On the head unit, check a cold start from Apps and a second launch from the PP s
 2. Copy the candidate's `store-stage/` contents over the Store checkout without deleting its history or root README. Then remove the previous versioned app archive from `apps/pp_engine_preview/`, so that only the current one is on the branch. MGU Store refuses a source whose branch download is larger than 64 MiB and reports `More than expected 67108864 bytes`; the 0.2.48 release ran into this with 33 archives on the branch. Removed archives stay in the Store repository's history. Check the size with `git archive --format=tar.gz HEAD | wc -c` before pushing. Review any payload paths deleted from the companion manifest and remove only those obsolete files from its staged source directory. The builder prepares these paths:
 
    - `apps/pp_engine_preview/app.json`, `icon.png`, and `pp_engine_preview@<app-version>.tgz`
+   - `native/pp-data-widgets/component.json`, its service unit and declared payload
    - `native/pp-data-diagnostics/component.json` and its declared files, including the reader and intake
    - `native/pp-data-overlays/component.json`, its declared payload, and companion README
    - `mgu-repo.json`, `tools/store-fault-catalog.py`, and `tools/prepare-fault-catalog.py` for the branch build. The Store needs these scripts alongside the bare source archive.
 
-3. On the Store's `main`, compare the staged archive with the built one. Check that `app.json` lists the app version and both required tool versions. Check both native manifests, their dependency versions and every declared `from` path. Check that only PP DATA, Overlays and Diagnostics are discoverable, then commit and push the Store changes together. Do not upload the USB/HTTPS catalog bundle to this branch. The car builds the system package from the versioned source archive and the Store builds both tools from their native manifests.
+3. On the Store's `main`, compare the staged archive with the built one. Check that `app.json` lists the app version and all three required tool versions. Check all three native manifests, their dependency versions and every declared `from` path. Check that only PP DATA, Overlays, Widgets and Diagnostics are discoverable, then commit and push the Store changes together. Do not upload the USB/HTTPS catalog bundle to this branch. The car builds the system package from the versioned source archive and the Store builds all three tools from their native manifests.
 4. After each push compare `git rev-parse HEAD` with `git ls-remote origin refs/heads/main`. Include the Store commit link, all three versions for runtime changes, what passed, and outstanding real-car checks when handing off. Follow the current docs and normal Git credential helper. Keep tokens out of logs, commands, URL strings, and docs. A GitHub connector permission denial is an access problem to report and resolve on the user's repos.
 
 To stage the generated Store files, set `PP_STORE_CHECKOUT` to the absolute path of your verified Store checkout and use the build's `pp_release_dir`:
@@ -360,13 +363,13 @@ git -C "$PP_STORE_CHECKOUT" diff --check
 
 Review and stage only the release files for the intended components. Use a normal fast-forward push to `origin main` in each verified checkout. Do not rewrite either branch's history.
 
-In the car, add `https://github.com/Boostedda13/PP-ID8-APPS/tree/main` as the GitHub source. The PP DATA app pulls in Overlays and Diagnostics through declared Store dependencies. The source remains separate from the Store's built-in sources even if GitHub shows the same signed-in account next to several sources. The Store handles dependency removal. Follow any pending iDrive restart shown by the Store.
+In the car, add `https://github.com/Boostedda13/PP-ID8-APPS/tree/main` as the GitHub source. The PP DATA app pulls in Overlays, Widgets and Diagnostics through declared Store dependencies. The source remains separate from the Store's built-in sources even if GitHub shows the same signed-in account next to several sources. The Store handles dependency removal. Follow any pending iDrive restart shown by the Store.
 
 ## On-car checks when a change affects them
 
 - Run the [standalone widget and climate switch checklist](HANDOFF.md#parked-reproduction-and-acceptance) before opening PP DATA after a cold start. Record the exact background caption.
 
-- Test Settings → Diagnostics Off with the car parked. Check Off persists after reopening PP DATA. Verify no new PP diagnostic traffic on Engine, Fault Codes and both widgets with the app closed, including fallback RPM. Test On again only after disconnecting any external diagnostic tool. Do not use an actual flash as a test.
+- Check the single climate-bar PP switch with zero shortcuts. For complete diagnostic silence turn PP Off, close PP DATA and verify no further diagnostic requests. Never use a flash as a test.
 - Park the G87 and follow [widget selection](../README.md#pp-data-cluster-widget-test) after a normal full head-unit start. Check PP DATA and PP FUEL separately in ROAD and supported M layouts, returning to Maps, changing tabs and leaving PP DATA. Keep the widget selected with the app closed for ten minutes, then select Maps. Confirm the widget reader stops. Check Shift images on Head unit, Dash and Both for live and simulated artwork. While parked, switch PP DATA to PP FUEL during Simulate and confirm artwork follows the selected widget. Check that Maps stays clear. Check background updates with Simulate off and the app closed. Preserve Store logs before restarting if either display disappears. Do not restart the cluster renderer service manually.
 
 - Confirm installed versions and source. Test the upgrade path with existing app and overlay settings. Before updating, record a non-default RPM alarm and its Off state, another gauge setting, and the selected units. Check them after the first launch and after reopening PP DATA. If the Store queues replacement on reboot, repeat these checks after the requested restart.

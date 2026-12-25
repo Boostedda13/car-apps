@@ -30,6 +30,7 @@ function validate(deployFile, output) {
         ['pp_engine_preview', 'app'],
         ['pp-data-overlays', 'tool'],
         ['pp-data-diagnostics', 'tool'],
+        ['pp-data-widgets', 'tool'],
     ]);
     const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'pp-data-archive-check-'));
     try {

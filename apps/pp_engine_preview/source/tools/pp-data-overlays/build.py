@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build PP DATA and its iDrive 8 overlay and on-demand diagnostics tools."""
+"""Build PP DATA and its iDrive 8 overlay, widget and on-demand diagnostics tools."""
 
 import argparse
 import gzip
@@ -80,10 +80,14 @@ def app_payload(app):
     if any(version != expected for version in versions):
         raise ValueError("mgu-app, package, shrinkwrap and RHMI metadata must agree")
     entries = {"mgu-app.json": (payload(ROOT / "mgu-app.json"), 0o644)}
+    # Only the cluster service draws the board. Head-unit shift previews
+    # still need their own frames when the cluster service isn't running.
+    omitted = {package / "renderer" / name for name in ("performance-widget.js", "wordmark.gz", "turbo.gz")}
+    # A developer's local validation catalog must only enter explicitly selected builds.
+    omitted.add(package / "data/fault-catalog.pack")
     for directory in (ROOT / "src", package):
         for file in directory.rglob("*"):
-            # A developer's local validation catalog must only enter explicitly selected builds.
-            if not file.is_dir() and file != package / "data/fault-catalog.pack":
+            if not file.is_dir() and file not in omitted:
                 entries[file.relative_to(ROOT).as_posix()] = (payload(file), 0o644)
     if any("/node_modules/" in file or file.endswith("/javascript/app.js") for file in entries):
         raise ValueError("The PP DATA source package must leave the BMW SDK to the head unit")
@@ -154,17 +158,20 @@ def stage_repo(out, app_component, tools, release):
 
 def build(out, repo_out=None, fault_catalog=None):
     app = read_json(ROOT / "mgu-app.json")
-    tools = [read_json(TOOL / name) for name in ("component.json", "diagnostics-component.json")]
+    tools = [read_json(TOOL / name) for name in ("component.json", "diagnostics-component.json", "widgets-component.json")]
     app_entries, icon_name, icon, app_requires = app_payload(app)
     if fault_catalog is not None:
         converter = runpy.run_path(str(ROOT / "tools/dev/prepare-fault-catalog.py"))
         app_entries["package/data/fault-catalog.pack"] = (converter["catalog_bytes"](fault_catalog), 0o644)
-    overlays, diagnostics = tools
+    overlays, diagnostics, widgets = tools
     for tool in tools:
         if app_requires.get(tool["id"]) != tool["version"]:
             raise ValueError("App requirement must match the packaged " + tool["id"])
-    if overlays["requires"].get(diagnostics["id"]) != diagnostics["version"]:
-        raise ValueError("Overlay diagnostics requirement must match its packaged version")
+    for parent, child in ((overlays, widgets), (overlays, diagnostics), (widgets, diagnostics)):
+        if parent["requires"].get(child["id"]) != child["version"]:
+            raise ValueError(parent["id"] + " must require the packaged " + child["id"])
+    if widgets["requires"]["cluster-render"] != overlays["requires"]["cluster-render"]:
+        raise ValueError("Widget renderer and cluster registrations require different renderer versions")
     out.mkdir(parents=True, exist_ok=True)
     app_archive = pack(out / f'{app["id"]}@{app["version"]}.tgz', app_entries)
     (out / icon_name).write_bytes(icon)
@@ -192,7 +199,7 @@ def build(out, repo_out=None, fault_catalog=None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--out", type=Path, required=True, help="Directory for the three artifacts and the Store catalog")
+    parser.add_argument("--out", type=Path, required=True, help="Directory for the four artifacts and the Store catalog")
     parser.add_argument("--repo-out", type=Path, help="Separate directory for a branch-source release tree")
     parser.add_argument("--fault-catalog", type=Path,
                         help="Include ECU definitions from a data-only catalog directory in the PP DATA app")

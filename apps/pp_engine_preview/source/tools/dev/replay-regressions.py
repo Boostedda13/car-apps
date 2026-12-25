@@ -1,4 +1,4 @@
-"""Run current app and companion regressions against source and freshly built packages."""
+"""Run app, overlay, widget and diagnostic regressions against source and freshly built packages."""
 
 import argparse
 from collections import Counter
@@ -14,8 +14,10 @@ import xml.etree.ElementTree as ET
 
 SOURCE = Path(__file__).resolve().parents[2]
 SUITES = {
+    "pp-data-widgets": (
+        "performance-widget.cjs", "cluster-widget.cjs", "widget-worker.cjs", "widget-settings.cjs",
+    ),
     "pp-data-overlays": (
-        "performance-widget.cjs", "cluster-widget.cjs", "widget-worker.cjs", "widget-settings.cjs", "widget-live.cjs",
         "seat-led-strip.cjs", "seat-climate.cjs", "seat-fourth-tap.cjs", "seat-draw-commands.cjs",
         "seat-alpha.cjs", "seat-composition.cjs", "seat-iterio-ownership.cjs",
         "overlay-strip-recovery.cjs", "overlays-service-start.cjs", "seat-climate-worker.cjs",
@@ -34,6 +36,7 @@ SUITES = {
 }
 
 
+WIDGET_PAIR = ("widget-live.cjs",)
 PAIRED = ("overlays-settings.cjs", "overlays.cjs", "shortcut-icons.cjs")
 # These test the developer tools themselves, which are absent from production.
 DEVELOPER = ("fault-audit.cjs", "seat-frame-checker.cjs")
@@ -61,7 +64,7 @@ def check(root, filenames, label):
 
 def main():
     argparse.ArgumentParser(description=__doc__).parse_args()
-    assigned = Counter(PAIRED + DEVELOPER + sum(SUITES.values(), ()))
+    assigned = Counter(PAIRED + WIDGET_PAIR + DEVELOPER + sum(SUITES.values(), ()))
     files = sorted(file.name for file in (SOURCE / "tests").glob("*.cjs"))
     if assigned != Counter(files):
         raise SystemExit(f"Update release test assignments. Missing: {Counter(files) - assigned}, "
@@ -85,15 +88,22 @@ def main():
             target = tmp / component
             target.mkdir()
             subprocess.run(["tar", "-xzf", str(archive), "-C", str(target)], check=True)
-            root = target / "files" if component == "pp-data-overlays" else target
-            if component == "pp-data-overlays":
-                # Replay the worker and its on-demand reader together, using
-                # only the two packaged file trees, never the working sources.
-                reader = artifacts / components["pp-data-diagnostics"]["artifact"]["name"]
-                subprocess.run(["tar", "-xzf", str(reader), "-C", str(target), "files/"], check=True)
+            root = target / "files" if package["kind"] == "tool" else target
             shutil.copytree(SOURCE / "tests", root / "tests")
             packaged.update(check(root, suites, archive.name))
         # Pair only cross-component cases after isolated dependency checks.
+        # Cross-service IPC and diagnostic handoff use only published payloads.
+        widget_root = tmp / "pp-data-widgets"
+        reader = artifacts / components["pp-data-diagnostics"]["artifact"]["name"]
+        diagnostic_root = tmp / "pp-data-diagnostics"
+        diagnostic_root.mkdir()
+        subprocess.run(["tar", "-xzf", str(reader), "-C", str(diagnostic_root), "files/"], check=True)
+        # Exercise the actual socket and app bridge before merging any test fixtures.
+        subprocess.run(["node", str(SOURCE / "tools/dev/verify-widget-package.cjs"), str(tmp)], check=True)
+        subprocess.run(["tar", "-xzf", str(reader), "-C", str(widget_root), "files/"], check=True)
+        client = Path("files/tools/pp-data-overlays/widget-client.js")
+        shutil.copyfile(tmp / "pp-data-overlays" / client, widget_root / client)
+        packaged.update(check(widget_root / "files", WIDGET_PAIR, "Packaged widget, client and reader"))
         paired = tmp / "paired"
         paired.mkdir()
         (paired / "tools").symlink_to(tmp / "pp-data-overlays/files/tools", target_is_directory=True)

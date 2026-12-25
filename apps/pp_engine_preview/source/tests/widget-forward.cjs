@@ -209,7 +209,7 @@ test('Both selected widgets receive fresh shared readings on each permitted page
     }
 });
 
-test('Diagnostics off blocks all automatic and manual TASU routes until recovery and trusted re-enable', async t => {
+test('Unresolved settings pause foreground TASU until recovery, retired flags do not strand the app', async t => {
     const fs = require('node:fs');
     const path = require('node:path');
     const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'pp-diagnostics-gate-'));
@@ -223,7 +223,7 @@ test('Diagnostics off blocks all automatic and manual TASU routes until recovery
     const diag = app.diagnostics;
     assert.equal(diag.enabled,false);
     draw();
-    assert.equal(app.restoreSettings({diagnosticsEnabled:false,mhdStrip:true}),true);
+
     app.clusterTarget = 'ppdata';
     assert.equal(draw().engine.mhd,undefined);
     app.action('mhd:1:2');
@@ -243,26 +243,17 @@ test('Diagnostics off blocks all automatic and manual TASU routes until recovery
     await Promise.all([diag.scanFaults(), diag.clearFaults(18), diag.adjustMhd(1,2), diag.readMhdMap()]);
     assert.equal(opened.mock.callCount(),0);
     app.select('settings');
-    app.action('settings:diagnostics');
+    assert(!app.action('settings:diagnostics'));
+    assert.equal(app.restoreSettings({diagnosticsEnabled:false,mhdStrip:true}),true);
     assert.equal(diag.enabled,true);
     assert.equal(make().diagnostics.enabled,true);
     const tick = t.mock.method(diag,'tick',()=>{});
     app.select('fuel');
     draw();
     assert.equal(tick.mock.callCount(),1);
-    app.select('settings');
-    app.action('settings:diagnostics');
-    assert.equal(diag.enabled,false);
-    assert.equal(make().diagnostics.enabled,false);
-    const sync = t.mock.method(app.settingsStore,'sync',()=>false);
-    app.action('settings:diagnostics');
-    assert.equal(diag.enabled,false,'an unsaved enable must not open the gate');
-    sync.mock.restore();
-    app.flushSettings();
-    assert.equal(diag.enabled,true);
 });
 
-test('A busy TASU read cannot retry across a rapid diagnostics Off and On', async t => {
+test('A busy TASU read cannot retry after a rapid queue suspension and resume', async t => {
     const {Diagnostics,obd} = require('../package/data/diagnostics');
     t.mock.timers.enable({apis:['Date','setTimeout'],now:10000});
     let sends = 0;
@@ -283,15 +274,25 @@ test('A busy TASU read cannot retry across a rapid diagnostics Off and On', asyn
     assert.equal(diag.retryAt,0);
 });
 
-test('diagnostic switch bypasses the sample interval even on the Settings tab', () => {
+test('foreground heartbeats carry no persistent widget control', () => {
     const sent = [];
     const socket = Object.assign(new EventEmitter(), {resume(){}, write(s){sent.push(JSON.parse(s));}, destroy(){}});
     const widget = createWidget(() => socket, () => 1000);
-    widget.update(false,true);
-    widget.update(false,false);
-    widget.update(false,false);
-    widget.update(false,true);
-    assert.deepEqual(sent.map(m=>m.diagnosticsEnabled),[true,false,true]);
+    widget.update(false);
+    widget.update(false);
+    assert.equal(sent.length,1);
+    assert.equal('diagnosticsEnabled' in sent[0],false);
     assert(sent.every(m=>m.data===false));
+    widget.close();
+});
+
+test('artwork relay strips unrelated app settings and never arms a widget',()=>{
+    const sent=[];
+    const socket=Object.assign(new EventEmitter(),{resume(){},write(s){sent.push(JSON.parse(s));},destroy(){}});
+    const widget=createWidget(()=>socket);
+    const artwork={language:'es',shiftDestination:'dash',shiftPointEncouragement:true,shiftStartRpm:6000,shiftOptimalRpm:7200};
+    widget.update(false,{...artwork,enabled:true,simulate:true,mhdStrip:true});
+    assert.deepEqual(sent[0].artwork,artwork);
+    assert.equal(sent[0].data,false);
     widget.close();
 });
