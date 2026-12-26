@@ -668,7 +668,7 @@ test('the Settings button waits for a running seat button check instead of faili
     } finally { service.stop(); }
 });
 
-test('a Settings request nobody waits for any more is not sent to the other tool', async () => {
+test('a Settings request still waiting when the service stops is not sent to the other tool', async () => {
     const [driver] = SEAT_KEYS;
     let release;
     const held = new Promise(resolve => { release = resolve; });
@@ -679,18 +679,15 @@ test('a Settings request nobody waits for any more is not sent to the other tool
     await service.start();
     await service.settle();
     try {
-        const gone = service.settings();
-        const stays = service.settings();
+        const waiting = service.settings();
         service.show(driver);
         await service.settle();
-        gone.emit('data', '{"op":"hide-iterio-seat-buttons"}\n');
-        stays.emit('data', '{"op":"hide-iterio-seat-buttons"}\n');
+        waiting.emit('data', '{"op":"hide-iterio-seat-buttons"}\n');
         await service.settle();
-        gone.destroy(); // Settings was left while its request waited behind the check.
-        service.stop(); // Then the service is stopped with the other request still waiting.
+        service.stop();
         release();
         await service.settle();
-        assert.deepEqual(service.asked, [[driver]], 'neither waiting request opens a connection');
+        assert.deepEqual(service.asked, [[driver]], 'the waiting request opens no connection');
     } finally { service.stop(); }
 });
 

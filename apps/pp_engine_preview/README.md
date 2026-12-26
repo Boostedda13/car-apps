@@ -8,5 +8,3 @@ Add [Boostedda13/PP-ID8-APPS](https://github.com/Boostedda13/PP-ID8-APPS) to MGU
 - [Dedicated Cloud setup, test and preview commands, and Store publishing](source/docs/WORKFLOW.md)
 - [Project handoff and lessons learned](source/docs/HANDOFF.md)
 - [Copyable prompt for a new PP DATA session](source/docs/NEXT-SESSION.md)
-
-The simulated `0.1.1` installer was retired from this fork's catalog. Its source and archive remain in Git history.

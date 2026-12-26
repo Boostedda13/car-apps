@@ -49,6 +49,9 @@ function artworkSource(files, width, height, optional) {
                 if (!pendingRead && this.picture(index) === undefined) pendingRead = read(index);
                 return pendingRead;
             },
+            loadNext() {
+                for (let index = 0; index < files.length && !pendingRead; index++) this.load(index);
+            },
             refused(id, client) {
                 for (const picture of pictures.values()) {
                     if (picture && (id === null ? client.sent.image.has(picture.imageId) : picture.imageId === id)) {

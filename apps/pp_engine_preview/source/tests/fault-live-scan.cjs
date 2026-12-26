@@ -437,6 +437,53 @@ test('leaving during a busy read cancels retries and a busy clear is never resen
     assert.deepEqual(requests, [[34, 'f150'], [20, 'ffffff']]);
 });
 
+test('clearing codes needs a stopped car, and a clear in progress ends when the car moves', async (t) => {
+    let moving = false;
+    let resets = 0;
+    const sent = [];
+    let answer;
+    const diagnostics = {
+        faultScanReadyAt: 0, reset() { resets++; },
+        async identifyFaultUnits() { return new Map(); },
+        async scanFaults() {
+            return new Map([[0x12, Buffer.from('5902ff12b30408', 'hex')], [0x40, Buffer.from('5902ff12345608', 'hex')]]);
+        },
+        clearFaults(address, beforeSend) {
+            beforeSend();
+            sent.push(address);
+            return new Promise((resolve) => { answer = resolve; });
+        },
+    };
+    const faults = new Faults(diagnostics, directory(t), (now, parked) => parked && moving ? { text: 'Stop the car', tone: 'warning' } : null);
+    const clearDisabled = () => faults.update(Date.now()).faults.controls.find(({ id }) => id === 'clear-all').disabled;
+    await faults.start();
+    assert(!clearDisabled());
+    moving = true;
+    assert(clearDisabled());
+    faults.action('clear-all');
+    assert.equal(faults.confirmation, null);
+
+    moving = false;
+    faults.action('clear-all');
+    assert(faults.confirmation);
+    moving = true;
+    faults.update(Date.now());
+    assert.equal(faults.confirmation, null, 'moving withdraws the question');
+    moving = false;
+    faults.action('clear-all');
+    faults.action('clear-confirm');
+    resets = 0;
+    await new Promise(setImmediate);
+    assert.deepEqual(sent, [0x12]);
+    moving = true;
+    faults.update(Date.now());
+    assert.equal(faults.operation, null);
+    assert.equal(resets, 1);
+    answer([0x54]);
+    await new Promise(setImmediate);
+    assert.deepEqual(sent, [0x12], 'the next module is not cleared');
+});
+
 test('persistent transport contention stops after four retries and leaves Scan enabled', async (t) => {
     const { faults, requests, advance } = busyScanner(t, [null, ...Array(5).fill('BUSY')]);
     const done = faults.start();

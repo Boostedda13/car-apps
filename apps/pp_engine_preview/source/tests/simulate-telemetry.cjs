@@ -184,3 +184,25 @@ test('selected widgets accelerate the one foreground timer without changing faul
     t.mock.timers.tick(1000);
     assert.equal(count,11);
 });
+
+test('a slow reading does not hold back another one from the same service', async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: 10000 });
+    let connects = 0, rpmReads = 0, temperatureReads = 0, finish;
+    const proxy = {
+        statusEngineSpeed2: { async getValue() { rpmReads++; return crankshaft(12000); } },
+        statusEngineTemperature: { getValue() { temperatureReads++; return new Promise((resolve) => { finish = resolve; }); } },
+    };
+    const telemetry = new Telemetry((service) => { if (service === CDS) connects++; return Promise.resolve(service === CDS ? proxy : {}); }, () => {});
+    t.after(() => telemetry.hide());
+    telemetry.show('engine');
+    for (let i = 0; i < 20; i++) { await turn(); t.mock.timers.tick(100); }
+    await turn();
+    assert.equal(connects, 1);
+    assert.equal(temperatureReads, 1, 'the unanswered reading is not asked again');
+    assert(rpmReads >= 18, rpmReads + ' RPM reads in two seconds');
+    finish({ temperatureEngineOilDrive: 140, temperatureEngineDrive: 138 });
+    await turn();
+    t.mock.timers.tick(100);
+    await turn();
+    assert.equal(temperatureReads, 2);
+});

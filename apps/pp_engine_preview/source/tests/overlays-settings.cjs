@@ -64,7 +64,6 @@ function render(language = 'en', name) {
         assert(!seen.has(box.id), 'duplicate target ' + box.id);
         seen.add(box.id);
         assert(!box.id.startsWith('overlay:group:'), 'obsolete settings tab ' + box.id);
-        assert.notEqual(box.id, 'overlay:widget-diagnostics', 'the climate bar owns the PP switch');
         targets.slice(0, i).forEach((other) => assert(
             box.x >= other.x + other.w || other.x >= box.x + box.w ||
             box.y >= other.y + other.h || other.y >= box.y + box.h, box.id + ' overlaps ' + other.id));
@@ -257,12 +256,10 @@ test('Overlays overview, native focus and shortcut pickers in English and Spanis
     deliver({ state: state(4) });
     assert.strictEqual(overlays.view().busy, false);
     const hideAction = 'hide-iterio-seat-buttons';
-    const stateWithHeat = { ...state(4), backgroundDiagnostics: true };
+    const stateWithHeat = state(4);
     const requestCount = requests.length;
     deliver({ update: true, state: stateWithHeat });
     assert.strictEqual(requests.length, requestCount, 'receiving seat state must not change another tool');
-    overlays.action('overlay:widget-diagnostics');
-    assert.strictEqual(requests.length, requestCount, 'retired Settings action sends no command');
     for (const language of ['en', 'es']) {
         const name = translator(language)('Hide IterioDev seat buttons');
         checkOverview(language, [name], []);

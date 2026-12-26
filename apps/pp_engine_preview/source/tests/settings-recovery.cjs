@@ -260,15 +260,44 @@ test('an atomic write failure preserves the last complete file and later retries
     assert.equal(restarted.flow.k, saved.fuelScale);
 });
 
-test('legacy diagnostic switches cannot control widgets or disable a recovered foreground session', t => {
+test('diagnostic switches saved by older versions cannot control widgets or disable a recovered foreground session', t => {
     const { open, read } = fixture(t);
     const app = open();
     assert.equal(app.diagnostics.enabled, false);
     assert(app.restoreSettings({ diagnosticsEnabled:false, backgroundDiagnostics:false, language:'es' }));
     assert.equal(app.diagnostics.enabled, true);
-    app.select('settings');
-    assert(!app.action('settings:diagnostics'));
-    assert(!app.action('settings:background-diagnostics'));
     assert.equal(read().language,'es');
     assert.equal(open().diagnostics.enabled,true);
+});
+
+test('a failed settings write keeps live readings running and is retried without another edit', (t) => {
+    const saved = preferences();
+    const { file, open, read } = fixture(t, saved);
+    const app = open();
+    const rename = fs.renameSync;
+    const blocked = t.mock.method(fs, 'renameSync', function (from, to) {
+        if (to === file) throw Object.assign(new Error('settings filesystem full'), { code: 'ENOSPC' });
+        return rename.call(this, from, to);
+    });
+    app.select('settings');
+    app.action('settings:spanish');
+    assert.equal(app.diagnostics.enabled, true, 'a full disk does not stop the gauges');
+    blocked.mock.restore();
+    const now = Date.now();
+    app.update({ sae: false }, {}, now + 1000, null);
+    assert.notEqual(read().language, 'es', 'the retry waits');
+    app.update({ sae: false }, {}, now + 61000, null);
+    assert.equal(read().language, 'es');
+});
+
+test('an unreadable pending journal is discarded instead of blocking every later save', (t) => {
+    const saved = preferences();
+    const { file, open, read } = fixture(t, saved);
+    const journal = require('node:path').join(require('node:path').dirname(file), 'pp-settings-pending.json');
+    fs.writeFileSync(journal, '');
+    const app = open();
+    app.select('settings');
+    app.action('settings:spanish');
+    assert.equal(read().language, 'es');
+    assert.equal(fs.existsSync(journal), false);
 });

@@ -14,10 +14,6 @@ const REQUESTS = [
     ...IGNITION.map(id => request(id, 500)), request(0x52, 30000), MHD_ETHANOL,
 ];
 
-function splitAngles(frame) {
-    return splitWords(frame, IGNITION);
-}
-
 function splitWords(frame, ids) {
     if (!frame || frame.length !== 1 + 4 * ids.length || frame[0] !== 0x62) return null;
     const parts = [];
@@ -51,7 +47,7 @@ function alcoholPercent(reply) {
         fallback[2] * 100 / 255 : null;
 }
 
-function decodeCluster(reply, outside, intakeFallback) {
+function decodeCluster(reply, outside) {
     function read(id, size, age) {
         const obd = id <= 255;
         const bytes = reply(obd ? 1 : 0x22, id, age);
@@ -64,7 +60,7 @@ function decodeCluster(reply, outside, intakeFallback) {
     const air = read(0x4201, 2, 45000) * 0.0390625;
     const preBoost = charge > 0 && charge < 5119.9 && air >= 300 && air <= 1200 ? (charge - air) / 1000 : null;
     const temp = read(15, 1, 12000);
-    const intake = temp < 255 ? temp - 40 : intakeFallback;
+    const intake = temp < 255 ? temp - 40 : null;
     const ambient = Number.isFinite(outside) ? outside : read(0x46, 1, 30000) - 40;
     const heat = Number.isFinite(intake) && Number.isFinite(ambient) && ambient < 215 ? intake - ambient : null;
     const pull = read(0x554c, 1, 7500);
@@ -76,7 +72,6 @@ function decodeCluster(reply, outside, intakeFallback) {
     return { preBoost, intake, heat, angles, ethanol: alcoholPercent(reply),
         retard: Number.isFinite(pull) ? (pull >= 128 ? pull - 256 : pull) * 0.375 : null };
 }
-
 
 const FUEL_WORDS = [0x5658, 0x56c1, 0x5889, 0x5816, 0x58f3];
 const FUEL_REQUESTS = FUEL_WORDS.concat(0x550d, 0x52)
@@ -97,4 +92,4 @@ function decodeFuel(reply) {
         lambda: value(0x5889, 1 / 4096), lambdaTarget: value(0x5816, 1 / 4096),
         lowPsi: value(0x58f3, 0.0001 * psiPerMPa), ethanol: alcoholPercent(reply) };
 }
-module.exports = { DME_SOFTWARE, MHD_ETHANOL_READ, hasMhdEthanol, splitWords, REQUESTS, IGNITION, splitAngles, decodeCluster, FUEL_WORDS, FUEL_REQUESTS, decodeFuel };
+module.exports = { DME_SOFTWARE, MHD_ETHANOL_READ, hasMhdEthanol, splitWords, REQUESTS, IGNITION, decodeCluster, FUEL_WORDS, FUEL_REQUESTS, decodeFuel };

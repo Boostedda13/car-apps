@@ -65,8 +65,8 @@ class Telemetry {
         this.connect = connect;
         this.onReadings = onReadings;
         this.links = sources.map((source) => ({
-            source, attributes: Object.keys(source.attributes), proxy: null, pending: false, due: {}, retryAt: 0,
-            events: {}, subscriptions: new Set(),
+            source, attributes: Object.keys(source.attributes), proxy: null, connecting: false,
+            pending: new Set(), due: {}, retryAt: 0, events: {}, subscriptions: new Set(),
         }));
         this.session = null;
         this.pressureUnit = undefined;
@@ -159,29 +159,36 @@ class Telemetry {
         if (this.session !== session) return;
         for (const link of this.links) {
             const { source } = link;
-            if (link.pending || now < link.retryAt || !source.pages.includes(session.page)) continue;
+            if (link.connecting || now < link.retryAt || !source.pages.includes(session.page)) continue;
             const attributes = link.attributes.filter((name) => {
                 const pages = source.fieldPages && source.fieldPages[name];
-                return !link.subscriptions.has(name) && now >= (link.due[name] || 0) && (!pages || pages.includes(session.page));
+                return !link.pending.has(name) && !link.subscriptions.has(name) &&
+                    now >= (link.due[name] || 0) && (!pages || pages.includes(session.page));
             });
             if (attributes.length) this.poll(link, session, attributes, now);
         }
     }
 
     async poll(link, session, attributes, now) {
-        link.pending = true;
         const source = link.source;
         const page = session.page;
         for (const name of attributes) {
             const fast = session.rate === ENGINE_REFRESH_MS && source.fast && source.fast.includes(name);
             link.due[name] = now + (fast ? ENGINE_REFRESH_MS : source.intervalMs);
         }
+        // Each reading waits only for its own reply. One connection attempt serves them all.
+        const once = async (name, read) => {
+            link.pending.add(name);
+            try { await read(); } finally { link.pending.delete(name); }
+        };
         try {
             if (!link.proxy) {
+                link.connecting = true;
                 link.proxy = await this.connect(source.interface, source.instance, { timeoutMs: 5000 });
+                link.connecting = false;
             }
             if (source.subscribeOnly) {
-                await Promise.all(attributes.map(async (name) => {
+                await Promise.all(attributes.map((name) => once(name, async () => {
                     const property = link.proxy[name];
                     if (!property || typeof property.subscribe !== 'function') return;
                     try {
@@ -194,11 +201,11 @@ class Telemetry {
                     } catch (error) {
                         // Retry this attribute on its next due time while its page is open.
                     }
-                }));
+                })));
                 return;
             }
             if (this.session !== session || session.page !== page) return;
-            await Promise.all(attributes.map(async (name) => {
+            await Promise.all(attributes.map((name) => once(name, async () => {
                 const shiftPreview = session.shiftPreview;
                 const columns = source.attributes[name];
                 // A cold proxy may take seconds to connect. Date the actual vehicle
@@ -231,12 +238,11 @@ class Telemetry {
                         for (const key of Object.keys(columns)) delete shiftPreview[key];
                     }
                 }
-            }));
+            })));
         } catch (error) {
             link.proxy = null;
+            link.connecting = false;
             link.retryAt = Date.now() + RETRY_MS;
-        } finally {
-            link.pending = false;
         }
     }
 }

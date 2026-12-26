@@ -24,11 +24,31 @@ function spawnDiagnostics() {
 // Children may load the firmware interface generator before their first message.
 // Their own 15 second startup limit expires first and reports the reason.
 const STARTUP_MS = 20000;
+const MAX_RETRY_MS = 30000;
+const STEADY_MS = 60000;
+const PAUSE_MS = 1000;
+
+// Each start loads the BMW database. Wait longer while a child keeps failing.
+function createBackoff(shortest, clock) {
+    let delay = shortest, startedAt = 0, until = 0;
+    return {
+        started() { startedAt = clock(); },
+        failed() {
+            const now = clock();
+            if (now - startedAt >= STEADY_MS) delay = shortest;
+            until = now + delay;
+            delay = Math.min(delay * 2, MAX_RETRY_MS);
+        },
+        ready(now) { return now >= until || until - now > MAX_RETRY_MS; },
+        clear() { until = 0; delay = shortest; },
+    };
+}
 
 // Only one child, including during shutdown. A busy IPC channel drops ticks
 // rather than queuing expired permissions or delaying foreground takeover.
 function diagnosticClient(spawn, clock) {
-    let active, latest, retry = 0, lastExit;
+    const retry = createBackoff(5000, clock);
+    let active, latest, lastExit, sampledAt = 0;
     function stop() {
         latest = null;
         const s = active;
@@ -40,11 +60,15 @@ function diagnosticClient(spawn, clock) {
     }
     function sample(fuel, until, passive) {
         const now = clock();
+        // Standby freezes the owner and the reader together. Its silence then proves nothing.
+        if (active && now - sampledAt > PAUSE_MS) active.heard = now;
+        sampledAt = now;
         if (until <= now) { stop(); return; }
-        if (!active && (now >= retry || retry - now > 5000)) {
+        if (!active && retry.ready(now)) {
             let child;
+            retry.started();
             try { child = spawn(); }
-            catch (error) { retry = now + 5000; console.warn('PP DATA Diagnostics:', error.message); return; }
+            catch (error) { retry.failed(); console.warn('PP DATA Diagnostics:', error.message); return; }
             const s = active = { child, heard: now, fuel, limit: STARTUP_MS };
             child.on('error', () => { if (active === s) stop(); });
             // Node omits 'close' after the owner calls disconnect(). Without 'exit'
@@ -54,7 +78,7 @@ function diagnosticClient(spawn, clock) {
                 if (active !== s) return;
                 latest = active = null;
                 if (s.closing) return;
-                retry = clock() + 5000;
+                retry.failed();
                 const exit = (s.limit === STARTUP_MS ? 'before' : 'after') + ' its first message (' + (signal || code) + ')';
                 if (exit !== lastExit) console.warn('PP DATA Diagnostics exited ' + exit);
                 lastExit = exit;
@@ -75,7 +99,7 @@ function diagnosticClient(spawn, clock) {
         if (s.fuel !== fuel) { stop(); return; }
         if (now < s.heard || now - s.heard > s.limit) {
             console.warn('PP DATA Diagnostics stopped answering');
-            retry = now + 5000;
+            retry.failed();
             stop();
             return;
         }
@@ -89,7 +113,7 @@ function diagnosticClient(spawn, clock) {
         }
         if (latest && now >= latest.at && now - latest.at < 500) return latest;
     }
-    return { stop, sample, starting: () => !!active && !active.closing && active.limit === STARTUP_MS };
+    return { stop, sample, clearRetry: retry.clear, starting: () => !!active && !active.closing && active.limit === STARTUP_MS };
 }
 
 // Single selected-widget cache. Never feed display carryover into RPM,
@@ -126,9 +150,10 @@ function createContinuity() {
 function startWidget({ enabled, spawn = spawnWorker, spawnReader = spawnDiagnostics, open, read = readWidgetSettings, clock = Date.now } = {}) {
     const reader = diagnosticClient(spawnReader, clock);
     const continuity = createContinuity();
+    const retry = createBackoff(10000, clock);
     let fuel = false;
     let current, sample, engine, preview, foreground, timer, artwork, selected = false, closed = false;
-    let lastApp = 0, retry = 0, settings = {}, settingsDue = 0, reading = false, visit = 0;
+    let lastApp = 0, settings = {}, settingsDue = 0, reading = false, visit = 0;
     let missingSince, hasDisplay = false;
     function refreshPreferences() {
         visit++;
@@ -148,7 +173,8 @@ function startWidget({ enabled, spawn = spawnWorker, spawnReader = spawnDiagnost
     // refresh sees a future heartbeat and retires it at once.
     function start(now) {
         let child;
-        try { child = spawn(); } catch (e) { retry = now + 10000; return; }
+        retry.started();
+        try { child = spawn(); } catch (e) { retry.failed(); return; }
         const session = current = { child, heard: now, limit: STARTUP_MS, next: 0 };
         child.on('message', data => {
             if (session !== current || session.retiring || !selected || !data) return;
@@ -161,7 +187,7 @@ function startWidget({ enabled, spawn = spawnWorker, spawnReader = spawnDiagnost
             clearTimeout(session.kill);
             if (session !== current) return;
             current = sample = null;
-            if (!session.retiring) retry = clock() + 10000;
+            if (!session.retiring) retry.failed();
         };
         child.on('exit', ended);
         child.on('close', ended); // Covers a failed spawn.
@@ -179,7 +205,9 @@ function startWidget({ enabled, spawn = spawnWorker, spawnReader = spawnDiagnost
         selected = active;
         refreshPreferences();
         if (active) {
-            settingsDue = retry = 0;
+            settingsDue = 0;
+            retry.clear();
+            reader.clearRetry();
             timer = setInterval(tick, 125);
             tick();
         } else {
@@ -212,9 +240,9 @@ function startWidget({ enabled, spawn = spawnWorker, spawnReader = spawnDiagnost
                 settings = value || {};
             }).catch(() => { if (visit === generation) settings = {}; }).then(() => { reading = false; });
         }
-        if (!current && (now >= retry || retry - now > 10000)) start(now);
+        if (!current && retry.ready(now)) start(now);
         if (current && !current.retiring && (now < current.heard || now - current.heard > current.limit)) {
-            retry = now + 10000;
+            retry.failed();
             retire();
         }
         // A suspended app may leave its socket open. Stop honoring a silent publisher.

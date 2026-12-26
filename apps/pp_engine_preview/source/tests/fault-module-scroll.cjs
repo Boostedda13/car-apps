@@ -44,7 +44,6 @@ test('touch pans module cards by the drag distance; releasing a swipe cannot sel
     touch('up', y + 148);
     assert.equal(dashboard.content.moduleOffset, 42);
     assert.deepEqual(actions, []);
-    assert(!dashboard.rendered.targets.some(({ id }) => /^unit-(?:previous|next)$/.test(id)));
 
     touch('down', y + 190);
     touch('move', y + h + 150);

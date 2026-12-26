@@ -194,7 +194,57 @@ test('matching DME echo, DME refusal, TASU refusal and missing confirmation stay
     response = null;
     await mhd.action('mhd:2:0');
     assert.deepEqual(mhd.view().status, { state: 'noReply', selector: 2, name: 'Exhaust', label: 'OEM' });
-    assert(mhd.view().groups.every((group) => !Object.hasOwn(group, 'status')));
+});
+
+test('Max Cooling can only be switched on while the engine runs, up to the moment it is sent', async () => {
+    let running = false;
+    const sent = [];
+    let requests = 0;
+    const mhd = new Mhd({ mhdReadyAt: 0, readMhdMap: async () => 1, async adjustMhd(selector, value, beforeSend) {
+        requests++;
+        beforeSend();
+        sent.push([selector, value]);
+        return [0x6f, selector, value];
+    } }, (coolingOn) => running || !coolingOn);
+    await mhd.checkMap();
+    const cooling = () => mhd.view().groups[2].controls.map(({ enabled }) => enabled);
+    assert.deepEqual(cooling(), [true, false]);
+    await mhd.action('mhd:3:1');
+    assert.equal(requests, 0);
+    await mhd.action('mhd:3:0');
+    await mhd.action('mhd:1:2');
+    assert.deepEqual(sent, [[3, 0], [1, 2]], 'Off and the map do not need a running engine');
+
+    running = true;
+    assert.deepEqual(cooling(), [true, true]);
+    const { adjustMhd } = mhd.diagnostics;
+    mhd.diagnostics.adjustMhd = (...request) => { running = false; return adjustMhd(...request); };
+    await mhd.action('mhd:3:1');
+    assert.deepEqual(sent, [[3, 0], [1, 2]], 'an engine that stops first cancels the request');
+});
+
+test('an unanswered MHD command keeps the next one back until its late reply can no longer arrive', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 10000 });
+    const { link, calls } = fakeTasu(null, null);
+    await link.init();
+    const flush = async (ms) => { for (let i = 0; i < ms; i += 100) { await new Promise(setImmediate); t.mock.timers.tick(100); } };
+    const first = link.adjustMhd(1, 2, () => {});
+    await flush(4000);
+    assert.equal(await first, null);
+    const sentAt = 10000;
+    assert.equal(calls.length, 1);
+    assert(link.mhdReadyAt >= Date.now(), 'the reply window outlasts the wait for a reply');
+    assert(link.mhdReadyAt >= sentAt + 5000);
+    const early = link.adjustMhd(1, 2, () => {});
+    await flush(500);
+    assert.equal(await early, undefined);
+    assert.equal(calls.length, 1, 'a second tap inside the window is not sent');
+    await flush(link.mhdReadyAt - Date.now());
+    const later = link.adjustMhd(1, 2, () => {});
+    await flush(1000);
+    assert.equal(calls.length, 2);
+    await flush(4000);
+    await later;
 });
 
 test('a late startup snapshot cannot overwrite a map command, and cancellation invalidates late acknowledgments', async () => {

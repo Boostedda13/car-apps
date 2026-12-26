@@ -1,35 +1,41 @@
 # PP DATA handoff for the G87
 
-Start with the [next-session prompt](NEXT-SESSION.md) and [workflow](WORKFLOW.md). The priority is **live cluster data with PP DATA closed**. The widget can appear without receiving a single measurement.
+Start with the [next-session prompt](NEXT-SESSION.md) and [workflow](WORKFLOW.md). Current behavior and open checks live here. Git history has the earlier investigations.
 
-## Open issue for Claude
+## Open car checks
 
-**Root cause confirmed on the G87 on 2026-12-26. Release 0.2.69 fixes it. The PP DATA to PP FUEL switch passed on the car the same day.**
+Standalone cluster data passed on the G87 on 2026-12-26 with 0.2.69. The PP DATA to PP FUEL switch started a new reader, which decoded a DME measurement 1.6 seconds later. Nothing newer has run on the car.
 
-On 0.2.69 the reader accepted the installed schema, and the passive worker stayed up across reader changes. After the switch to PP FUEL a new reader started and decoded a DME measurement 1.6 seconds later. Still open: Maps and back, leaving PP DATA, a ten-minute soak, sleep/wake and M Mode after sleep.
-
-**Release 0.2.70 covers three reports from the car on 2026-12-26. None of it has run on the car yet.**
-
-- Widget delay with PP DATA open. The Engine and Fuel page reads crowded out ignition and retard, and the queue only moved on a page repaint. In the scheduler simulation those values refreshed every 2.9 to 6.4 seconds. `diagnostics.js` now gives widget signals two turns in three and keeps the queue moving between repaints at the standalone reader's 125 ms pace. The simulation gives 0.6 to 1.0 seconds on average. The real DME reply time is unmeasured, so the 125 ms gap may be slower than needed. Measure it before raising the pace.
-- Ethanol on MHD flex fuel cars. MHD takes ethanol from a CAN sensor, so BMW's 550D may not follow it. Both readers now fetch one byte at `0xB00060D2` with service 23, `Ethanol Content (CAN)` in percent. The address comes from the MHD 5.42 logger definitions in the owner's `MHD_DISASEMBLY` repo (`RamSources.java`), identical for all nine listed 5C64 version 14 programs. `0xB00060C2` is `Ethanol Content (Active)`, which MHD can hold or replace. The read is sent only after F101 reports 5C64 version 14. A value of 0 or above 100, a refusal or other software keeps 550D, then OBD 52. The app's Details page still shows only the BMW reading. A 63 reply names no address, so the app's map and ethanol reads share one late reply window.
-- M1 to SPORT needs a second press. Not fixed. `statusMConfigurationMDrive` never answers its getter here. In a capture every press worked, with both signals 1 ms apart. The failure fits the first press after the service restarts. A press delivered over 250 ms late, or a failed first command, reproduces it offline. The service now logs `PP DATA M Mode:` lines (at most 100 per start) that tell the two apart.
-
-Read them with `journalctl -u pp-data-overlays.service -b --no-pager | grep 'M Mode'` after the first press on 0.2.70.
-
-With 0.2.68 installed, a cold start with PP DATA closed produced a decoded DME measurement 17 seconds after boot. Data stopped at 120 seconds, when the cluster changed from PP DATA to PP FUEL. The widget service stayed active with no reader or passive worker, and never started another.
-
-Node emits `exit` but not `close` after the owner calls `disconnect()` on a forked helper. This happens on Node 24 and on the car's Node 8. `widget.js` waited for `close` before starting a replacement. Any widget switch, visit to Maps or app takeover therefore ended standalone data until the service restarted. M Mode had the same fault when it replaced a silent worker after sleep. Both now accept `exit`. Helpers retired with `SIGKILL` do emit `close` and were not affected. Test doubles must emit `exit` after `disconnect()`. The earlier ones emitted `close` and hid this.
-
-The passive worker (CDS RPM, boost, outside temperature) had its own fault. `refresh()` read the clock, forked the worker, then compared the older time with the worker's start stamp. A fork that took one millisecond looked like a clock step and the worker was retired at once. The worker now takes the caller's time.
-
-Release 0.2.68 fixed two further faults found offline:
-
-| Fault through 0.2.67 | 0.2.68 |
+| Check | What to look for |
 | --- | --- |
-| Without a usable installed TASU schema, the reader loaded BMW's generator after its 1.5-second lease watchdog had started. Loading blocks the process. A block of about 1.7 seconds or more made the watchdog fire before the queued leases were read. The reader exited silently with code 0 and restarted every five seconds without ever measuring. | The schema is ready before the lease loop starts, with a 15-second limit. The watchdog reads queued leases after a stall. An expired lease still blocks every request. The supervisor allows 20 seconds for the first message, then six seconds of silence. |
-| With CDS RPM missing, one OBD reply at or below 500 rpm, or three unanswered probes, stopped RPM checks until PP DATA was opened. A widget selected before engine start stayed empty. | OBD RPM is checked again every five seconds while the engine is stopped. Unanswered probes back off to 30 seconds. No measurement is requested until RPM exceeds 500. |
+| Widget speed with PP DATA open | Before 0.2.70, ignition and retard refreshed every 2.9 to 6.4 seconds in simulation because page reads crowded them out. Since then 0.6 to 1.0 seconds in the same simulation. 0.2.71 also skips page reads the car already publishes, which frees about a fifth of the Engine page's requests. |
+| DME reply time | Never measured. It decides whether the 125 ms gap between reads can shrink. Measure it before raising the pace. |
+| Ethanol on an MHD flex fuel car | The widget should match the E content MHD shows on the cluster. |
+| First M1 press after the Overlays service starts | Not fixed. See below. |
+| Maps and back, leaving PP DATA, a ten-minute soak, sleep/wake, M Mode after sleep | Data returns without opening PP DATA. |
 
-The G87 rejected the installed schema: `not used at registry (verification failed)`. BMW's `sps_8000` account and `mgu_persist` group (903) own `/var/opt/public` and `/var/opt/public/oap` there. Since 0.2.69 `settings-recovery.js` accepts that owner and group on those two directories only. App homes, the registry and files keep the strict check. The same walk serves settings recovery, which could not work on this car before. The unused `diagnosticUntil` worker field was removed.
+**First M1 press.** The owner sees SPORT only on the second activation. In a capture every press worked, with both button signals 1 ms apart. `statusMConfigurationMDrive` never answers its getter on this car. Offline, a press delivered more than 250 ms late or a failed first command gives the same symptom. The service logs which one happened, at most 100 lines per start. Read them after the first press with `journalctl -u pp-data-overlays.service -b --no-pager | grep 'M Mode'`. Failed commands are deliberately not retried.
+
+**Ethanol source.** MHD takes ethanol from a CAN sensor, so BMW's 550D may not follow it. Both readers fetch one byte in percent at `0xB00060D2` with service 23, `Ethanol Content (CAN)`. The address comes from the MHD 5.42 logger definitions in the owner's `MHD_DISASEMBLY` repo (`RamSources.java`) and is identical for all nine listed 5C64 version 14 programs. The read is sent only after F101 reports that software. `0xB00060C2` is `Ethanol Content (Active)`, which MHD can hold or replace. A value of 0 or above 100, a refusal or other software falls back to 550D, then OBD 52. The Details page still shows only the BMW reading. A 63 reply names no address, so the app's map and ethanol reads share one late reply window.
+
+**New in 0.2.71, checked offline only.** Watch for these while doing the checks above.
+
+- Engine asks the DME only for values the car does not publish itself. If a live signal stops, its DME read resumes.
+- A silent gearbox no longer pauses engine readings, and fields the DME never answers are asked for less often.
+- The Engine shift pictures load before the first pull needs them.
+- Fuel flow is timed from each change of the injection counter, so steady driving shows a steady number.
+- A failed settings save is retried every minute and no longer turns the gauges off.
+- The cluster widget repaints only when something on it looks different.
+- One failed seat status read no longer removes the seat button.
+- Damaged Overlays settings are renamed to `settings.json.bad` and the service starts with defaults.
+- After standby the widget keeps a healthy reader. A helper that keeps crashing restarts after 5 or 10 seconds, then at most every 30.
+
+## Facts from the car
+
+- Node emits `exit` but not `close` after the owner calls `disconnect()` on a forked helper, on Node 24 and on the car's Node 8. Helpers retired with `SIGKILL` do emit `close`. Replacement must wait for `exit`, and test doubles must emit it after `disconnect()`.
+- Loading BMW's generator blocks the process for seconds. The reader prepares the schema before its lease loop starts, with a 15-second limit. The supervisor allows 20 seconds for the first message, then six seconds of silence.
+- The `sps_8000` account and `mgu_persist` group (903) own `/var/opt/public` and `/var/opt/public/oap`. `settings-recovery.js` accepts that owner and group on those two directories only. App homes, the registry and files keep the strict check.
+- With the engine stopped, OBD RPM is checked every five seconds. Unanswered probes back off to 30 seconds. No measurement is requested until RPM exceeds 500.
 
 Useful lines from `journalctl -u pp-data-widgets.service -b --no-pager`:
 
@@ -38,24 +44,24 @@ Useful lines from `journalctl -u pp-data-widgets.service -b --no-pager`:
 - `PP DATA Diagnostics exited before its first message (<code>)` or `stopped answering` points to startup or native calls.
 - `PP DATA widget TASU: DME measurement received` confirms a decoded reply.
 
-If readings are still missing, the last reader line present shows how far startup got. Continue from there. Do not accelerate polling or start a second reader. Keep the foreground dashboard free to close normally.
+If readings are missing, the last reader line present shows how far startup got. Continue from there. Do not start a second reader. Keep the foreground dashboard free to close normally.
 
 ## Published baseline
 
 | Published component | Responsibility |
 | --- | --- |
-| PP DATA `pp_engine_preview` 0.2.70 | Head-unit app, settings and foreground diagnostic queue |
-| `pp-data-overlays` 0.1.40 | Climate strip, widget registration and foreground relay |
-| `pp-data-widgets` 0.1.3 | Standalone rendering, switch state, shift preferences and reader supervision |
-| `pp-data-diagnostics` 0.1.3 | On-demand read-only child process for a selected widget |
+| PP DATA `pp_engine_preview` 0.2.71 | Head-unit app, settings and foreground diagnostic queue |
+| `pp-data-overlays` 0.1.41 | Climate strip, widget registration and foreground relay |
+| `pp-data-widgets` 0.1.4 | Standalone rendering, switch state, shift preferences and reader supervision |
+| `pp-data-diagnostics` 0.1.4 | On-demand read-only child process for a selected widget |
 
 Give the owner the full source URL **https://github.com/Boostedda13/PP-ID8-APPS/tree/main**. The Store installs all three tools with PP DATA. For the cluster check Robert’s cluster-render 0.11.0 or newer and follow any Store restart notice. Check actual installed versions after restart.
 
-**Vehicle evidence.** On the G87, readings previously appeared only on Engine. The owner saw blanks between updates roughly 5–10 seconds apart, no standalone data through 0.2.65 and no visible PP switch beside the passenger heater. On 0.2.66 the owner then confirmed that switching PP On produced **Check diagnostics** until opening the dashboard. This isolated a permission veto before the standalone reader started. The precise profile check is unknown. The standalone service removed that profile dependency, but the symptom persisted. A prior simultaneous loss of both PP displays after about four minutes left BMW screens working. Store safe mode after long sleep was also reported. Record these separately. No cause was established. Preserve logs and leave recovery protections intact.
+Two reports from the car have no established cause. Both PP displays once disappeared after about four minutes while BMW screens kept working, and the Store entered safe mode after a long sleep. If either returns, save the logs before restarting and leave recovery protections intact.
 
 ## Parked reproduction and acceptance
 
-1. Disconnect other diagnostic equipment. Turn the single PP slider On. Its first-install default is Off even if the old app preference was On. After a normal cold start, leave PP DATA unopened. With the engine running safely outdoors, select [each center widget](../README.md#pp-data-cluster-widget-test) for at least 15 seconds on BMW Home. Record versions, layout, timestamps, first reading, longest gap and any exact caption. Distinguish missing registration, a visible empty widget and individual missing fields.
+1. Disconnect other diagnostic equipment. Turn the single PP slider On. It starts Off on first install. After a normal cold start, leave PP DATA unopened. With the engine running safely outdoors, select [each center widget](../README.md#pp-data-cluster-widget-test) for at least 15 seconds on BMW Home. Record versions, layout, timestamps, first reading, longest gap and any exact caption. Distinguish missing registration, a visible empty widget and individual missing fields.
 2. Compare opening Engine, switching to Fuel & Air and Settings, entering Fault Codes, then leaving via Home and Climate. Check one owner at a time, continuous fresh numbers through ordinary refreshes, no duplicate queries, no late replies after switches and no indefinite stale values. Switch PP DATA ↔ PP FUEL. Deselect to Maps and confirm the reader stops. Repeat after sleep/wake and soak for at least ten minutes.
 3. Verify the separate **PP** slider at (2620, 853), 120 × 94 on 2880 × 960, immediately right of passenger heat. Check visibility, clearances, touch, zero shortcuts, restart persistence and the separate violet launcher. The widget service saves the green/right On state in `/var/opt/pp-data-widgets/settings.json`. Off stops the worker, reader and cluster layers. The service remains idle to listen for the next switch event. Verify the other climate controls still work.
 4. **Before flashing, turn PP Off and leave PP DATA.** Verify no new PP diagnostic traffic. A transmitted request cannot be recalled. Never use a flash as a test. The switch does not pause foreground diagnostics.
@@ -67,7 +73,6 @@ After four seconds without key measurements in background mode, look for a capti
 
 | Caption | Inspect next |
 | --- | --- |
-| Check diagnostics | Check installed versions and pending restarts. Only the old implementation emits this message. |
 | Reader starting | The child has not sent its first message. Allow 20 seconds, then read the journal lines above. |
 | Reader offline | Child installation, spawn, exits, IPC lease and heartbeat |
 | Waiting for RPM | Fresh CDS RPM above 500, or an OBD 0C reply. Engine-off checks repeat every five seconds. |
@@ -82,7 +87,7 @@ Paths below are relative to this source directory or its `tools/pp-data-overlays
 - `widget-layer.js` offers `ppdata` and `ppfuel` to cluster-render. One visible widget at a time. The 125 ms draw interval caps drawing at 8 fps. Measure ECU reply cadence separately. Display carryover is bounded to 900 ms for boost and 1.6 s for other fields. Check decoder expiry separately.
 - With foreground absent, a selected widget and the saved switch On, Widgets launches `diagnostic-reader.js` from the Diagnostics payload on a short renewable lease. `widget-worker.js` supplies passive signals. The optional profile supplies presentation only. Widgets caches validated shift limits, destination, enablement and language in `display.json`. The switch file never accepts settings from PP DATA. App takeover, revocation or dismissal must release the child.
 - `installedTasu()` tries the manager-owned PP app schema `someipInterfaces/com_harman_infotainment_systemfunctions_tasu_tasu_InternalTasu.json` before runtime generation. Verify registry path, ownership, schema and `someip.node` loading on the actual firmware. Check `native-invoke.js` and `widget-intake.js` before assuming a decoding bug.
-- Reuse grouped responses in `package/data/cluster-signals.js`. Boost uses 4205 minus 4201. Ignition uses 4A49, 4A4A and 4A4C–4A4F. Retard uses 554C. Fuel uses 5658, 56C1, 5889, 5816 and 58F3. Ethanol uses 550D or OBD 52. Confirm response identity before decoding. Avoid one request per field.
+- Reuse grouped responses in `package/data/cluster-signals.js`. Boost uses 4205 minus 4201. Ignition uses 4A49, 4A4A and 4A4C–4A4F. Retard uses 554C. Fuel uses 5658, 56C1, 5889, 5816 and 58F3. Ethanol uses the MHD sensor where supported, then 550D, then OBD 52. Confirm response identity before decoding. Avoid one request per field.
 
 ## Cluster design goals
 
@@ -94,7 +99,7 @@ The original PP.Tuned Review Studio PNG lives in Boostedda13/pp_data_log_review_
 
 ## Verification
 
-Follow the [release checks](WORKFLOW.md#tests-and-local-screen-preview) on every runtime change. Exercise real local sockets, toggle persistence, disconnects, stale heartbeats, foreground handoff and both widgets. The 0.2.70 release passed 462 source JavaScript cases, 460 extracted-package cases and the Python checks on Linux with Node 24. The four packages also passed syntax, the socket test and a real reader start with a 3.5-second generator stall on Node 8.17. On Windows run the suite in a Linux container from an LF checkout, because it needs Unix sockets, file owners and modes. The [isolated package test](../tools/dev/verify-widget-package.cjs) uses a real local socket but supplies a fake worker, reader channel, intake and renderer. It invokes the reader loop directly. `tests/widget-live.cjs` forks the real reader against `tests/support/bmw-reader-fakes.cjs`. Neither can verify the installed child path, the BMW native proxy, actual RPM or ECU replies. Add regression coverage for the first observed failure and repeat the parked checks before closing the issue.
+Follow the [release checks](WORKFLOW.md#tests-and-local-screen-preview) on every runtime change. Exercise real local sockets, toggle persistence, disconnects, stale heartbeats, foreground handoff and both widgets. The 0.2.71 release passed 490 source JavaScript cases, 488 extracted-package cases and the Python checks on Linux with Node 24. The four packages also passed syntax, the socket test and a real reader start with a 3.5-second generator stall on Node 8.17. On Windows run the suite in a Linux container from an LF checkout, because it needs Unix sockets, file owners and modes. The [isolated package test](../tools/dev/verify-widget-package.cjs) uses a real local socket but supplies a fake worker, reader channel, intake and renderer. It invokes the reader loop directly. `tests/widget-live.cjs` forks the real reader against `tests/support/bmw-reader-fakes.cjs`. Neither can verify the installed child path, the BMW native proxy, actual RPM or ECU replies. Add regression coverage for the first observed failure and repeat the parked checks before closing the issue.
 
 ## Heated-seat release status
 
@@ -143,5 +148,3 @@ Regression tests exercise software identification, delayed and stale replies, lo
 | A solid line crosses all four heated-seat LEDs or flashes at Off | First check that only one tool draws the seat buttons: the service journal says once whether IterioDev Overlays was not running, had its seat buttons off already, or which of its buttons were switched off, and a failed check is logged there once. A painted strip does not cover a surface stacked above it. Then check the strip. Compose every painted frame over a full-length red line and require separate LEDs. A red bridge on even one row fails. The strip must stay painted from the tap until the car has answered and Off has settled. A test over a clean background alone passes a see-through strip. The automatic tests do not run a second tool's drawing code; `tools/dev/seat-composition.cjs` checks the request against the real tool. |
 | PP shortcut shows four generic dots or reacts without opening the app | Check the shared bundled PP artwork and the saved slot's icon override, then follow the launch request through the live registry and generated firmware navigation schema. Keep app ID, entry state, and factory address handling separate from how the button looks. |
 | Multiple Store sources show the same GitHub account | The sign-in identity is separate from the repository and channel. Verify the configured repositories and manifest contents. PP DATA is published only on the manually added personal source. |
-
-Keep current behavior and unresolved observations here. Use Git history for previous releases.

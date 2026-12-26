@@ -108,8 +108,6 @@ test('regular Settings shows bordered switches and full localized state labels i
             assert(!off.labels.some((item) => item.str === t(label)));
         }
         for (const [scene, checked] of [[off, false], [on, true]]) {
-            assert(!scene.targets.some(({ id }) => id === 'settings:diagnostics' || id === 'settings:background-diagnostics'));
-            assert(!scene.labels.some(({ str }) => str === (language === 'es' ? 'Diagnóstico' : 'Diagnostics')));
             const rows = PREFERENCES.map(([id]) => target(scene, id));
             for (const [index, [id, label]] of PREFERENCES.entries()) {
                 const row = rows[index];

@@ -22,7 +22,7 @@ SUITES = {
         "seat-alpha.cjs", "seat-composition.cjs", "seat-iterio-ownership.cjs",
         "overlay-strip-recovery.cjs", "overlays-service-start.cjs", "seat-climate-worker.cjs",
         "m-mode.cjs", "m-mode-worker.cjs", "m-mode-transport.cjs", "overlay-worker-lifecycle.cjs",
-        "queued-settings-recovery.cjs", "shift-lights-worker.cjs", "shift-lights.cjs",
+        "queued-settings-recovery.cjs", "shift-lights-worker.cjs", "shift-lights.cjs", "companion-recovery.cjs",
     ),
     "pp_engine_preview": (
         "overlays-connection.cjs", "shift-point-preview.cjs", "renderd-image.cjs", "fault-descriptions.cjs",
@@ -31,7 +31,7 @@ SUITES = {
         "hmi-visibility.cjs", "display-unit-toggle.cjs", "settings-recovery-client.cjs",
         "settings-recovery.cjs", "settings-toggle-appearance.cjs", "shift-encouragement.cjs",
         "shift-simulation.cjs", "simulate-telemetry.cjs", "tab-controls.cjs",
-        "mhd-feedback.cjs", "mhd-startup.cjs", "widget-forward.cjs",
+        "mhd-feedback.cjs", "mhd-startup.cjs", "widget-forward.cjs", "app-reads.cjs",
     ),
 }
 

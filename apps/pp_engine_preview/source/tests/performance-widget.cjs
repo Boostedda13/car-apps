@@ -94,18 +94,16 @@ test('startup distinguishes missing sensors and real zero without unrelated fall
     assert(drawWidget(null).equals(drawWidget({})));
 });
 
-test('fallback boost and temperature difference always use SAE for both telemetry paths', (t) => {
+test('fallback boost and temperature difference always use SAE', (t) => {
     for (const language of ['en', 'es']) {
-        for (const background of [true, false]) {
-            const sample = { language, background, preBoost: NaN, boost: 1, boostMax: 2, heat: 10 };
-            const calls = observeText(t, { ...sample, units: 'metric' }).map(call => call.text);
-            t.mock.restoreAll();
-            assert.equal(calls[0], '15');
-            assert.equal(calls.at(-1), '18°F');
-            const expected = drawWidget({ ...sample, units: 'sae' });
-            assert(expected.equals(drawWidget({ ...sample, units: 'metric' })));
-            assert(expected.equals(drawWidget(sample)));
-        }
+        const sample = { language, preBoost: NaN, boost: 1, heat: 10 };
+        const calls = observeText(t, { ...sample, units: 'metric' }).map(call => call.text);
+        t.mock.restoreAll();
+        assert.equal(calls[0], '15');
+        assert.equal(calls.at(-1), '18°F');
+        const expected = drawWidget({ ...sample, units: 'sae' });
+        assert(expected.equals(drawWidget({ ...sample, units: 'metric' })));
+        assert(expected.equals(drawWidget(sample)));
     }
 });
 

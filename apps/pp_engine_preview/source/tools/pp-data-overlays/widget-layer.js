@@ -104,7 +104,7 @@ function createWidget(open = connect, draw = (data, canvas) => require('../../pa
             if (!client) start();
             if (!shown || !ref || (!picture && typeof signature !== 'number' && clock() < due)) return;
             due = clock() + 125;
-            const key = picture ? picture.imageId : JSON.stringify(data);
+            const key = picture ? picture.imageId : require('../../package/renderer/performance-widget').widgetSignature(data);
             if (signature === key) return;
             // ClusterRender.pixels synchronously copies into its own backing store.
             // Alternate canvases so the previous frame remains intact for dirty bands.

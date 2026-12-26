@@ -14,6 +14,7 @@ const WIDGET_RUN_MS = 400;
 const LINK_GAP_MS = 150;
 const WIDGET_LINK_GAP_MS = 25;
 const MAX_UNANSWERED_MS = 60000;
+const SILENT_ECU_MS = 10000;
 const IRREVERSIBLE_REFUSALS = [0x11, 0x12, 0x31];
 
 function uds(id, interval, ecu) { return { id, interval, ecu: ecu || DME, service: 0x22 }; }
@@ -32,6 +33,8 @@ class Diagnostics {
         this.ordinaryNext = 0;
         this.status = 'Not queried';
         this.preferredRuns = 0;
+        this.heardAt = {};
+        this.quietUntil = {};
     }
 
     setEnabled(enabled) {
@@ -40,6 +43,8 @@ class Diagnostics {
         this.reset();
         this.records.clear();
         this.retryAt = 0;
+        this.heardAt = {};
+        this.quietUntil = {};
         this.status = enabled ? 'Not queried' : 'Diagnostics off';
     }
 
@@ -117,6 +122,12 @@ class Diagnostics {
 
     hasRequested(request) { return this.records.has(key(request)); }
 
+    /** An attempt has ended, with or without a value. */
+    hasFinished(request) {
+        const record = this.records.get(key(request));
+        return !!record && !!record.finished;
+    }
+
     stopRun() {
         clearTimeout(this.runTimer);
         this.run = this.runTimer = null;
@@ -124,13 +135,13 @@ class Diagnostics {
 
     // The page repaints slower than the queue may read. Send the next widget
     // read when it is due, as long as the page keeps confirming the selection.
-    continueRun() {
+    continueRun(at = this.next) {
         clearTimeout(this.runTimer);
-        if (!this.run) return;
+        if (!this.run || at === Infinity) return;
         this.runTimer = setTimeout(() => {
             const run = this.run;
             if (run && Date.now() < run.until) this.advance(...run.reads);
-        }, Math.max(0, this.next - Date.now()));
+        }, Math.max(0, at - Date.now() + 1)); // Node 8 can run a timer 1 ms early.
         if (this.runTimer.unref) this.runTimer.unref();
     }
 
@@ -151,7 +162,7 @@ class Diagnostics {
         let priority;
         let oldest = Infinity;
         for (const request of candidates) {
-            if (!request) continue;
+            if (!request || now < this.quietUntil[request.ecu]) continue;
             const record = this.records.get(key(request));
             let due = record ? record.next : 0;
             if (record && record.reply && record.at >= record.startedAt && due !== Infinity) {
@@ -176,6 +187,7 @@ class Diagnostics {
         let due;
         let earliest = Infinity;
         for (const request of requests) {
+            if (now < this.quietUntil[request.ecu]) continue;
             const id = key(request);
             if (reserve && candidates.some((candidate) => candidate && key(candidate) === id)) continue;
             const record = this.records.get(id);
@@ -187,6 +199,12 @@ class Diagnostics {
             this.poll(due, this.generation, now, widget);
         } else if (priority) {
             this.poll(priority, this.generation, now, widget);
+        } else if (widget) {
+            // Nothing is due yet. Wake for the first read that will be.
+            this.continueRun(Math.min(...requests.map((request) => {
+                const record = this.records.get(key(request));
+                return Math.max(record ? record.next : 0, this.quietUntil[request.ecu] || 0);
+            })));
         }
     }
 
@@ -228,7 +246,7 @@ class Diagnostics {
                     return;
                 }
                 const at = Date.now();
-                this.status = 'ECU connected';
+                this.heard(DME);
                 group.forEach((did, i) => this.records.set(key(uds(did)), {
                     startedAt: now, next: now + request.interval, reply: parts[i], at,
                     replyStartedAt: now, replyGeneration: generation,
@@ -246,23 +264,28 @@ class Diagnostics {
             if (!reply) {
                 this.status = 'Waiting for ECU';
                 // Each unanswered read holds the queue for a second. Ask less often for
-                // a field this ECU has never supplied while a widget shares the queue.
-                if (widget && !record.reply) {
+                // a field this ECU has never supplied while it answers others. A sleeping
+                // ECU says nothing about which fields it has.
+                const awake = Date.now() - this.heardAt[ecu] < SILENT_ECU_MS;
+                if (!record.reply && awake) {
                     record.unanswered = (record.unanswered || 0) + 1;
                     record.next = now + Math.min(MAX_UNANSWERED_MS, request.interval * Math.pow(2, record.unanswered));
                 }
-                if (this.link.silent(ecu)) {
-                    if (request.optional) record.next = Math.max(record.next, Date.now() + 10000);
-                    else this.retryAt = Date.now() + 10000;
+                if (this.link.silent(ecu) || (ecu !== DME && this.quietUntil[ecu])) {
+                    const retryAt = Date.now() + SILENT_ECU_MS;
+                    if (request.optional) record.next = Math.max(record.next, retryAt);
+                    // Fields this ECU lacks, or a silent gearbox, must not pause the readings that work.
+                    else if (!awake && ecu !== DME) this.quietUntil[ecu] = retryAt;
+                    else if (!awake) this.retryAt = retryAt;
                 }
             } else if (reply[0] === 0x7f) {
-                this.status = 'ECU connected';
+                this.heard(ecu);
                 if (IRREVERSIBLE_REFUSALS.includes(reply[2])) {
                     record.reply = undefined;
                     record.next = Infinity;
                 }
             } else {
-                this.status = 'ECU connected';
+                this.heard(ecu);
                 record.reply = reply;
                 record.at = Date.now();
                 record.replyStartedAt = now;
@@ -277,10 +300,17 @@ class Diagnostics {
             else this.retryAt = Date.now() + 15000;
         } finally {
             this.pending = false;
+            record.finished = true;
             this.ordinaryNext = now + MIN_READ_INTERVAL_MS;
             this.next = widget ? now + WIDGET_READ_INTERVAL_MS : Math.max(now + MIN_READ_INTERVAL_MS, Date.now() + 150);
             if (widget && generation === this.generation) this.continueRun();
         }
+    }
+
+    heard(ecu) {
+        this.status = 'ECU connected';
+        this.heardAt[ecu] = Date.now();
+        delete this.quietUntil[ecu];
     }
 
     reply(request, now, maxAge, since) {

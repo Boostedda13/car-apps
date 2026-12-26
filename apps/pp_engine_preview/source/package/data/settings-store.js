@@ -8,7 +8,7 @@ const path = require('path');
 
 function localDocument(file) {
     try { return { data: readDocument(file) }; }
-    catch (error) { return { missing: error.code === 'ENOENT' }; }
+    catch (error) { return { missing: error.code === 'ENOENT', invalid: error instanceof SyntaxError }; }
 }
 
 function object(value) { return !!value && typeof value === 'object' && !Array.isArray(value); }
@@ -62,7 +62,6 @@ class SettingsStore {
     constructor(file, options, adopt) {
         this.file = file;
         this.recover = options.recover === true;
-        this.onSaved = options.onSaved;
         this.adopt = adopt;
         this.edits = new Map();
         this.pendingFile = path.join(path.dirname(file), 'pp-settings-pending.json');
@@ -82,6 +81,8 @@ class SettingsStore {
             this.edits = new Map(edits.map((edit) => [edit.keys.join('.'), edit]));
             for (const edit of newer.values()) this.edit(edit.keys, edit.value, edit.ifMissing);
             this.journalExists = true;
+        } else if (local.invalid) {
+            this.journalExists = true; // Nothing in it can be recovered. The next save removes it.
         } else if (!local.missing) return false;
         this.journalRead = true;
         return true;
@@ -149,7 +150,6 @@ class SettingsStore {
             catch (error) { if (error.code === 'ENOENT') this.journalExists = false; }
         }
         if (adopt) this.adopt(result);
-        if (changed && this.onSaved) this.onSaved();
         return true;
     }
 }

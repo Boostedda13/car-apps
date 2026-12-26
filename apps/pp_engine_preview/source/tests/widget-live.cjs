@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const { startWidget } = require('../tools/pp-data-overlays/widget');
 const { createIntake } = require('../tools/pp-data-overlays/widget-intake');
+const { helper, checkBackoff } = require('./support/helper-processes.cjs');
 function mockReader() {
     return Object.assign(new EventEmitter(), { connected:true, send(m,cb){this.last=m;cb();},
         disconnect(){this.connected=false;this.emit('exit');}, kill(){} });
@@ -120,9 +121,10 @@ test('DME reads require fresh RPM and a live lease, match echoes, leave FES boos
     reply([98,66,1,100,0]);
     assert.equal(sample().preBoost,1);
     assert.equal(sample().boost,2);
-    await advance(124);
+    await advance(110);
     assert.equal(calls.length,2);
-    await advance(1);
+    // The owner ticks every 125 ms. A tick that lands a little early must not wait for the next one.
+    await advance(12);
     assert.deepEqual(calls[2], [34,66,5]);
     reply([98,66,5,100,0]);
     await advance();
@@ -187,6 +189,30 @@ test('Timed out requests release the queue and a late pressure response cannot r
     assert.equal(sample().preBoost,null);
     await advance();
     assert.deepEqual(calls[2],[1,15]);
+});
+
+test('selected boost is read four times a second while the other gauges share the queue', async t => {
+    const { advance, reply, calls } = background(t, { outside: 20 });
+    await advance(0);
+    const boost = [];
+    let answered = 0;
+    for (let tick = 0; tick < 240; tick++) {
+        // Replies take 40 ms and every third tick lands 3 ms early.
+        await advance(40);
+        if (calls.length > answered) {
+            answered = calls.length;
+            const [service, ...ids] = calls.at(-1);
+            if (service === 0x23) reply([0x7f, 0x23, 0x31]);
+            else if (service === 1) reply([0x41, ids[0], 60]);
+            else reply([0x62, ...(ids.length > 2 ? ids.reduce((out, id, i) => i % 2 ? [...out, id, 0, 80] : [...out, id], []) :
+                [...ids, 60, ...(ids[0] === 0x55 ? [] : [0])])]);
+            if (ids[0] === 0x42 && ids[1] === 5) boost.push(tick);
+        }
+        await advance(tick % 3 ? 86 : 83);
+    }
+    assert(boost.length >= 112 && boost.length <= 120, boost.length + ' boost reads in thirty seconds');
+    assert(calls.length <= 241, 'never more than one request a tick');
+    assert(calls.length >= 200, calls.length + ' requests in total');
 });
 
 test('Fuel selection cancels engine replies, reads only fuel identifiers and keeps one global request gap', async t => {
@@ -1025,3 +1051,48 @@ test('Unknown DME software never receives the MHD memory read', async t => {
         assert.ok(run.identity.length <= 3);
     }
 });
+
+test('a standby freeze does not cost the widget its healthy reader', (t) => {
+    t.mock.method(console, 'warn', () => {});
+    const { diagnosticClient } = require('../tools/pp-data-overlays/widget');
+    const readers = [];
+    let now = 10000;
+    const client = diagnosticClient(() => helper(readers), () => now);
+    t.after(() => client.stop());
+    const pass = (ms, answering) => {
+        for (const end = now + ms; now < end;) {
+            now += 125;
+            if (answering) readers.at(-1).emit('message', { fuel: false, at: now, preBoost: 1 });
+            client.sample(false, now + 1000, {});
+        }
+    };
+    client.sample(false, now + 1000, {});
+    pass(2000, true);
+    now += 20000;
+    client.sample(false, now + 1000, {});
+    assert.equal(readers[0].connected, true, 'the first tick after a freeze keeps the reader');
+    pass(1000, true);
+    assert.equal(readers.length, 1);
+    pass(6500, false);
+    assert.equal(readers[0].connected, false, 'a reader that stays silent is still replaced');
+});
+
+const HELPERS = {
+    'widget reader'(t, spawn) {
+        const { diagnosticClient } = require('../tools/pp-data-overlays/widget');
+        const client = diagnosticClient(spawn, Date.now);
+        const timer = setInterval(() => client.sample(false, Date.now() + 1000, {}), 125);
+        t.after(() => { clearInterval(timer); client.stop(); });
+    },
+    'widget worker'(t, spawn) {
+        const layer = Object.assign(new EventEmitter(), { backend: 'id8', targets: 'ppdata:2240x896', close() {},
+            connect() { this.emit('ready'); this.emit('target', 'ppdata', 'shown'); }, image: () => 1, pixels: () => true });
+        const widget = startWidget({ open: () => layer, read: async () => ({}), spawn, spawnReader: () => helper([]) });
+        t.after(() => widget.close());
+        widget.offer();
+    },
+};
+
+for (const [name, start] of Object.entries(HELPERS)) {
+    test('a ' + name + ' process that keeps crashing restarts less and less often', t => checkBackoff(t, start));
+}

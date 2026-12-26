@@ -158,8 +158,21 @@ async function installedApps() {
 }
 
 async function load(file) {
-    try { return config(await readJson(file, 8192, [0])); }
-    catch (error) { if (error.code === 'ENOENT') return defaults(); throw error; }
+    let value;
+    try {
+        value = await readJson(file, 8192, [0]);
+    } catch (error) {
+        if (error.code === 'ENOENT') return defaults();
+        if (!(error instanceof SyntaxError)) throw error;
+    }
+    try {
+        return config(value);
+    } catch (error) {
+        // Damaged contents must not stop the strip, seats and M Mode on every start.
+        console.warn('PP DATA Overlays: settings were damaged, starting with defaults');
+        await rename(file, file + '.bad');
+        return defaults();
+    }
 }
 
 async function save(file, state) {

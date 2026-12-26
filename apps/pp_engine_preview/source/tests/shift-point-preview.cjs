@@ -160,7 +160,6 @@ test('regular Settings switches units and opens Overlays by touch and iDrive pre
         [TOGGLE, SIMULATE, 'settings:mhd', 'settings:spanish', 'units:toggle', 'settings:overlays'],
         'knob finishes the preference block before moving to gauges');
     assert(!mapped.has('units:metric') && !mapped.has('units:sae'));
-    assert(!mapped.has('settings:diagnostics') && !mapped.has('settings:background-diagnostics'));
     assert(mapped.has('rpm:alarm:on') && mapped.has('edit:rpm:alarm'));
 
     const tap = (id, fraction) => { touch(id, 'down', fraction); touch(id, 'up', fraction); };
@@ -175,11 +174,9 @@ test('regular Settings switches units and opens Overlays by touch and iDrive pre
     }
     tap('settings:overlays', 0.95);
     assert(dashboard.frame.content.overlays && !knobSlots().has('units:toggle'));
-    const state = { count: 0, slots: [{}, {}, {}, {}], backgroundDiagnostics: true };
+    const state = { count: 0, slots: [{}, {}, {}, {}] };
     features.overlays.receive({state});
     refresh();
-    assert(!dashboard.rendered.targets.some(({ id }) => id === 'overlay:widget-diagnostics'));
-    assert(!knobSlots().has('overlay:widget-diagnostics'));
     press('overlay:back');
     assert.equal(oilMax(), '150 °C');
     press('settings:overlays');
@@ -262,6 +259,11 @@ function assignedArtwork() {
     return art;
 }
 
+// Another picture may be loading first, one at a time.
+async function loaded(grid, index) {
+    while (grid.shiftArtwork.picture(index) === undefined) await grid.shiftArtwork.load(index);
+}
+
 function shiftCommands(grid) {
     const words = grid.recording.words();
     return (grid.recording.imageAt || []).filter((command) => imageById.get(words[command + 6])?.w === 384);
@@ -314,7 +316,7 @@ async function checkMeasuredRpm(t, withMhd, spanish) {
     async function check(rpm, index, elapsed, name) {
         const frame = sample(rpm, elapsed);
         assert.deepEqual(frame.engine.shiftEncouragement, { frame: index, rpm });
-        await grid.shiftArtwork.load(index);
+        await loaded(grid, index);
         grid.update(frame.engine, frame.pages, frame.language);
         assertPicture(grid, art[index]);
         assert.strictEqual(grid.cards, layout);
@@ -378,7 +380,7 @@ test('the Engine renderer selects picture six from a typed crankshaft sample of 
     assert.equal(frame.engine.rpm, '6900 rpm');
     assert.equal(frame.engine.speed, '64 km/h');
     assert.deepEqual(frame.engine.shiftEncouragement, { frame: 5, rpm: 6900 });
-    await grid.shiftArtwork.load(5);
+    await loaded(grid, 5);
     // No provider callback or new RPM sample. The foreground paint clock picks up the decoded picture.
     t.mock.timers.tick(100);
     assertPicture(grid, assignedArtwork()[5]);
@@ -404,7 +406,7 @@ test('stationary Simulate supplies the zero-RPM MHD dashboard and eight frames f
     const art = assignedArtwork();
     for (const [index, expected] of art.entries()) {
         assert.deepEqual(paint(index).shiftEncouragement, { frame: index });
-        await grid.shiftArtwork.load(index);
+        await loaded(grid, index);
         paint(index);
         assertPicture(grid, expected);
         if (process.env.PP_SHIFT_PREVIEW_DIR) preview('engine-simulate-frame-' + (index + 1) + '-mhd', rasterize(grid));
@@ -440,7 +442,7 @@ test('in-app Simulate loops over live Engine readings, clears outside Engine, an
         assert.equal(engine.rpm, '850 rpm');
         assert.equal(engine.speed, '0 km/h');
         assert.equal(engine.torque, '32 Nm');
-        await grid.shiftArtwork.load(index);
+        await loaded(grid, index);
         paint(at, true);
         assertPicture(grid, art[index]);
     }
@@ -522,12 +524,12 @@ test('a missing simulation image shows a localized notice and the next bundled i
         }
         const notice = language === 'es' ? 'Imagen de simulación no disponible' : 'Simulation image unavailable';
         paint(START, base);
-        await grid.shiftArtwork.load(0);
+        await loaded(grid, 0);
         paint(START, base);
         assert.equal(shiftCommands(grid).length, 0);
         assert(text.mock.calls.some((call) => call.arguments[0] === notice));
         paint(START + 500, base);
-        await grid.shiftArtwork.load(1);
+        await loaded(grid, 1);
         paint(START + 500, base);
         assert.equal(shiftCommands(grid).length, 1);
         assert(!text.mock.calls.some((call) => call.arguments[0] === notice));
@@ -542,6 +544,23 @@ test('a missing simulation image shows a localized notice and the next bundled i
         paint(START + 1100, base);
     }
     assert(warnings.mock.calls.some((call) => String(call.arguments[0]).includes('missing test fixture image')));
+});
+
+test('the renderer hiding PP DATA after an outside touch restores it, while a lost connection does not', (t) => {
+    const dashboard = openDashboard(t);
+    const { client } = dashboard;
+    const shows = [];
+    let lost = 0;
+    client.ready = true;
+    client.show = (on) => shows.push(on);
+    dashboard.canRestore = () => true;
+    dashboard.onClosed = () => lost++;
+    client.emit('closed');
+    assert.deepEqual(shows, [true]);
+    assert.equal(lost, 0);
+    client.emit('close');
+    assert.deepEqual(shows, [true]);
+    assert.equal(lost, 1);
 });
 
 function engineArtworkView(index) {
@@ -589,7 +608,7 @@ test('the Spanish title uploads its optional thumbnail once and recovers from im
     assert.equal(thumbnailReads.length, 0, 'a renderer without image support does not load a picture');
     client.version = 3;
     dashboard.update(english);
-    const shift = grid.shiftArtwork.load(0);
+    const shift = loaded(grid, 0);
     dashboard.update(spanish);
     dashboard.update(spanish);
     const title = grid.titleArtwork.load(0);
@@ -686,7 +705,7 @@ test('repeat playback reuses every uploaded picture and an image refusal leaves 
     const draw = async (index) => {
         const view = engineArtworkView(index);
         dashboard.update(view);
-        await grid.shiftArtwork.load(index);
+        await loaded(grid, index);
         dashboard.update(view);
     };
     const indices = FRAME_FILES.map((_, i) => i);
@@ -768,4 +787,36 @@ test('an unfinished artwork read cannot draw a stale band or register a picture 
     pendingReads[2].complete(null, bytes);
     await thirdLoad;
     assert.equal(imageById.size, sizeBefore);
+});
+
+test('every shift picture is ready before the first pull reaches it', async (t) => {
+    t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: START });
+    let crankshaft = 4 * 2500;
+    const proxy = { statusEngineSpeed2: { getValue: () => ({ actualValueRPMEngineCrankshaft: crankshaft }) } };
+    const features = fixture(t, { shiftPointEncouragement: true });
+    const grid = new MetricGrid(1);
+    let frame;
+    const telemetry = new Telemetry(async () => proxy, (raw, now) => {
+        frame = features.update(readings(raw), raw, now, telemetry.shiftPreviewState(true, now));
+        grid.update(frame.engine, frame.pages, frame.language);
+    });
+    t.after(() => { telemetry.hide(); grid.dispose(); });
+    telemetry.show('engine');
+    const paint = async () => { t.mock.timers.tick(100); await new Promise((resolve) => setTimeout(resolve, 40)); };
+    for (let i = 0; i < 12; i++) await paint();
+    assert.equal(frame.engine.shiftEncouragement, undefined, 'the engine is still below Start RPM');
+    crankshaft = 4 * 8000;
+    await paint(); // Reads the new RPM.
+    await paint(); // Draws it.
+    assert.equal(frame.engine.shiftEncouragement.frame, 7);
+    assertPicture(grid, assignedArtwork()[7]);
+});
+
+test('shift pictures stay unloaded while the head unit is not showing them', (t) => {
+    const grid = new MetricGrid(1);
+    t.after(() => grid.dispose());
+    const features = fixture(t, { shiftPointEncouragement: true, shiftDestination: 'dash' });
+    const frame = features.update(readings({ rpm: 10000 }), { rpm: 10000 }, START, { since: START, at: START, rpm: 2500, stationary: null });
+    grid.update(frame.engine, frame.pages, frame.language);
+    assert(!grid.shiftArtwork);
 });

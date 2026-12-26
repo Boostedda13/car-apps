@@ -6,6 +6,7 @@ const net = require('net');
 function createWidget(connect = () => net.createConnection('/run/pp-data-overlays/ctl.sock'),
     clock = () => process.uptime() * 1000) {
     let socket, target, expires = 0, due = 0;
+    const selected = () => socket && clock() < expires ? target : null;
     function close() {
         if (socket) socket.destroy();
         target = socket = null;
@@ -15,7 +16,8 @@ function createWidget(connect = () => net.createConnection('/run/pp-data-overlay
         if (data == null) return close();
         const now = clock();
         if (now < due) return;
-        due = now + 90; // Pass every 100 ms Engine update.
+        // Pass every 100 ms Engine update. With no widget selected, only check for a selection.
+        due = now + (data || selected() ? 90 : 450);
         try {
             if (!socket) {
                 const current = socket = connect();
@@ -54,7 +56,7 @@ function createWidget(connect = () => net.createConnection('/run/pp-data-overlay
             }
         } catch (error) { close(); due = now + 3000; }
     }
-    return { update, close, target: () => socket && clock() < expires ? target : null };
+    return { update, close, target: selected };
 }
 
 module.exports = { createWidget };

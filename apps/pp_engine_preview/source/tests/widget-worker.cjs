@@ -83,10 +83,9 @@ test('only existing read-only signals supply canonical and timestamped values', 
     const f = fixture(t);
     await f.worker.start();
     await f.advance(1000);
-    const { boost, outside, rpm, intake, heat, sae, at } = f.events.at(-1);
+    const { boost, at, rpmAt, ...signals } = f.events.at(-1);
     assert(Math.abs(boost - 1.241056) < 0.0001);
-    assert.deepEqual({ outside, rpm, intake, heat, sae },
-        { outside: 32, rpm: 2100, intake: null, heat: null, sae: true });
+    assert.deepEqual(signals, { outside: 32, rpm: 2100 });
     assert.equal(at, Date.now());
     assert.equal(f.rules.length, 4);
     const combined = Object.assign({}, ...f.rules);
@@ -102,7 +101,6 @@ test('only existing read-only signals supply canonical and timestamped values', 
     f.values[BOOST] = { displayBoostPressure: 97 };
     await f.advance(2250);
     assert.equal(f.events.at(-1).boost, 0.97);
-    assert.equal(f.events.at(-1).sae, false);
 });
 
 test('pending replies cannot cross offer generations and an old subscription stays retired', async (t) => {

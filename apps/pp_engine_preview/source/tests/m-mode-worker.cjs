@@ -693,7 +693,7 @@ if (['signal', 'burst', 'missing-database', 'cluster-read', 'provider-wake'].inc
             },
         });
         child.connected = true;
-        child.disconnect = () => { child.connected = false; child.emit('close'); };
+        child.disconnect = () => { child.connected = false; child.emit('exit'); }; // As Node does: no close.
         child.kill = () => child.disconnect();
         child.send = ({ id, mode }, done) => {
             done();

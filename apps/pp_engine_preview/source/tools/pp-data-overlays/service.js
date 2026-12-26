@@ -652,7 +652,7 @@ async function run() {
     mModeTransport.start();
     widget.offer();
     // Leave the strip independent of the app. The socket remains root-only until PP DATA is installed.
-    const owners = setInterval(() => { updateOwner(); guardSeatButtons(); widget.offer(); }, 5000);
+    const owners = setInterval(() => { updateOwner(); guardSeatButtons(); }, 5000);
     updateOwner().then(() => controller.catalog()).catch(() => {});
 
     function stop() {

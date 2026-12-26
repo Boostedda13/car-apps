@@ -130,7 +130,7 @@ function createWidgetWorker(database, native, send, generate = generateConfigs, 
         // This process publishes passive signals only.
         send({ boost, rpmAt: rpm == null ? null : samples.rpm.at,
             outside: outside === null ? null : outside / 2 - 40, rpm: Number.isInteger(rpm) && rpm >= 0 && rpm < 65535 ? rpm / 4 : null,
-            intake: null, heat: null, sae: unit ? unit === 'PSI' : null, at });
+            at });
     }
 
     function invalidate(link) {

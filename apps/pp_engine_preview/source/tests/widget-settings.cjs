@@ -73,6 +73,8 @@ test('rejects unexpected app identities and linked or writable settings paths', 
     fs.linkSync(f.file('other-settings.json'), f.file(settings));
     assert.deepEqual(await f.read(), defaults);
     fs.unlinkSync(f.file(settings));
+    f.write(settings, preferences);
+    assert.equal((await f.read()).language, 'es', 'the settings are valid before the home becomes a link');
     fs.renameSync(f.file(home), f.file('other-home'));
     fs.symlinkSync(f.file('other-home'), f.file(home));
     assert.deepEqual(await f.read(), defaults);
@@ -116,8 +118,6 @@ test('installed diagnostic configuration is pinned to the registered PP DATA hom
     assert.deepEqual(await installedTasu(options),config);
     f.write(path,{...config,serviceId:1});
     assert.equal(await installedTasu(options),null);
-    f.write(settings,{backgroundDiagnostics:false,diagnosticsEnabled:false});
-    assert.deepEqual(await readWidgetSettings(options),defaults);
 });
 
 test('a rejected installed schema says which check failed, once and without paths or identifiers', async t => {

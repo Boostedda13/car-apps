@@ -5,6 +5,9 @@ const path = require('path');
 
 const KEYS = ['driver.heat', 'passenger.heat', 'driver.wheel'];
 const HEARTBEAT_TIMEOUT_MS = 6500;
+const RETRY_MS = 5000;
+const MAX_RETRY_MS = 30000;
+const STEADY_MS = 60000;
 const empty = () => ({ 'driver.heat': null, 'passenger.heat': null, 'driver.wheel': null });
 
 function spawnWorker(masterZones) {
@@ -23,6 +26,8 @@ function createClimate(onChange, spawn = spawnWorker) {
     let watch;
     let pending;
     let lastHeard = 0;
+    let retryDelay = RETRY_MS;
+    let startedAt = 0;
     let sequence = 0;
     const masterZones = new Set();
 
@@ -58,12 +63,17 @@ function createClimate(onChange, spawn = spawnWorker) {
     }
 
     function retry() {
-        if (live && !restart) restart = setTimeout(() => { restart = null; connect(); }, 5000);
+        if (!live || restart) return;
+        // A helper that keeps failing would otherwise load the BMW database again every few seconds.
+        if (Date.now() - startedAt >= STEADY_MS) retryDelay = RETRY_MS;
+        restart = setTimeout(() => { restart = null; connect(); }, retryDelay);
+        retryDelay = Math.min(retryDelay * 2, MAX_RETRY_MS);
     }
 
     function connect() {
         if (!live || child) return;
         let worker;
+        startedAt = Date.now();
         try { worker = spawn(Array.from(masterZones)); }
         catch (error) { publish(empty()); retry(); return; }
         child = worker;

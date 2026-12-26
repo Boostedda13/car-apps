@@ -112,7 +112,7 @@ Open `settings-switches-{en,es}-{off,on}.png` to compare the regular Settings la
 
 Compare the `engine-live-*.png` fixtures below the band, at Start RPM, inside the band, and at Optimal shift point RPM. Check each against its configured endpoints. The `-mhd`, `-es`, and `-mhd-es` variants cover the MHD strip and Spanish layout. The artwork starts at the upper-left corner of the Engine speed box and ends at the bottom of Boost. Check `shift-point-settings-en.png` and `shift-point-settings-es.png` for the two RPM inputs.
 
-To review all eight Shift Encouragement images interactively on a computer, generate the standalone Engine preview. This optional exporter uses Node 24 and Python 3 with Pillow and animated WebP support.
+To review all eight Shift Encouragement images interactively on a computer, generate the standalone Engine preview. This optional exporter uses Node 24 and Python 3 with Pillow and animated WebP support. Run it on Linux or in a Linux container.
 
 ```sh
 python3 tools/dev/shift-preview.py --out "$pp_preview_dir"
@@ -337,7 +337,7 @@ On the head unit, check a cold start from Apps and a second launch from the PP s
 ## Publish to the personal Store
 
 1. Compare local `main` with both remote branches and confirm both push URLs are under `Boostedda13`. Incorporate remote changes without overwriting them. Review the scope, tests, and candidate. Commit the source and notes and push development `main`. The user installs from the Store's `main`, so complete the Store publish in the same task for approved runtime changes.
-2. Copy the candidate's `store-stage/` contents over the Store checkout without deleting its history or root README. Then remove the previous versioned app archive from `apps/pp_engine_preview/`, so that only the current one is on the branch. MGU Store refuses a source whose branch download is larger than 64 MiB and reports `More than expected 67108864 bytes`; the 0.2.48 release ran into this with 33 archives on the branch. Removed archives stay in the Store repository's history. Check the size with `git archive --format=tar.gz HEAD | wc -c` before pushing. Review any payload paths deleted from the companion manifest and remove only those obsolete files from its staged source directory. The builder prepares these paths:
+2. Copy the candidate's `store-stage/` contents over the Store checkout without deleting its history or root README. Then remove the previous versioned app archive from `apps/pp_engine_preview/`, so that only the current one is on the branch. MGU Store refuses a source whose branch download is larger than 64 MiB and reports `More than expected 67108864 bytes`. Removed archives stay in the Store repository's history. Check the size with `git archive --format=tar.gz HEAD | wc -c` before pushing. Review any payload paths deleted from the companion manifest and remove only those obsolete files from its staged source directory. The builder prepares these paths:
 
    - `apps/pp_engine_preview/app.json`, `icon.png`, and `pp_engine_preview@<app-version>.tgz`
    - `native/pp-data-widgets/component.json`, its service unit and declared payload
@@ -367,7 +367,7 @@ In the car, add `https://github.com/Boostedda13/PP-ID8-APPS/tree/main` as the Gi
 
 ## On-car checks when a change affects them
 
-**Standalone widget acceptance remains open.** See the [G87 report](HANDOFF.md#open-issue-for-claude). Record the first fresh measurement before opening the app and after closing it. A visible widget, working foreground data or a passing simulated socket test alone cannot establish that the independent reader works.
+See the [open car checks](HANDOFF.md#open-car-checks). Record the first fresh measurement before opening the app and after closing it. A visible widget, working foreground data or a passing simulated socket test alone cannot establish that the independent reader works.
 
 - Run the [standalone widget and climate switch checklist](HANDOFF.md#parked-reproduction-and-acceptance) before opening PP DATA after a cold start. Record the exact background caption.
 

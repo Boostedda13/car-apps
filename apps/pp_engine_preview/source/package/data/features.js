@@ -4,7 +4,7 @@ const path = require('path');
 const SettingsStore = require('./settings-store');
 const { Diagnostics, uds, obd, EGS, key } = require('./diagnostics');
 const { PAGES, ENGINE_READS, ENGINE_BOOST_READS, FUEL_READS, GEARBOX_ID, EGS_GEAR, EGS_LIVE, EGS_HISTORY,
-    DETAIL_PAGES, detailValue } = require('./catalog');
+    DETAIL_PAGES, detailRequests, detailValue } = require('./catalog');
 const { REQUESTS, FUEL_REQUESTS, FUEL_WORDS, IGNITION, decodeCluster, decodeFuel } = require('./cluster-signals');
 const FUEL_GROUP = Object.assign({}, FUEL_REQUESTS[0], { group: FUEL_WORDS });
 const ANGLE_GROUP = Object.assign({}, REQUESTS.find(r => r.id === IGNITION[0]), { group: IGNITION });
@@ -19,6 +19,7 @@ const { Mhd } = require('./mhd');
 const { displayUnit, toDisplay, formatBoost } = require('./units');
 
 const PEAKS = ['rpm', 'boost', 'power', 'torque'];
+const SAVE_RETRY_MS = 60000;
 const HISTORY_SAMPLE_MS = 5000;
 const HISTORY_WINDOW_MS = 300000;
 const ENGINE_PRESSURE_MAX_AGE_MS = 3000;
@@ -29,6 +30,7 @@ const SELECTOR_STAGES = { 1: 'P', 2: 'R', 3: 'N', 4: 'D', P: 'P', R: 'R', N: 'N'
 const OPTIONAL_GEARBOX_ID = Object.assign({ optional: true }, GEARBOX_ID);
 const OPTIONAL_EGS_GEAR = Object.assign({ optional: true }, EGS_GEAR);
 const SHIFT_RPM_REQUEST = Object.assign(obd(0x0c, 5000), { optional: true, successInterval: 1500 });
+const INTAKE_READ = ENGINE_READS.find(({ id }) => id === 0x0f);
 const finite = Number.isFinite;
 const DISPLAY_TOGGLES = { spanish: 'language', mhd: 'mhdStrip', 'shift-point-encouragement': 'shiftPointEncouragement' };
 const SHIFT_FIELDS = { start: 'shiftStartRpm', optimal: 'shiftOptimalRpm', destination: 'shiftDestination' };
@@ -99,12 +101,13 @@ class Features {
         this.peaks = {};
         this.lastSae = null;
         this.liveBoostSeen = false;
+        this.savedAt = 0;
         if (this.settingsStore.document && this.settingsStore.pending) this.flushSettings();
         this.syncDiagnostics();
     }
 
     syncDiagnostics() {
-        const enabled = !!this.settingsStore.resolved && !this.settingsStore.pending;
+        const enabled = !!this.settingsStore.resolved;
         if (this.diagnostics.enabled === enabled) return;
         this.diagnostics.setEnabled(enabled);
         this.faultScanOnEntry = enabled && this.page === 'faults';
@@ -187,6 +190,7 @@ class Features {
     }
 
     saveSettings(recovered) {
+        this.savedAt = Date.now();
         const saved = this.settingsStore.sync(() => this.currentSettings(), recovered);
         this.syncDiagnostics();
         return saved;
@@ -341,24 +345,43 @@ class Features {
 
     engineGearRequest(primary, now) {
         if (primary && primary !== 'P/N' && primary !== 'D') return undefined;
-        // Leave the first two Engine reads available for the existing fast boost path.
-        if (!this.diagnostics.hasRequested(ENGINE_READS[1])) return undefined;
+        if (!this.boostStarted()) return undefined;
         const variant = this.gearbox(now, Infinity);
         if (!variant) return OPTIONAL_GEARBOX_ID;
         return EGS_VARIANTS[variant] ? OPTIONAL_EGS_GEAR : undefined;
     }
 
-    requests(now) {
+    // Leave the first two Engine reads available for boost, unless the car publishes it.
+    boostStarted() { return this.liveBoostSeen || this.diagnostics.hasRequested(ENGINE_READS[1]); }
+
+    // The car publishes most Engine values itself. Ask the DME only for the missing ones,
+    // so the rest of the queue goes to the readings that have no other source.
+    engineReads(now, values, raw) {
+        const live = [];
+        if (this.liveBoostSeen && finite(values.boostBar)) live.push(0x33, 0x0b, 0x70, 0x87);
+        if (finite(raw.rpm) && raw.rpm < 65535) live.push(0x0c);
+        if (finite(raw.speed) && raw.speed < 65535) live.push(0x0d);
+        if (values.torque !== '--') live.push(0x62, 0x63);
+        if (values.oil !== '--') live.push(0x5c);
+        if (values.coolant !== '--') live.push(0x05);
+        if (finite(raw.outside) && raw.outside < 255) live.push(0x46);
+        if (!this.diagnostics.hasFinished(INTAKE_READ) || finite(this.diagnostics.obdValue(0x0f, now))) live.push(0x580f);
+        const gear = liveGear(raw, raw.speed / 64);
+        if (gear && gear !== 'D' && gear !== 'P/N') live.push(0xa4);
+        return ENGINE_READS.filter(({ id }) => !live.includes(id));
+    }
+
+    requests(now, values, raw) {
         let page = [];
         switch (this.page) {
-        case 'engine': page = ENGINE_READS; break;
+        case 'engine': page = raw ? this.engineReads(now, values, raw) : ENGINE_READS; break;
         case 'fuel': page = FUEL_READS; break;
         case 'transmission': {
             const variant = this.gearbox(now);
             page = EGS_VARIANTS[variant] ? [GEARBOX_ID].concat(EGS_LIVE, EGS_HISTORY) : [GEARBOX_ID];
             break;
         }
-        case 'details': page = DETAIL_PAGES[this.offset].requests; break;
+        case 'details': page = detailRequests(DETAIL_PAGES[this.offset], this.diagnostics, now); break;
         }
         if (!widgetActive(this)) return page;
 
@@ -466,10 +489,12 @@ class Features {
     }
 
     fuelFlow(raw, now) {
+        const hasInjection = finite(raw.injection) && raw.injection >= 0 && raw.injection < 65535;
+        // The counter arrives slower than the page repaints. Time each new count when it
+        // shows up, so that repeats do not look like a change in flow.
+        if (hasInjection && !(this.flow.last && this.flow.last.raw === raw.injection)) this.flow.feed(raw.injection, now);
         if (this.flowAt && now - this.flowAt < 1000) return this.lph;
         this.flowAt = now;
-        const hasInjection = finite(raw.injection) && raw.injection >= 0 && raw.injection < 65535;
-        if (hasInjection) this.flow.feed(raw.injection, now);
         const volume = u16(this.uds(0x5656, now, 7000), 3) * 0.00119209 * 3.6;
         const obdFlow = this.diagnostics.obdValue(0x5e, now);
         const mass = u16(this.uds(0x4521, now, 7000), 3) * 0.1 / 0.745;
@@ -533,10 +558,12 @@ class Features {
     }
 
     update(values, raw, now, shiftState) {
+        if (this.settingsStore.resolved && this.settingsStore.pending && !this.dialEdit &&
+            Math.abs(now - this.savedAt) >= SAVE_RETRY_MS) this.saveSettings();
         const motion = this.page === 'engine' ? this.motion(raw, now) : undefined;
         const useMeasuredRpm = motion && shiftState && !this.simulate && this.display.shiftOnHeadUnit;
         const rpmRequest = useMeasuredRpm && shiftState.rpm == null && shiftState.at - shiftState.since >= 500 &&
-            this.diagnostics.hasRequested(ENGINE_READS[1]) ? SHIFT_RPM_REQUEST : null;
+            this.boostStarted() ? SHIFT_RPM_REQUEST : null;
         const gearRequest = motion ? this.engineGearRequest(liveGear(raw, motion.speed), now) : undefined;
         let boostRequest;
         if (motion) {
@@ -551,7 +578,7 @@ class Features {
         if (this.diagnostics.enabled && this.page === 'engine' && this.display.mhdStrip) this.mhd.checkMap();
         const liveWidget = widgetActive(this);
         if (this.diagnostics.enabled && !this.mhd.pending && !this.mhd.checking) {
-            const requests = this.requests(now);
+            const requests = this.requests(now, values, raw);
             const preferred = [gearRequest, boostRequest];
             // Page reads can outnumber the queue's capacity. Give the fast widget
             // signals their own turns on every page.
@@ -580,6 +607,8 @@ class Features {
             if (this.simulate) {
                 frame.engine.widget = destination === 'head-unit' ? false : { preview: sweep ? sweep.frame : null };
             }
+            // Decode the pictures before the first pull needs them.
+            frame.engine.shiftImages = !!shiftState && destination !== 'dash' && !!(this.simulate || useMeasuredRpm);
             if (sweep && destination !== 'dash') frame.engine.shiftEncouragement = sweep;
             else if (!sweep && frame.engine.simulating) {
                 frame.engine.simulationStatus = shiftState.stationary === false ?

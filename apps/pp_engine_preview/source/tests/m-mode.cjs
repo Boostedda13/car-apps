@@ -276,7 +276,8 @@ test('disconnect, settings changes, sleep and close invalidate scheduled work', 
     state.ready();
     state.awake(true);
     state.setup(0);
-    state.setup(1);
+    state.mode('road');
+    state.setup(1); // A SPORT request is now due, so only invalidation keeps it from being sent.
     state.disconnected();
     assert.equal(state.view().active, null);
     assert.equal(state.view().capability, 'unavailable');
@@ -286,10 +287,12 @@ test('disconnect, settings changes, sleep and close invalidate scheduled work', 
     await state.tick(5000);
     assert.deepEqual(state.writes, []);
 
+    state.mode('sport');
     state.setup(0);
     state.configure({ enabled: true, off: 'sport' });
     await state.tick(5000);
     assert.deepEqual(state.writes, []);
+    state.mode('road');
     state.setup(1);
     state.awake(false);
     state.setup(1);
@@ -297,6 +300,7 @@ test('disconnect, settings changes, sleep and close invalidate scheduled work', 
     await state.tick(5000);
     state.awake(true);
     state.setup(0);
+    state.mode('road');
     state.setup(1);
     state.close();
     await state.tick(5000);

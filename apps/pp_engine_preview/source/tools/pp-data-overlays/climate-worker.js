@@ -7,6 +7,7 @@ const BODY = 'de.bmw.body.steeringwheelcomfort.SteeringWheelClimate';
 const AUTO_STATUS = 'statusAURAPerso';
 const LEGACY_MODES = 'statusACFunctionsAvailibility';
 const REFRESH_MS = 30000;
+const REREAD_MS = 10000;
 const KEYS = ['driver.heat', 'passenger.heat', 'driver.wheel'];
 const unavailable = () => KEYS.reduce((out, name) => Object.assign(out, { [name]: null }), {});
 const PROFILES = {
@@ -543,7 +544,8 @@ function createNativeClimate(configs, specs, native, notify, timed, loadConfig, 
             if (service.epoch === epoch && service.values.get(name) === baseline) acceptValue(service, name, value, true);
         } catch (error) {
             // A cold provider may reject its first read and never notify for an unchanged field.
-            if (!baseline) fieldQuery.due = Date.now() + retryMs;
+            // Read a known field again before its value expires and hides the button.
+            fieldQuery.due = Date.now() + (baseline ? REREAD_MS : retryMs);
         }
     }
 

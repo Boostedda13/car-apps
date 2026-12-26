@@ -8,6 +8,8 @@ const TASU = 'com.harman.infotainment.systemfunctions.tasu.tasu.InternalTasu';
 const INSTANCE = 'SystemFunctionsInternalTasuInst1';
 const TASU_SPEC = { instances: [INSTANCE], methods: ['sendTasuRequest'], broadcasts: ['sendTasuResponse'] };
 const GAP = 125, TIMEOUT = 2000;
+// The owner's ticks set the pace. One that lands slightly early must not cost a whole tick.
+const EARLY_MS = 10;
 // Engine-off checks while CDS is missing. Slow enough to leave the bus alone.
 const STOPPED_MS = 5000;
 
@@ -173,7 +175,7 @@ function createIntake(config, native, clock = Date.now, invoke = fn => fn()) {
             item.at = now;
             item.reply = replies[i];
             item.failures = 0;
-            item.due = request.at + item.interval;
+            item.due = request.at + item.interval - EARLY_MS;
         });
     }
     // TASU replies are selective. Subscribe on the same offered proxy used
@@ -256,7 +258,7 @@ function createIntake(config, native, clock = Date.now, invoke = fn => fn()) {
                 if (!current(link) || epoch !== generation ||
                     !(entry === speed ? leased(now) && !freshRpm : mayRequest(now))) return;
                 if (entry !== speed) pressureTurn = entry !== entries[0];
-                next = now + GAP;
+                next = now + GAP - EARLY_MS;
                 request = waiting = { at: now, items };
                 return link.proxy.callMethod('sendTasuRequest', { sourceAddress: 0xf2, targetAddress: 0x12,
                     serviceID: entry.service, subroutineID: 0, udsDataLength: payload.length,
@@ -341,7 +343,7 @@ function createIntake(config, native, clock = Date.now, invoke = fn => fn()) {
                 const entry = entries.find(e => e.id === id && e.service === service);
                 return entry && entry.reply && now >= entry.at && now - entry.at < maxAgeMs ? entry.reply : null;
             }
-            Object.assign(data, fuel ? decodeFuel(reply) : decodeCluster(reply, data.outside, data.intake));
+            Object.assign(data, fuel ? decodeFuel(reply) : decodeCluster(reply, data.outside));
         },
         async close() {
             stopped = true;

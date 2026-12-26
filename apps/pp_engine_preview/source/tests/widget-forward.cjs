@@ -251,8 +251,6 @@ test('Unresolved settings pause foreground TASU until recovery, retired flags do
     }
     await Promise.all([diag.scanFaults(), diag.clearFaults(18), diag.adjustMhd(1,2), diag.readMhdMap()]);
     assert.equal(opened.mock.callCount(),0);
-    app.select('settings');
-    assert(!app.action('settings:diagnostics'));
     assert.equal(app.restoreSettings({diagnosticsEnabled:false,mhdStrip:true}),true);
     assert.equal(diag.enabled,true);
     assert.equal(make().diagnostics.enabled,true);
@@ -283,24 +281,13 @@ test('A busy TASU read cannot retry after a rapid queue suspension and resume', 
     assert.equal(diag.retryAt,0);
 });
 
-test('foreground heartbeats carry no persistent widget control', () => {
-    const sent = [];
-    const socket = Object.assign(new EventEmitter(), {resume(){}, write(s){sent.push(JSON.parse(s));}, destroy(){}});
-    const widget = createWidget(() => socket, () => 1000);
-    widget.update(false);
-    widget.update(false);
-    assert.equal(sent.length,1);
-    assert.equal('diagnosticsEnabled' in sent[0],false);
-    assert(sent.every(m=>m.data===false));
-    widget.close();
-});
-
 test('artwork relay strips unrelated app settings and never arms a widget',()=>{
     const sent=[];
     const socket=Object.assign(new EventEmitter(),{resume(){},write(s){sent.push(JSON.parse(s));},destroy(){}});
     const widget=createWidget(()=>socket);
     const artwork={language:'es',shiftDestination:'dash',shiftPointEncouragement:true,shiftStartRpm:6000,shiftOptimalRpm:7200};
-    widget.update(false,{...artwork,enabled:true,simulate:true,mhdStrip:true});
+    widget.update(false,{...artwork,enabled:true,simulate:true,mhdStrip:true,diagnosticsEnabled:true});
+    assert.deepEqual(Object.keys(sent[0]).sort(),['artwork','at','data','op']);
     assert.deepEqual(sent[0].artwork,artwork);
     assert.equal(sent[0].data,false);
     widget.close();
@@ -424,4 +411,18 @@ test('Unanswered MHD memory reads cannot be mistaken for one another', async t =
     await read();
     assert.equal(await diag.readMhdMap(() => {}), undefined);
     assert.equal(sent.length, 2, 'the late reply window blocks both memory reads');
+});
+
+test('with no widget selected the app checks for a selection twice a second', () => {
+    let time = 0;
+    const sent = [];
+    const socket = Object.assign(new EventEmitter(), { resume() {}, write(s) { sent.push(JSON.parse(s)); }, destroy() {} });
+    const widget = createWidget(() => socket, () => time);
+    for (; time < 5000; time += 100) widget.update(false);
+    assert.ok(sent.length >= 9 && sent.length <= 11, sent.length + ' messages in five seconds');
+    socket.emit('data', '{"widgetTarget":"ppdata"}\n');
+    const before = sent.length;
+    for (const end = time + 1000; time < end; time += 100) widget.update({ boost: 1 });
+    assert.ok(sent.length - before >= 9, 'a selected widget gets every Engine update');
+    widget.close();
 });

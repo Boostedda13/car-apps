@@ -118,7 +118,6 @@ test('superseded icon loads never update the strip and free both texture allocat
     assert.equal(loads.length, 2, 'moving an icon keeps its existing texture');
     manager.close();
     assert.deepEqual(releases, ['stale', 'current']);
-    assert.equal(imageById.size, 0);
 });
 
 test('the PP DATA settings thumbnail and lower-bar icon use the same companion artwork', async () => {

@@ -294,6 +294,10 @@ class MetricGrid {
             if (picture === undefined) this.shiftArtwork.load(shiftFrame);
             else if (!picture && values.simulating) simulationStatus = 'Simulation image unavailable';
         }
+        if (supportsImages && values.shiftImages) {
+            if (!this.shiftArtwork) this.shiftArtwork = createShiftArtwork();
+            this.shiftArtwork.loadNext(); // One at a time, behind the picture needed now.
+        }
         const contentKey = JSON.stringify([styleKey, pages, controlFocus, numbers, heat, boost, peaks, values.gear,
             values.mhd, titlePicture && titlePicture.imageId, picture && picture.imageId, !!values.simulating, simulationStatus]);
         if (contentKey === this.contentKey) return false;

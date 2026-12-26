@@ -50,11 +50,15 @@ function drawWordmark(canvas) {
     canvas.image(wordmark, CENTER - 115, 16, 230, 49);
 }
 
-let turbo;
-function drawBoost(canvas, values) {
+function boostReading(values) {
     const boost = Number.isFinite(values.preBoost) ? values.preBoost : values.boost;
     const valid = Number.isFinite(boost) && Number.isFinite(toDisplay(boost, 'bar', CLUSTER_SAE));
-    const reading = valid ? formatBoost(boost, CLUSTER_SAE).split(' ')[0] : MISSING;
+    return valid ? formatBoost(boost, CLUSTER_SAE).split(' ')[0] : MISSING;
+}
+
+let turbo;
+function drawBoost(canvas, values) {
+    const reading = boostReading(values);
     if (!turbo) {
         const data = require('zlib').gunzipSync(require('fs').readFileSync(__dirname + '/turbo.gz'));
         turbo = { w: 116, h: 88, data };
@@ -63,7 +67,7 @@ function drawBoost(canvas, values) {
     const size = fit(canvas, reading, 94, 182, CENTER_NUMBER);
     const center = 357;
     canvas.text(reading, center, 149, size, COLOR.text, CENTER_NUMBER);
-    if (valid) {
+    if (reading !== MISSING) {
         const edge = center + canvas.textWidth(reading, size, CENTER_NUMBER) / 2;
         canvas.text('psi', edge + 10, 148, 26, BOOST_COLOR, { font: FONT.label });
     }
@@ -75,35 +79,47 @@ function signed(value) {
     return Number(fixed) > 0 ? '+' + fixed : Number(fixed) === 0 ? '0.0' : fixed;
 }
 
+// The signed text and bar of each cylinder. A bar is negative when timing is retarded.
+function ignitionReadings(values) {
+    return Array.from({ length: 6 }, (_, i) => {
+        const angle = Array.isArray(values.angles) ? values.angles[i] : null;
+        if (!Number.isFinite(angle)) return { text: MISSING, bar: 0 };
+        const height = angle && Math.max(1, Math.round(Math.min(30, Math.abs(angle)) * 58 / 30));
+        return { text: signed(angle), bar: angle < 0 ? -height : height };
+    });
+}
+
 function drawIgnition(canvas, values, t) {
     const caption = t('Ignition °');
     canvas.text(caption, CENTER, 204, 26, IGNITION, CENTER_LABEL);
     // Magnitude rises from a common baseline. Color and signed digits show direction.
     const bottom = 274;
-    for (let i = 0; i < 6; i++) {
+    for (const [i, { text, bar }] of ignitionReadings(values).entries()) {
         const center = LEFT + 44 + i * 88;
-        const angle = Array.isArray(values.angles) ? values.angles[i] : null;
-        const valid = Number.isFinite(angle);
-        const text = valid ? signed(angle) : MISSING;
         canvas.roundRect(center - 20, 216, 40, 58, 4, BAR_TRACK);
-        if (valid && angle !== 0) {
-            const h = Math.max(1, Math.round(Math.min(30, Math.abs(angle)) * 58 / 30));
+        if (bar) {
+            const h = Math.abs(bar);
             canvas.roundRect(center - 20, bottom - h, 40, h, Math.min(4, h / 2),
-                angle > 0 ? IGNITION : METRIC_COLORS.oil);
+                bar > 0 ? IGNITION : METRIC_COLORS.oil);
         }
         canvas.text(text, center, 313, fit(canvas, text, 32, 72, CENTER_VALUE), COLOR.text, CENTER_VALUE);
     }
 }
 
+function metricReading(values, { key, unit }) {
+    const raw = values[key];
+    const value = key === 'heat' && Number.isFinite(raw) ? toDisplay(raw, '°C', CLUSTER_SAE, true) : raw;
+    return !Number.isFinite(value) ? MISSING : (key === 'retard' ? signed(value) : value.toFixed(0)) + unit;
+}
+
 function drawMetrics(canvas, values, t) {
     canvas.fillRect(LEFT, 330, RIGHT - LEFT, 1, RAIL);
     for (const x of [185, 336]) canvas.fillRect(x, 344, 1, 77, RAIL);
-    for (const { key, label, unit, accent, center, width } of METRICS) {
+    for (const metric of METRICS) {
+        const { label, accent, center, width } = metric;
         const caption = t(label);
         canvas.text(caption, center, 363, fit(canvas, caption, 25, width, CENTER_LABEL), accent, CENTER_LABEL);
-        const raw = values[key];
-        const value = key === 'heat' && Number.isFinite(raw) ? toDisplay(raw, '°C', CLUSTER_SAE, true) : raw;
-        const text = !Number.isFinite(value) ? MISSING : (key === 'retard' ? signed(value) : value.toFixed(0)) + unit;
+        const text = metricReading(values, metric);
         canvas.text(text, center, 415, fit(canvas, text, 50, width, CENTER_VALUE), COLOR.text, CENTER_VALUE);
     }
 }
@@ -115,27 +131,36 @@ const FUEL_COLUMNS = [
         actual: 'lambda', target: 'lambdaTarget', decimals: 2, lower: 'Ethanol', lowerKey: 'ethanol', lowerColor: METRIC_COLORS.flow },
 ];
 
+function fuelReadings(values, { actual, target, decimals, lowerKey }) {
+    const reading = (key, places) => Number.isFinite(values[key]) ? values[key].toFixed(places) : MISSING;
+    const lower = reading(lowerKey, 0);
+    return { actual: reading(actual, decimals), target: reading(target, decimals),
+        lower: lower !== MISSING && lowerKey === 'ethanol' ? lower + '%' : lower };
+}
+
 function drawFuel(canvas, values, t) {
-    function reading(key, decimals, suffix = '') {
-        return Number.isFinite(values[key]) ? values[key].toFixed(decimals) + suffix : MISSING;
-    }
     canvas.fillRect(LEFT, 222, RIGHT - LEFT, 1, RAIL);
     canvas.text(t('Target'), CENTER, 284, 25, COLOR.text, CENTER_LABEL);
     canvas.fillRect(LEFT, 330, RIGHT - LEFT, 1, RAIL);
     canvas.fillRect(CENTER, 344, 1, 77, RAIL);
     for (const col of FUEL_COLUMNS) {
-        const { center, decimals } = col;
+        const { center } = col;
         const heading = t(col.label);
         const lower = t(col.lower);
-        const actual = reading(col.actual, decimals);
-        const target = reading(col.target, decimals);
-        const value = reading(col.lowerKey, 0, col.lowerKey === 'ethanol' ? '%' : '');
+        const { actual, target, lower: value } = fuelReadings(values, col);
         canvas.text(heading, center, 106, fit(canvas, heading, 33, 244, CENTER_LABEL), col.accent, CENTER_LABEL);
         canvas.text(actual, center, 197, fit(canvas, actual, 83, 242, CENTER_NUMBER), COLOR.text, CENTER_NUMBER);
         canvas.text(target, center, 297, fit(canvas, target, 58, 148, CENTER_NUMBER), COLOR.text, CENTER_NUMBER);
         canvas.text(lower, center, 363, fit(canvas, lower, 27, 245, CENTER_LABEL), col.lowerColor, CENTER_LABEL);
         canvas.text(value, center, 415, fit(canvas, value, 50, 240, CENTER_VALUE), COLOR.text, CENTER_VALUE);
     }
+}
+
+/** Equal for any two snapshots that drawWidget paints the same way. */
+function widgetSignature(snapshot) {
+    const values = snapshot || {};
+    return JSON.stringify([values.language, values.status, values.fuel === true ? FUEL_COLUMNS.map((col) => fuelReadings(values, col)) :
+        [boostReading(values), ignitionReadings(values), METRICS.map((metric) => metricReading(values, metric))]]);
 }
 
 function drawWidget(snapshot, canvas = new Canvas(WIDGET_WIDTH, WIDGET_HEIGHT)) {
@@ -155,4 +180,4 @@ function drawWidget(snapshot, canvas = new Canvas(WIDGET_WIDTH, WIDGET_HEIGHT)) 
     return Buffer.from(canvas.d.buffer, canvas.d.byteOffset, canvas.d.byteLength);
 }
 
-module.exports = { WIDGET_WIDTH, WIDGET_HEIGHT, drawWidget };
+module.exports = { WIDGET_WIDTH, WIDGET_HEIGHT, drawWidget, widgetSignature };

@@ -42,6 +42,42 @@ test('Companion offers only the selectable PP widget, draws on selection, caps r
     assert.equal(c.layers.length,1);
 });
 
+test('Readings that look the same on screen do not repaint the widget', () => {
+    const c = mock();
+    c.targets += ',ppfuel:2240x896';
+    let time = 0;
+    let draws = 0;
+    const { drawWidget } = require('../package/renderer/performance-widget');
+    const widget = createWidget(() => c, (data, canvas) => { draws++; return drawWidget(data, canvas); }, () => time);
+    const paints = (data) => {
+        const before = draws;
+        time += 125;
+        widget.update(data);
+        return draws - before;
+    };
+    widget.offer();
+    c.emit('target','ppdata','shown');
+    const engine = { boost: 1.2, preBoost: 1.241, retard: -1.5, heat: 12.1, ethanol: 46.1, angles: [8, 8, 8, 8, 8, 8] };
+    assert.equal(paints(engine), 1);
+    assert.equal(paints({ ...engine, boost: 1.3, preBoost: 1.2412, heat: 12.15, ethanol: 46.4, rpm: 900 }), 0);
+    // Everything the widget shows still repaints it.
+    let shown = engine;
+    for (const change of [{ preBoost: 1.35 }, { preBoost: null }, { boost: 0.4 }, { retard: -1.9 }, { heat: 14 }, { ethanol: 47 },
+        { angles: [8, 8, 8, 8, 8, 8.1] }, { angles: [8, 8, 8, 8, 8, -8.1] }, { angles: [0.04, 0, 0, 0, 0, 0] },
+        { angles: [0, 0, 0, 0, 0, 0] }, { angles: null }, { language: 'es' }, { status: 'Reader offline' }]) {
+        shown = { ...shown, ...change };
+        assert.equal(paints(shown), 1, JSON.stringify(change));
+        assert.equal(paints({ ...shown }), 0);
+    }
+    c.emit('target','ppfuel','shown');
+    const fuel = { fuel: true, rail: 3000.2, railTarget: 3050, lambda: 0.9, lambdaTarget: 0.88, lowPsi: 72.1, ethanol: 46 };
+    assert.equal(paints(fuel), 1);
+    assert.equal(paints({ ...fuel, rail: 3000.4, lambda: 0.9001, lowPsi: 72.3 }), 0);
+    for (const change of [{ rail: 3001 }, { railTarget: 3051 }, { lambda: 0.91 }, { lambdaTarget: 0.89 }, { lowPsi: 73 }, { ethanol: null }])
+        assert.equal(paints({ ...fuel, ...change }), 1, JSON.stringify(change));
+    widget.close();
+});
+
 test('Reconnect drops cached telemetry and needs a new selection, missing target fails closed', () => {
     const c = mock();
     const widget = createWidget(() => c);

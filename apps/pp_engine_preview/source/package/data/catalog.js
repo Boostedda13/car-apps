@@ -56,31 +56,43 @@ DETAIL_CARDS.push({ title: 'Data links', metric: DETAIL_ACCENTS[DETAIL_CARDS.len
 const DETAIL_PAGES = [];
 for (let start = 0; start < DETAIL_CARDS.length; start += 3) {
     const cards = DETAIL_CARDS.slice(start, start + 3);
+    DETAIL_PAGES.push({ cards });
+}
+
+function candidateValue(item, { entry, index, request }, diagnostics, now) {
+    const values = decode(entry, diagnostics.reply(request, now, 90000), ENUMS);
+    const value = values && values[index];
+    if (!value || value.why || (item.bad && item.bad.includes(value.raw))) return undefined;
+    if (item.map && item.map[value.raw] !== undefined) return item.map[value.raw];
+    let n = value.value;
+    if (!Number.isFinite(n)) return value.text || n;
+    const conversion = useful.CONVERT[entry.f[index].u];
+    if (conversion && conversion[item.u]) n *= conversion[item.u];
+    if (item.lin) n = item.lin[0] + item.lin[1] * n;
+    if (item.u === '°C' && n < -45) return undefined;
+    return n;
+}
+
+// Ask for an alternative identifier only once the ones before it gave no value.
+function detailRequests({ cards }, diagnostics, now) {
     const requests = new Map();
     for (const { items = [] } of cards) {
-        for (const { candidates } of items) {
-            for (const { request } of candidates) requests.set(request.service + '/' + request.id, request);
+        for (const item of items) {
+            for (const candidate of item.candidates) {
+                const { request } = candidate;
+                requests.set(request.service + '/' + request.id, request);
+                if (!item.minus && (!diagnostics.hasFinished(request) ||
+                    candidateValue(item, candidate, diagnostics, now) !== undefined)) break;
+            }
         }
     }
-    DETAIL_PAGES.push({ cards, requests: Array.from(requests.values()) });
+    return Array.from(requests.values());
 }
 
 function detailValue(item, diagnostics, now) {
-    const converted = item.candidates.map(({ entry, index, request }) => {
-        const values = decode(entry, diagnostics.reply(request, now, 90000), ENUMS);
-        const value = values && values[index];
-        if (!value || value.why || (item.bad && item.bad.includes(value.raw))) return undefined;
-        if (item.map && item.map[value.raw] !== undefined) return item.map[value.raw];
-        let n = value.value;
-        if (!Number.isFinite(n)) return value.text || n;
-        const conversion = useful.CONVERT[entry.f[index].u];
-        if (conversion && conversion[item.u]) n *= conversion[item.u];
-        if (item.lin) n = item.lin[0] + item.lin[1] * n;
-        if (item.u === '°C' && n < -45) return undefined;
-        return n;
-    });
+    const converted = item.candidates.map((candidate) => candidateValue(item, candidate, diagnostics, now));
     if (item.minus) return converted.length === 2 && converted.every(Number.isFinite) ? converted[0] - converted[1] : undefined;
     return converted.find((value) => value !== undefined);
 }
 
-module.exports = { PAGES, ENGINE_READS, ENGINE_BOOST_READS, FUEL_READS, GEARBOX_ID, EGS_GEAR, EGS_LIVE, EGS_HISTORY, DETAIL_PAGES, detailValue };
+module.exports = { PAGES, ENGINE_READS, ENGINE_BOOST_READS, FUEL_READS, GEARBOX_ID, EGS_GEAR, EGS_LIVE, EGS_HISTORY, DETAIL_PAGES, detailRequests, detailValue };

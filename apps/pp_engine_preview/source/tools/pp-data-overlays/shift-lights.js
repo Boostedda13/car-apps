@@ -7,6 +7,8 @@ const { openClient, createLayers } = require('./shift-renderer');
 
 const RPM_FRESH_MS = 500;
 const RETRY_MS = 5000;
+const MAX_RETRY_MS = 30000;
+const STEADY_MS = 60000;
 const WORKER_TIMEOUT_MS = 10000;
 const LAYER_STATES = ['hidden', 'waiting', 'shown', 'suspended', 'stalled', 'error'];
 
@@ -23,6 +25,8 @@ function createShiftLights(onChange, { createRenderer = openClient, spawn = spaw
     let layer = 'hidden';
     let worker;
     let retryAt = 0;
+    let retryDelay = RETRY_MS;
+    let startedAt = 0;
     let timer;
     let lastStatus;
     let rpm = null;
@@ -30,11 +34,10 @@ function createShiftLights(onChange, { createRenderer = openClient, spawn = spaw
     let visible = false;
     let lowSince = null;
     let own = false;
-    let dme = false;
     let closed = false;
 
     function view() {
-        return { renderer, layer, own, dme, th: { start: settings.start, flash: settings.flash } };
+        return { renderer, layer, own };
     }
 
     function publish() {
@@ -95,11 +98,20 @@ function createShiftLights(onChange, { createRenderer = openClient, spawn = spaw
         publish();
     }
 
+    // Each start loads the BMW database. Wait longer while the helper keeps failing.
+    function backOff() {
+        const now = clock();
+        if (now - startedAt >= STEADY_MS) retryDelay = RETRY_MS;
+        retryAt = now + retryDelay;
+        retryDelay = Math.min(retryDelay * 2, MAX_RETRY_MS);
+    }
+
     function startWorker() {
         if (worker || renderer !== 'connected' || !layers.canDraw(settings.hud) || clock() < retryAt) return;
         let child;
+        startedAt = clock();
         try { child = spawn(); }
-        catch (error) { retryAt = clock() + RETRY_MS; return; }
+        catch (error) { backOff(); return; }
         const current = { child, retiring: false, heard: clock() };
         worker = current;
         child.on('message', (message) => {
@@ -107,7 +119,6 @@ function createShiftLights(onChange, { createRenderer = openClient, spawn = spaw
             const now = clock();
             current.heard = now;
             if (message.factory === true) {
-                dme = true;
                 setFactory(true);
             } else if (Object.prototype.hasOwnProperty.call(message, 'rpm')) {
                 const age = now - message.at;
@@ -120,7 +131,7 @@ function createShiftLights(onChange, { createRenderer = openClient, spawn = spaw
         });
         const failed = () => {
             if (worker !== current || current.retiring) return;
-            retryAt = clock() + RETRY_MS;
+            backOff();
             retire();
         };
         child.on('disconnect', failed);
@@ -130,7 +141,7 @@ function createShiftLights(onChange, { createRenderer = openClient, spawn = spaw
             worker = null;
             rpm = null;
             draw(clock());
-            if (!current.retiring) retryAt = clock() + RETRY_MS;
+            if (!current.retiring) backOff();
         });
     }
 
