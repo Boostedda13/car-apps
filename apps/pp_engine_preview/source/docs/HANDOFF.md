@@ -8,6 +8,14 @@ Start with the [next-session prompt](NEXT-SESSION.md) and [workflow](WORKFLOW.md
 
 On 0.2.69 the reader accepted the installed schema, and the passive worker stayed up across reader changes. After the switch to PP FUEL a new reader started and decoded a DME measurement 1.6 seconds later. Still open: Maps and back, leaving PP DATA, a ten-minute soak, sleep/wake and M Mode after sleep.
 
+**Release 0.2.70 covers three reports from the car on 2026-12-26. None of it has run on the car yet.**
+
+- Widget delay with PP DATA open. The Engine and Fuel page reads crowded out ignition and retard, and the queue only moved on a page repaint. In the scheduler simulation those values refreshed every 2.9 to 6.4 seconds. `diagnostics.js` now gives widget signals two turns in three and keeps the queue moving between repaints at the standalone reader's 125 ms pace. The simulation gives 0.6 to 1.0 seconds on average. The real DME reply time is unmeasured, so the 125 ms gap may be slower than needed. Measure it before raising the pace.
+- Ethanol on MHD flex fuel cars. MHD takes ethanol from a CAN sensor, so BMW's 550D may not follow it. Both readers now fetch one byte at `0xB00060D2` with service 23, `Ethanol Content (CAN)` in percent. The address comes from the MHD 5.42 logger definitions in the owner's `MHD_DISASEMBLY` repo (`RamSources.java`), identical for all nine listed 5C64 version 14 programs. `0xB00060C2` is `Ethanol Content (Active)`, which MHD can hold or replace. The read is sent only after F101 reports 5C64 version 14. A value of 0 or above 100, a refusal or other software keeps 550D, then OBD 52. The app's Details page still shows only the BMW reading. A 63 reply names no address, so the app's map and ethanol reads share one late reply window.
+- M1 to SPORT needs a second press. Not fixed. `statusMConfigurationMDrive` never answers its getter here. In a capture every press worked, with both signals 1 ms apart. The failure fits the first press after the service restarts. A press delivered over 250 ms late, or a failed first command, reproduces it offline. The service now logs `PP DATA M Mode:` lines (at most 100 per start) that tell the two apart.
+
+Read them with `journalctl -u pp-data-overlays.service -b --no-pager | grep 'M Mode'` after the first press on 0.2.70.
+
 With 0.2.68 installed, a cold start with PP DATA closed produced a decoded DME measurement 17 seconds after boot. Data stopped at 120 seconds, when the cluster changed from PP DATA to PP FUEL. The widget service stayed active with no reader or passive worker, and never started another.
 
 Node emits `exit` but not `close` after the owner calls `disconnect()` on a forked helper. This happens on Node 24 and on the car's Node 8. `widget.js` waited for `close` before starting a replacement. Any widget switch, visit to Maps or app takeover therefore ended standalone data until the service restarted. M Mode had the same fault when it replaced a silent worker after sleep. Both now accept `exit`. Helpers retired with `SIGKILL` do emit `close` and were not affected. Test doubles must emit `exit` after `disconnect()`. The earlier ones emitted `close` and hid this.
@@ -36,10 +44,10 @@ If readings are still missing, the last reader line present shows how far startu
 
 | Published component | Responsibility |
 | --- | --- |
-| PP DATA `pp_engine_preview` 0.2.69 | Head-unit app, settings and foreground diagnostic queue |
-| `pp-data-overlays` 0.1.39 | Climate strip, widget registration and foreground relay |
-| `pp-data-widgets` 0.1.2 | Standalone rendering, switch state, shift preferences and reader supervision |
-| `pp-data-diagnostics` 0.1.2 | On-demand read-only child process for a selected widget |
+| PP DATA `pp_engine_preview` 0.2.70 | Head-unit app, settings and foreground diagnostic queue |
+| `pp-data-overlays` 0.1.40 | Climate strip, widget registration and foreground relay |
+| `pp-data-widgets` 0.1.3 | Standalone rendering, switch state, shift preferences and reader supervision |
+| `pp-data-diagnostics` 0.1.3 | On-demand read-only child process for a selected widget |
 
 Give the owner the full source URL **https://github.com/Boostedda13/PP-ID8-APPS/tree/main**. The Store installs all three tools with PP DATA. For the cluster check Robert’s cluster-render 0.11.0 or newer and follow any Store restart notice. Check actual installed versions after restart.
 
@@ -86,7 +94,7 @@ The original PP.Tuned Review Studio PNG lives in Boostedda13/pp_data_log_review_
 
 ## Verification
 
-Follow the [release checks](WORKFLOW.md#tests-and-local-screen-preview) on every runtime change. Exercise real local sockets, toggle persistence, disconnects, stale heartbeats, foreground handoff and both widgets. The 0.2.69 release passed 450 source JavaScript cases, 448 extracted-package cases and the Python checks on Linux with Node 24. The four packages also passed syntax, the socket test and a real reader start with a 3.5-second generator stall on Node 8.17. On Windows run the suite in a Linux container from an LF checkout, because it needs Unix sockets, file owners and modes. The [isolated package test](../tools/dev/verify-widget-package.cjs) uses a real local socket but supplies a fake worker, reader channel, intake and renderer. It invokes the reader loop directly. `tests/widget-live.cjs` forks the real reader against `tests/support/bmw-reader-fakes.cjs`. Neither can verify the installed child path, the BMW native proxy, actual RPM or ECU replies. Add regression coverage for the first observed failure and repeat the parked checks before closing the issue.
+Follow the [release checks](WORKFLOW.md#tests-and-local-screen-preview) on every runtime change. Exercise real local sockets, toggle persistence, disconnects, stale heartbeats, foreground handoff and both widgets. The 0.2.70 release passed 462 source JavaScript cases, 460 extracted-package cases and the Python checks on Linux with Node 24. The four packages also passed syntax, the socket test and a real reader start with a 3.5-second generator stall on Node 8.17. On Windows run the suite in a Linux container from an LF checkout, because it needs Unix sockets, file owners and modes. The [isolated package test](../tools/dev/verify-widget-package.cjs) uses a real local socket but supplies a fake worker, reader channel, intake and renderer. It invokes the reader loop directly. `tests/widget-live.cjs` forks the real reader against `tests/support/bmw-reader-fakes.cjs`. Neither can verify the installed child path, the BMW native proxy, actual RPM or ECU replies. Add regression coverage for the first observed failure and repeat the parked checks before closing the issue.
 
 ## Heated-seat release status
 

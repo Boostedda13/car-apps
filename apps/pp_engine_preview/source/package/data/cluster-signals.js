@@ -2,11 +2,16 @@
 
 // DME8FF_R measurements. Keep the read list identical on both sides of the socket.
 const IGNITION = [0x4a49, 0x4a4a, 0x4a4c, 0x4a4d, 0x4a4e, 0x4a4f];
+// MHD's logger definitions place the CAN ethanol sensor (percent, one byte) here on
+// every listed 5C64 version 14 program. Other software keeps the BMW reading.
+const DME_SOFTWARE = 0xf101;
+const MHD_ETHANOL = Object.freeze({ ecu: 0x12, service: 0x23, id: 0x60d2, interval: 5000, optional: true });
+const MHD_ETHANOL_READ = Object.freeze([0x24, 0xb0, 0, 0x60, 0xd2, 0, 1]);
 const request = (id, interval) => ({ ecu: 0x12, service: id > 255 ? 0x22 : 1, id, interval, optional: true });
 const REQUESTS = [
     request(0x4205, 250), request(0x4201, 15000), request(15, 5000), request(0x46, 10000),
     request(0x550d, 30000), request(0x554c, 750),
-    ...IGNITION.map(id => request(id, 500)), request(0x52, 30000),
+    ...IGNITION.map(id => request(id, 500)), request(0x52, 30000), MHD_ETHANOL,
 ];
 
 function splitAngles(frame) {
@@ -24,7 +29,20 @@ function splitWords(frame, ids) {
     return parts;
 }
 
+/** True or false once the software list is complete, undefined when it cannot tell. */
+function hasMhdEthanol(frame) {
+    if (!frame || frame.length < 28 || frame[0] !== 0x62 || frame[1] !== 0xf1 || frame[2] !== 1) return undefined;
+    for (let at = 20; at + 8 <= frame.length; at += 8) {
+        if (frame[at] === 8 && !frame[at + 1] && !frame[at + 2] && frame[at + 3] === 0x5c &&
+            frame[at + 4] === 0x64 && frame[at + 5] === 0x14) return true;
+    }
+    return (frame.length - 20) % 8 ? undefined : false;
+}
+
 function alcoholPercent(reply) {
+    // Zero also means no sensor, so it leaves the BMW reading in place.
+    const sensor = reply(0x23, MHD_ETHANOL.id, 20000);
+    if (sensor && sensor.length === 2 && sensor[0] === 0x63 && sensor[1] > 0 && sensor[1] <= 100) return sensor[1];
     const frame = reply(0x22, 0x550d, 90000);
     if (frame && frame.length === 4 && frame[0] === 0x62 && frame[1] === 0x55 && frame[2] === 0x0d)
         return frame[3] * 100 / 255;
@@ -62,7 +80,7 @@ function decodeCluster(reply, outside, intakeFallback) {
 
 const FUEL_WORDS = [0x5658, 0x56c1, 0x5889, 0x5816, 0x58f3];
 const FUEL_REQUESTS = FUEL_WORDS.concat(0x550d, 0x52)
-    .map(id => request(id, id === 0x550d || id === 0x52 ? 30000 : 500));
+    .map(id => request(id, id === 0x550d || id === 0x52 ? 30000 : 500)).concat(MHD_ETHANOL);
 function decodeFuel(reply) {
     const read = id => {
         const frame = reply(0x22, id, 6500);
@@ -79,4 +97,4 @@ function decodeFuel(reply) {
         lambda: value(0x5889, 1 / 4096), lambdaTarget: value(0x5816, 1 / 4096),
         lowPsi: value(0x58f3, 0.0001 * psiPerMPa), ethanol: alcoholPercent(reply) };
 }
-module.exports = { splitWords, REQUESTS, IGNITION, splitAngles, decodeCluster, FUEL_WORDS, FUEL_REQUESTS, decodeFuel };
+module.exports = { DME_SOFTWARE, MHD_ETHANOL_READ, hasMhdEthanol, splitWords, REQUESTS, IGNITION, splitAngles, decodeCluster, FUEL_WORDS, FUEL_REQUESTS, decodeFuel };

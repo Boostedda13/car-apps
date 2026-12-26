@@ -657,3 +657,48 @@ test('a continuously busy native reader expires without a late write', async () 
     assert.deepEqual(submitted, []);
     state.close();
 });
+
+test('the log says why a first M1 press did or did not request its mode', async () => {
+    async function press({ late = 0, request = () => Promise.resolve(true), after = [], neutral = true } = {}) {
+        let now = 0;
+        const jobs = new Map(), lines = [];
+        let id = 0;
+        const state = createMMode(() => {}, request, { clock: () => now, log: line => lines.push(line),
+            setTimeout(fn, delay) { jobs.set(++id, { at: now + delay, fn }); return id; },
+            clearTimeout(key) { jobs.delete(key); } });
+        state.configure({ enabled: true });
+        for (const event of [{ type: 'availability', ready: true }, { type: 'vehicle', awake: true }, { type: 'mode', mode: 'road' }]) state.event(event);
+        now = late;
+        state.event({ type: 'panel', button: 1, active: true, afterNeutralAt: neutral ? 0 : undefined });
+        state.event({ type: 'pulse', button: 1, afterNeutralAt: 0 });
+        for (let i = 0; i < 10 && jobs.size; i++) {
+            const [key, job] = [...jobs.entries()].sort((a, b) => a[1].at - b[1].at)[0];
+            jobs.delete(key);
+            now = job.at;
+            job.fn();
+            await new Promise(setImmediate);
+            for (const event of after.splice(0)) state.event(event);
+        }
+        return lines;
+    }
+    assert.deepEqual(await press({ after: [{ type: 'mode', mode: 'sport' }] }), ['requesting sport', 'sport confirmed']);
+    assert.deepEqual(await press({ late: 260 }), ['first M1 press arrived 260 ms late, used as the starting state']);
+    assert.deepEqual(await press({ neutral: false }), ['M1 was already selected, used as the starting state']);
+    assert.deepEqual(await press({ request: () => Promise.reject(new Error('timed out')) }),
+        ['requesting sport', 'sport request failed: timed out']);
+});
+
+test('M Mode logging is bounded', () => {
+    const lines = [];
+    const state = createMMode(() => {}, () => true, { log: line => lines.push(line) });
+    state.configure({ enabled: true });
+    for (let i = 0; i < 500; i++) {
+        state.event({ type: 'availability', ready: false });
+        state.event({ type: 'availability', ready: true });
+        state.event({ type: 'vehicle', awake: true });
+        state.event({ type: 'mode', mode: 'road' });
+        state.event({ type: 'panel', button: 1 + i % 2, active: true });
+    }
+    state.close();
+    assert.equal(lines.length, 100);
+});

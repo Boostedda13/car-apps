@@ -15,7 +15,7 @@ function createWidget(connect = () => net.createConnection('/run/pp-data-overlay
         if (data == null) return close();
         const now = clock();
         if (now < due) return;
-        due = now + 125;
+        due = now + 90; // Pass every 100 ms Engine update.
         try {
             if (!socket) {
                 const current = socket = connect();

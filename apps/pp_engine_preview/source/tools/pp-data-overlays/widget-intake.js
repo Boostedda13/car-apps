@@ -2,7 +2,8 @@
 
 // Fixed DME measurements only. No session change, keepalive or control requests.
 // The foreground app has priority and revokes the short lease when it connects.
-const { REQUESTS, IGNITION, splitWords, decodeCluster, FUEL_REQUESTS, decodeFuel } = require('../../package/data/cluster-signals');
+const { REQUESTS, IGNITION, splitWords, decodeCluster, FUEL_REQUESTS, decodeFuel,
+    DME_SOFTWARE, MHD_ETHANOL_READ, hasMhdEthanol } = require('../../package/data/cluster-signals');
 const TASU = 'com.harman.infotainment.systemfunctions.tasu.tasu.InternalTasu';
 const INSTANCE = 'SystemFunctionsInternalTasuInst1';
 const TASU_SPEC = { instances: [INSTANCE], methods: ['sendTasuRequest'], broadcasts: ['sendTasuResponse'] };
@@ -14,9 +15,12 @@ function createIntake(config, native, clock = Date.now, invoke = fn => fn()) {
     function schedule(list) {
         return list.map(r => Object.assign({ due: 0, failures: 0 }, r));
     }
-    const engineEntries = schedule(REQUESTS);
-    const fuelEntries = schedule(FUEL_REQUESTS);
-    const fuelGroup = fuelEntries.filter(item => item.service === 0x22 && item.id !== 0x550d);
+    // One software check decides whether the MHD ethanol address is known.
+    const software = { ecu: 0x12, service: 0x22, id: DME_SOFTWARE, interval: Infinity };
+    const engineEntries = schedule(REQUESTS.concat(software));
+    const fuelEntries = schedule(FUEL_REQUESTS.concat(software));
+    let mhdEthanol;
+    const fuelGroup = fuelEntries.filter(item => item.service === 0x22 && item.id !== 0x550d && item.id !== DME_SOFTWARE);
     let batchFuel = true;
     let fuel = false, entries = engineEntries;
     const cylinders = IGNITION.map(id => entries.find(r => r.service === 0x22 && r.id === id));
@@ -71,6 +75,7 @@ function createIntake(config, native, clock = Date.now, invoke = fn => fn()) {
             const entry = entries[cursor];
             cursor = cursor + 1 === entries.length ? start : cursor + 1;
             if (entry.due > now) continue;
+            if (entry.id === DME_SOFTWARE ? mhdEthanol !== undefined : entry.service === 0x23 && !mhdEthanol) continue;
             if (entry.service === 1 && ((entry.id === 0x46 && Number.isFinite(outside)) ||
                 (entry.id === 0x52 && !entries.some(r => r.id === 0x550d && r.failures)))) continue;
             return entry;
@@ -89,6 +94,7 @@ function createIntake(config, native, clock = Date.now, invoke = fn => fn()) {
         const entry = request.items[0];
         entry.failures = Math.min(5, entry.failures + 1);
         entry.due = now + Math.min(30000, 1000 * Math.pow(2, entry.failures));
+        if ((entry.id === DME_SOFTWARE || entry.service === 0x23) && entry.failures >= 3) mhdEthanol = false;
     }
     function receive(event) {
         const now = clock(), request = waiting;
@@ -102,20 +108,22 @@ function createIntake(config, native, clock = Date.now, invoke = fn => fn()) {
             failure(request, now);
         }
         if (![undefined, 0, '0', 'NO_ERROR'].includes(event.errorCode)) return refused();
+        const listing = request.items[0].id === DME_SOFTWARE, limit = listing ? 1024 : 34;
         const frame = event.udsResponse || event;
         let bytes = frame.data || frame;
         if (bytes && bytes.data) bytes = bytes.data;
-        if (bytes && typeof bytes === 'object' && Number.isInteger(bytes.length) && bytes.length <= 34 &&
+        if (bytes && typeof bytes === 'object' && Number.isInteger(bytes.length) && bytes.length <= limit &&
             bytes.length >= 5 && !Array.isArray(bytes) && !(bytes instanceof Uint8Array)) {
             bytes = Array.prototype.slice.call(bytes);
         }
-        if (!(bytes instanceof Uint8Array || Array.isArray(bytes)) || bytes.length > 34) return;
+        if (!(bytes instanceof Uint8Array || Array.isArray(bytes)) || bytes.length > limit) return;
         if (bytes.length >= 5 && bytes[2] === 0x7f) return refused();
-        if (bytes.length < 12 || bytes[6] !== 0x12) return;
-        const first = request.items[0];
+        const first = request.items[0], memory = first.service === 0x23;
+        if (bytes.length < (memory ? 11 : 12) || bytes[6] !== 0x12) return;
         if (bytes[9] === 0x7f && bytes[10] === first.service) {
             session.timeouts = 0;
             if (bytes[11] === 0x21) next = now + 1000;
+            if (memory && [0x11, 0x31].includes(bytes[11])) mhdEthanol = false;
             if (bytes[11] !== 0x78) failure(request, now);
             return;
         }
@@ -137,10 +145,21 @@ function createIntake(config, native, clock = Date.now, invoke = fn => fn()) {
             else report('OBD RPM confirmed');
             return;
         }
+        if (listing) {
+            if (payload.readUInt16BE(1) !== DME_SOFTWARE) return;
+            session.timeouts = 0;
+            mhdEthanol = hasMhdEthanol(payload);
+            if (mhdEthanol === undefined) failure(request, now);
+            else waiting = null;
+            return;
+        }
         let replies;
         if (request.items.length > 1) {
             replies = splitWords(payload, request.items.map(item => item.id));
             if (!replies) return;
+        } else if (memory) {
+            if (payload.length !== 2) return;
+            replies = [payload];
         } else {
             const obd = first.service === 1;
             const length = obd ? 3 : (first.id === 0x550d || first.id === 0x554c ? 4 : 5);
@@ -228,6 +247,7 @@ function createIntake(config, native, clock = Date.now, invoke = fn => fn()) {
                 batchFuel && fuelGroup.includes(entry) ? fuelGroup : [entry];
             const payload = [];
             for (const item of items) {
+                if (item.service === 0x23) { payload.push(...MHD_ETHANOL_READ); continue; }
                 if (item.service === 0x22) payload.push(item.id >> 8);
                 payload.push(item.id & 255);
             }

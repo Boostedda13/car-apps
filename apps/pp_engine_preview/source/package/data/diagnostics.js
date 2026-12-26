@@ -8,7 +8,12 @@ const { splitWords, IGNITION, FUEL_WORDS } = require('./cluster-signals');
 const DME = 0x12;
 const EGS = 0x18;
 const MIN_READ_INTERVAL_MS = 500;
-const WIDGET_READ_INTERVAL_MS = 150;
+// Same pace as the standalone widget reader, measured from send to send.
+const WIDGET_READ_INTERVAL_MS = 125;
+const WIDGET_RUN_MS = 400;
+const LINK_GAP_MS = 150;
+const WIDGET_LINK_GAP_MS = 25;
+const MAX_UNANSWERED_MS = 60000;
 const IRREVERSIBLE_REFUSALS = [0x11, 0x12, 0x31];
 
 function uds(id, interval, ecu) { return { id, interval, ecu: ecu || DME, service: 0x22 }; }
@@ -39,6 +44,7 @@ class Diagnostics {
     }
 
     reset() {
+        this.stopRun();
         this.generation++;
         this.preferredRuns = 0;
         if (this.link) {
@@ -73,7 +79,7 @@ class Diagnostics {
                 return proxy[method](args);
             },
         };
-        const link = new ReadOnlyDiag(signals, console, { gapMs: 150, silentAfter: 3 });
+        const link = new ReadOnlyDiag(signals, console, { gapMs: LINK_GAP_MS, silentAfter: 3 });
         await link.init();
         if (!subscribed) throw new Error('TASU response subscription unavailable');
         this.link = link;
@@ -102,6 +108,7 @@ class Diagnostics {
 
     async operation(request) {
         if (!this.enabled) return undefined;
+        this.stopRun();
         const generation = this.generation;
         const link = await this.getLink();
         if (generation !== this.generation) return undefined;
@@ -110,7 +117,34 @@ class Diagnostics {
 
     hasRequested(request) { return this.records.has(key(request)); }
 
+    stopRun() {
+        clearTimeout(this.runTimer);
+        this.run = this.runTimer = null;
+    }
+
+    // The page repaints slower than the queue may read. Send the next widget
+    // read when it is due, as long as the page keeps confirming the selection.
+    continueRun() {
+        clearTimeout(this.runTimer);
+        if (!this.run) return;
+        this.runTimer = setTimeout(() => {
+            const run = this.run;
+            if (run && Date.now() < run.until) this.advance(...run.reads);
+        }, Math.max(0, this.next - Date.now()));
+        if (this.runTimer.unref) this.runTimer.unref();
+    }
+
     tick(requests, now, preferred = [], rpmFallback, widget = false) {
+        if (widget) this.run = { until: now + WIDGET_RUN_MS, reads: [requests, preferred, rpmFallback] };
+        else this.stopRun();
+        this.select(requests, now, preferred, rpmFallback, widget);
+    }
+
+    advance(requests, preferred, rpmFallback) {
+        this.select(requests, Date.now(), preferred, rpmFallback, true);
+    }
+
+    select(requests, now, preferred, rpmFallback, widget) {
         if (!this.enabled || (!widget && now < this.ordinaryNext)) return;
         if (this.pending || now < this.retryAt || now < this.next || !requests.length) return;
         const candidates = rpmFallback ? [rpmFallback].concat(preferred) : preferred;
@@ -131,11 +165,11 @@ class Diagnostics {
         }
         // With RPM, gear and boost competing, reserve every fourth opportunity
         // for another due field and serve the oldest due preferred request first.
-        // Fast widget sampling alternates with the oldest due ordinary read.
-        // Avoid starving Engine fallbacks when charge pressure is always due.
-        const reserve = widget ? this.preferredRuns >= 1 : rpmFallback && this.preferredRuns >= 3;
+        // Selected widget signals take two turns, then the page takes one.
+        // The page keeps at least the share it had at the slower pace.
+        const reserve = widget ? this.preferredRuns >= 2 : rpmFallback && this.preferredRuns >= 3;
         if (priority && !reserve) {
-            this.preferredRuns = widget ? 1 : rpmFallback ? this.preferredRuns + 1 : 0;
+            this.preferredRuns = widget || rpmFallback ? this.preferredRuns + 1 : 0;
             this.poll(priority, this.generation, now, widget);
             return;
         }
@@ -163,6 +197,7 @@ class Diagnostics {
         // The group shares its key with the first single read. A refused
         // batch must not suppress that DID or erase the last good sample.
         record.next = now;
+        this.stopRun(); // The page supplies the single reads on its next update.
         return true;
     }
 
@@ -180,6 +215,7 @@ class Diagnostics {
                 await this.getLink();
             }
             if (generation !== this.generation) return;
+            this.link.gapMs = widget ? WIDGET_LINK_GAP_MS : LINK_GAP_MS;
             const { ecu, service, id: identifier } = request;
             if (this.link.silent(ecu)) this.link.wake(ecu);
             const group = request.group;
@@ -199,7 +235,8 @@ class Diagnostics {
                 }));
                 return;
             }
-            const reply = service === 0x22 ? await this.link.read(ecu, identifier, 1000)
+            const reply = service === 0x23 ? await this.link.readMhdEthanol(1000)
+                : service === 0x22 ? await this.link.read(ecu, identifier, 1000)
                 : await this.link.physical(ecu, 0x01, [identifier], 1000,
                     (data) => (data[0] === 0x41 && data[1] === identifier) || (data[0] === 0x7f && data[1] === 1));
             if (generation !== this.generation) return;
@@ -208,6 +245,12 @@ class Diagnostics {
             record.replyGeneration = undefined;
             if (!reply) {
                 this.status = 'Waiting for ECU';
+                // Each unanswered read holds the queue for a second. Ask less often for
+                // a field this ECU has never supplied while a widget shares the queue.
+                if (widget && !record.reply) {
+                    record.unanswered = (record.unanswered || 0) + 1;
+                    record.next = now + Math.min(MAX_UNANSWERED_MS, request.interval * Math.pow(2, record.unanswered));
+                }
                 if (this.link.silent(ecu)) {
                     if (request.optional) record.next = Math.max(record.next, Date.now() + 10000);
                     else this.retryAt = Date.now() + 10000;
@@ -235,7 +278,8 @@ class Diagnostics {
         } finally {
             this.pending = false;
             this.ordinaryNext = now + MIN_READ_INTERVAL_MS;
-            this.next = Math.max(now + (widget ? WIDGET_READ_INTERVAL_MS : MIN_READ_INTERVAL_MS), Date.now() + 150);
+            this.next = widget ? now + WIDGET_READ_INTERVAL_MS : Math.max(now + MIN_READ_INTERVAL_MS, Date.now() + 150);
+            if (widget && generation === this.generation) this.continueRun();
         }
     }
 

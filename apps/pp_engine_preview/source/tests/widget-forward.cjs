@@ -20,6 +20,16 @@ test('Foreground sends bounded samples on one connection, supports suspension an
     assert.ok(socket.destroyed);
 });
 
+test('Every 100 ms Engine update reaches the widget', () => {
+    let time = 0;
+    const sent = [];
+    const socket = Object.assign(new EventEmitter(), { resume() {}, write(s) { sent.push(s); }, destroy() {} });
+    const widget = createWidget(() => socket, () => time);
+    for (; time < 1000; time += 100) widget.update({ boost: 1 });
+    assert.equal(sent.length, 10);
+    widget.close();
+});
+
 test('Only live renderer selection enables foreground DME reads and they expire on disconnect', () => {
     let time = 0;
     const socket = Object.assign(new EventEmitter(), { resume() {}, write() {}, destroy() {} });
@@ -128,8 +138,7 @@ test('Foreground widget shares one paced queue with Engine, and ordinary cadence
     for (const r of requests.concat(gear)) assert.ok(sent.some(([,id]) => id === r.id));
     const times = sent.map(([at]) => at);
     const gaps = times.slice(1).map((v,i) => v - times[i]);
-    assert.ok(gaps.every(ms => ms >= 150));
-    assert.ok(gaps.some(ms => ms === 200));
+    assert.ok(gaps.every(ms => ms >= 125));
     const before = sent.length;
     t.mock.timers.setTime(times.at(-1)+200);
     diag.tick([obd(0x63,5000)], Date.now());
@@ -295,4 +304,124 @@ test('artwork relay strips unrelated app settings and never arms a widget',()=>{
     assert.deepEqual(sent[0].artwork,artwork);
     assert.equal(sent[0].data,false);
     widget.close();
+});
+
+// Runs the real page scheduler and read queue against a DME that answers after a fixed delay.
+async function cadence(t, page, target, { latency = 40, silent = [] } = {}) {
+    const fs = require('node:fs');
+    const dir = fs.mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'pp-cadence-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const { Features } = require('../package/data/features');
+    const { readings } = require('../src/telemetry');
+    let receive, open = 0;
+    const seen = {}, sent = [];
+    const f = new Features(async () => ({
+        sendTasuResponse: { subscribe: async fn => { receive = fn; } },
+        sendTasuRequest: async a => {
+            const d = Array.from(a.udsData), id = d.length > 1 ? d[0] * 256 + d[1] : d[0];
+            sent.push(Date.now());
+            if (silent.includes(id)) return 'NO_ERROR';
+            assert.equal(++open, 1, 'one request at a time');
+            const body = a.serviceID === 1 ? [0x41, d[0], 1, 0, 0, 0, 0, 0, 0, 0, 0] : [0x62];
+            if (a.serviceID !== 1) for (let i = 0; i < d.length; i += 2) body.push(d[i], d[i + 1], 16, ...(d[i] === 0x55 ? [] : [0]));
+            setTimeout(() => {
+                open--;
+                (seen[id] = seen[id] || []).push(Date.now());
+                receive({ errorCode: 'NO_ERROR', udsResponse: Buffer.from([0, 0, 0, 0, 0, 0, a.targetAddress, 0, 0, ...body]) });
+            }, latency);
+            return 'NO_ERROR';
+        },
+    }), dir);
+    f.diagnostics.setEnabled(true);
+    f.display.mhdStrip = false;
+    f.page = page;
+    f.clusterTarget = target;
+    const raw = { rpm: 12000, speed: 0, outside: 120 };
+    const began = Date.now(), paint = page === 'engine' ? 100 : 200;
+    for (let ms = 0; ms < 40000; ms += 5) {
+        if (ms % paint === 0) f.update(readings(raw, page), raw, Date.now(), null);
+        for (let i = 0; i < 4; i++) await new Promise(setImmediate);
+        t.mock.timers.tick(5);
+    }
+    f.clusterTarget = null;
+    f.diagnostics.reset();
+    const worst = id => {
+        const at = (seen[id] || []).filter(ms => ms > began + 10000);
+        return at.length < 2 ? Infinity : Math.max(...at.slice(1).map((ms, i) => ms - at[i]));
+    };
+    return { worst, seen, sent };
+}
+
+test('An open page cannot starve the selected widget and still refreshes its own reads', async t => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000000 });
+    const { IGNITION, FUEL_WORDS } = require('../package/data/cluster-signals');
+    for (const page of ['engine', 'fuel', 'transmission', 'details', 'settings']) {
+        const run = await cadence(t, page, 'ppdata');
+        for (const [id, limit] of [[0x4205, 900], [IGNITION[0], 1200], [0x554c, 1400]]) {
+            assert.ok(run.worst(id) <= limit, `${page} ${id.toString(16)}: ${run.worst(id)} ms`);
+        }
+        const gaps = run.sent.slice(1).map((ms, i) => ms - run.sent[i]);
+        assert.ok(Math.min(...gaps) >= 125, page + ' gap ' + Math.min(...gaps));
+        if (page === 'engine') for (const id of [0x0b, 0x05, 0x5c]) assert.ok(run.worst(id) <= 8000, 'page read ' + id + ': ' + run.worst(id));
+        if (page === 'fuel') assert.ok(run.worst(0x5656) < 7000, 'fuel flow: ' + run.worst(0x5656));
+        const fuel = await cadence(t, page, 'ppfuel');
+        assert.ok(fuel.worst(FUEL_WORDS[0]) <= 900, `${page} fuel: ${fuel.worst(FUEL_WORDS[0])} ms`);
+    }
+});
+
+test('Page reads the DME never answers back off while a widget is selected', async t => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000000 });
+    const run = await cadence(t, 'engine', 'ppdata', { silent: [0x70, 0x87, 0x5c, 0xa4] });
+    const times = run.seen[0x4205].filter(ms => ms > 1020000);
+    const slow = times.slice(1).filter((ms, i) => ms - times[i] > 900).length;
+    assert.ok(slow <= 4, slow + ' stalls in 20 seconds');
+});
+
+// The app reads the same MHD sensor byte through its own guarded queue.
+async function foregroundEthanol(t, version, sensor) {
+    const { Diagnostics, DME } = require('../package/data/diagnostics');
+    const { REQUESTS, FUEL_REQUESTS, decodeCluster } = require('../package/data/cluster-signals');
+    let receive;
+    const sent = [];
+    const diag = new Diagnostics(async () => ({
+        sendTasuResponse: { subscribe: async fn => { receive = fn; } },
+        sendTasuRequest(a) {
+            sent.push([a.serviceID, ...a.udsData]);
+            const body = a.serviceID === 0x23 ? sensor :
+                [98, 241, 1, ...Array(17).fill(0), 8, 0, 0, 0x5c, 0x64, version, 0x82, 5];
+            if (body) setImmediate(() => receive({ errorCode: 'NO_ERROR', udsResponse: Buffer.from([0, 0, 0, 0, 0, 0, 18, 0, 0, ...body]) }));
+            return 'NO_ERROR';
+        },
+    }));
+    t.after(() => diag.reset());
+    const request = REQUESTS.find(r => r.service === 0x23);
+    assert.ok(request && FUEL_REQUESTS.some(r => r.service === 0x23 && r.id === request.id));
+    const read = () => diag.poll(request, diag.generation, Date.now(), true);
+    await read();
+    const value = () => decodeCluster((service, id, age) => diag.reply({ ecu: DME, service, id }, Date.now(), age)).ethanol;
+    return { diag, sent, read, value, request };
+}
+
+test('The open app reads MHD ethanol after one software check', async t => {
+    const { sent, read, value } = await foregroundEthanol(t, 0x14, [99, 46]);
+    assert.equal(value(), 46);
+    await read();
+    assert.deepEqual(sent, [[34, 241, 1], [35, 36, 176, 0, 96, 210, 0, 1], [35, 36, 176, 0, 96, 210, 0, 1]]);
+});
+
+test('The open app stops asking for MHD ethanol on other software', async t => {
+    const { sent, value, diag, request } = await foregroundEthanol(t, 0x0a, [99, 46]);
+    const { key } = require('../package/data/diagnostics');
+    assert.equal(value(), null);
+    assert.deepEqual(sent, [[34, 241, 1]]);
+    assert.equal(diag.records.get(key(request)).next, Infinity);
+});
+
+test('Unanswered MHD memory reads cannot be mistaken for one another', async t => {
+    const { sent, read, diag } = await foregroundEthanol(t, 0x14, null);
+    assert.equal(sent.length, 2);
+    assert.ok(diag.mhdMapReadyAt > Date.now() + 5000);
+    await read();
+    assert.equal(await diag.readMhdMap(() => {}), undefined);
+    assert.equal(sent.length, 2, 'the late reply window blocks both memory reads');
 });

@@ -10,6 +10,7 @@ const READ_RETRY_MS = 100;
 const PANEL_PULSE_MS = 250;
 const STARTUP_WINDOW_MS = 8000;
 const MAX_DISPATCH_DELAY_MS = 2500;
+const MAX_LOG_LINES = 100;
 
 function settingPatch(key, value) {
     if (!Object.prototype.hasOwnProperty.call(DEFAULT_SETTINGS, key)) return null;
@@ -28,7 +29,12 @@ function parseSettings(value) {
 }
 
 function createMMode(onState, requestMode, { setTimeout: set = setTimeout, clearTimeout: clear = clearTimeout,
-    clock = Date.now } = {}) {
+    clock = Date.now, log = () => {} } = {}) {
+    let logged = 0;
+    // Button presses are rare. The cap keeps a flapping provider out of the journal.
+    function note(line) {
+        if (logged++ < MAX_LOG_LINES) log(line);
+    }
     let settings = parseSettings();
     let ready = null;
     let providerReason = null;
@@ -149,8 +155,9 @@ function createMMode(onState, requestMode, { setTimeout: set = setTimeout, clear
         schedule(intent, Math.max(SETTLE_MS, feedbackRemaining(intent.previous)), dispatch);
     }
 
-    function completeRequest(job, result) {
+    function completeRequest(job, result, reason) {
         inFlight = null;
+        if (result === false) note(job.target + ' request failed' + (reason ? ': ' + reason : ''));
         job.confirmBy = clock() + Math.min(feedbackRemaining(job), VERIFY_MS);
         if (intent !== job) {
             completeSuperseded(job, result);
@@ -211,10 +218,11 @@ function createMMode(onState, requestMode, { setTimeout: set = setTimeout, clear
         job.attempts++;
         job.confirmBy = clock() + MAX_DISPATCH_DELAY_MS;
         inFlight = job;
+        if (job.readDeadline === null) note('requesting ' + job.target);
         status = 'requested';
         try {
             Promise.resolve(requestMode(job.target)).then(result => completeRequest(job, result),
-                () => completeRequest(job, false));
+                error => completeRequest(job, false, String(error && error.message || error).slice(0, 80)));
         } catch (error) {
             completeRequest(job, false);
         }
@@ -286,7 +294,7 @@ function createMMode(onState, requestMode, { setTimeout: set = setTimeout, clear
                 plan(settings[button === 1 ? 'm1' : 'm2']);
             } else if (firstSelection && corroborated && settings.enabled && hasLiveState() && Number.isFinite(afterNeutralAt)) {
                 firstPanelAt = afterNeutralAt;
-            }
+            } else if (firstSelection) note('M' + button + ' was already selected, used as the starting state');
         } else if (panel[other] === false) setup(0, true, 'panel');
     }
 
@@ -303,6 +311,7 @@ function createMMode(onState, requestMode, { setTimeout: set = setTimeout, clear
             status = idleStatus();
             if (age >= 0 && age < MAX_DISPATCH_DELAY_MS && next !== 'track') plan(target);
         } else if (intent && next === intent.target) {
+            if (intent.attempts) note(next + ' confirmed');
             status = intent.attempts ? 'ready' : 'unchanged';
             clearIntent();
         } else if (intent && intent.previous && next === intent.previous.target && feedbackRemaining(intent.previous)) {
@@ -385,7 +394,7 @@ function createMMode(onState, requestMode, { setTimeout: set = setTimeout, clear
                     setupSource === 'panel' && message.button === active) {
                     startupAt = null;
                     plan(settings[active === 1 ? 'm1' : 'm2']);
-                }
+                } else if (at !== null) note('first M' + active + ' press arrived ' + elapsed + ' ms late, used as the starting state');
             }
         }
         checkStartup();

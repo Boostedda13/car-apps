@@ -976,3 +976,52 @@ test('Widget service remembers only committed shift preferences across a cold st
     assert.equal(f.fs.existsSync(f.settingsPath),false);
     assert.equal(f.client.target(),null);
 });
+
+const software = (version, program = [0, 0, 0x5c, 0x64]) => [98, 241, 1, ...Array(17).fill(0),
+    1, 0, 0, 1, 2, 3, 4, 5, 8, ...program, version, 0x82, 5];
+const ETHANOL_CAN = [35, 36, 176, 0, 96, 210, 0, 1];
+async function ethanolRun(t, identity, sensor, fuel) {
+    const { advance, reply, calls, sample, diag } = background(t);
+    diag.setFuel(fuel);
+    let last = null;
+    for (let i = 0; i < 80; i++) {
+        const n = calls.length;
+        await advance(250);
+        if (n !== calls.length) {
+            const [service, ...ids] = calls[n];
+            if (service === 35) reply(sensor);
+            else if (service === 1) reply([65, ...ids, 60]);
+            else if (ids[0] === 241) reply(identity);
+            else if (ids[0] === 85) reply([98, ...ids, 51]);
+            else if (ids.length > 2) reply([127, 34, 49]);
+            else reply([98, ...ids, 0, 50]);
+        }
+        const value = sample().ethanol;
+        if (Number.isFinite(value)) last = value;
+    }
+    return { last, sensor: calls.filter(c => c[0] === 35), identity: calls.filter(c => c[1] === 241) };
+}
+
+for (const fuel of [false, true]) test('MHD ethanol sensor replaces the BMW estimate on known software, fuel = ' + fuel, async t => {
+    const run = await ethanolRun(t, software(0x14), [99, 46], fuel);
+    assert.equal(run.last, 46);
+    assert.equal(run.identity.length, 1);
+    assert.ok(run.sensor.length > 1);
+    for (const call of run.sensor) assert.deepEqual(call, ETHANOL_CAN);
+});
+
+test('A missing sensor or implausible byte keeps the BMW ethanol reading', async t => {
+    for (const raw of [0, 101, 255]) assert.equal((await ethanolRun(t, software(0x14), [99, raw], false)).last, 20);
+    const refused = await ethanolRun(t, software(0x14), [127, 35, 49], false);
+    assert.equal(refused.last, 20);
+    assert.equal(refused.sensor.length, 1);
+});
+
+test('Unknown DME software never receives the MHD memory read', async t => {
+    for (const identity of [software(0x0a), software(0x14, [0, 0, 0x5d, 0x55]), [127, 34, 49]]) {
+        const run = await ethanolRun(t, identity, [99, 46], false);
+        assert.equal(run.sensor.length, 0);
+        assert.equal(run.last, 20);
+        assert.ok(run.identity.length <= 3);
+    }
+});

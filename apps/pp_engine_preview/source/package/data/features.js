@@ -8,6 +8,7 @@ const { PAGES, ENGINE_READS, ENGINE_BOOST_READS, FUEL_READS, GEARBOX_ID, EGS_GEA
 const { REQUESTS, FUEL_REQUESTS, FUEL_WORDS, IGNITION, decodeCluster, decodeFuel } = require('./cluster-signals');
 const FUEL_GROUP = Object.assign({}, FUEL_REQUESTS[0], { group: FUEL_WORDS });
 const ANGLE_GROUP = Object.assign({}, REQUESTS.find(r => r.id === IGNITION[0]), { group: IGNITION });
+const RETARD_REQUEST = REQUESTS.find(r => r.id === 0x554c);
 const Flow = require('./kit/flow');
 const { readGear, decode: decodeEgs, TCC } = require('./egs/egs');
 const Faults = require('./faults');
@@ -552,17 +553,15 @@ class Features {
         if (this.diagnostics.enabled && !this.mhd.pending && !this.mhd.checking) {
             const requests = this.requests(now);
             const preferred = [gearRequest, boostRequest];
-            if (liveWidget && this.clusterTarget === 'ppdata') preferred.push(REQUESTS[0]);
-            if (liveWidget && this.clusterTarget === 'ppfuel' && !this.diagnostics.singleFuel) preferred.push(FUEL_GROUP);
-            // Details has up to 33 competing reads. Reserve alternate turns
-            // for fast widget signals, leaving every other turn for the page.
-            if (liveWidget && this.page === 'details') {
-                if (this.clusterTarget === 'ppfuel') {
-                    if (this.diagnostics.singleFuel) preferred.push(...FUEL_REQUESTS.filter(r => FUEL_WORDS.includes(r.id)));
-                } else {
-                    preferred.push(REQUESTS.find(r => r.id === 0x554c));
-                    if (!this.diagnostics.singleAngles) preferred.push(ANGLE_GROUP);
-                }
+            // Page reads can outnumber the queue's capacity. Give the fast widget
+            // signals their own turns on every page.
+            if (liveWidget && this.clusterTarget === 'ppdata') {
+                preferred.push(REQUESTS[0], RETARD_REQUEST);
+                if (this.diagnostics.singleAngles) preferred.push(...REQUESTS.filter(r => IGNITION.includes(r.id)));
+                else preferred.push(ANGLE_GROUP);
+            } else if (liveWidget) {
+                if (this.diagnostics.singleFuel) preferred.push(...FUEL_REQUESTS.filter(r => FUEL_WORDS.includes(r.id)));
+                else preferred.push(FUEL_GROUP);
             }
             this.diagnostics.tick(requests, now, preferred, rpmRequest, liveWidget);
         }

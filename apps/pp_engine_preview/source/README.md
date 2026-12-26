@@ -1,6 +1,6 @@
 # PP DATA development
 
-The personal Store serves PP DATA `0.2.69` with PP DATA Overlays `0.1.39`, Widgets `0.1.2` and Diagnostics `0.1.2`. In MGU Store, add the full source URL `https://github.com/Boostedda13/PP-ID8-APPS/tree/main` and install PP DATA. The Store installs all three tools as dependencies. [Personal Store](https://github.com/Boostedda13/PP-ID8-APPS/tree/main)
+The personal Store serves PP DATA `0.2.70` with PP DATA Overlays `0.1.40`, Widgets `0.1.3` and Diagnostics `0.1.3`. In MGU Store, add the full source URL `https://github.com/Boostedda13/PP-ID8-APPS/tree/main` and install PP DATA. The Store installs all three tools as dependencies. [Personal Store](https://github.com/Boostedda13/PP-ID8-APPS/tree/main)
 
 Development source, tests, and notes live on `main` in `Boostedda13/car-apps`, under `apps/pp_engine_preview/source`. Change the source there and use the separate Store repository for installable packages.
 
@@ -20,7 +20,7 @@ When installing or updating Overlays, MGU Store shows **Restart pending** on the
 
 Select **PP DATA** for turbo gauge pressure in psi before the throttle (generic boost when unavailable), ignition angles in cylinder order 1–6, mean knock retard, fuel alcohol percentage and intake temperature above ambient. Cylinder angles are not individual knock corrections. Select **PP FUEL** for HPFP rail pressure and lambda versus targets, LPFP low-side pressure and fuel alcohol percentage. All pressures are in psi. IAT diff is the rise in °F. Blue ignition bars indicate positive angles and red bars indicate negative angles. Support varies by DME. A dash indicates unavailable data. Readings are sampled at different times and are unsuitable for tuning logs.
 
-**Open G87 issue after the 0.2.69 release.** The owner still sees live widget data only while PP DATA is open. See the [parked test and status captions](docs/HANDOFF.md#parked-reproduction-and-acceptance).
+**Car checks still open after 0.2.70.** Standalone widget data passed on the G87 with 0.2.70. The faster widget queue, the MHD ethanol sensor and the first M1 press still need the car. See the [parked test and status captions](docs/HANDOFF.md#parked-reproduction-and-acceptance).
 
 Tap **PP** beside passenger heat on the bottom climate bar. This single switch works with zero shortcuts. The violet PP icon opens the dashboard separately. On first installation of PP DATA Widgets the switch starts Off. Tap once for green/right to enable widgets. Red/left turns off their surfaces and reader. The service remembers the setting across restarts. The previous in-app diagnostic switches have been removed.
 

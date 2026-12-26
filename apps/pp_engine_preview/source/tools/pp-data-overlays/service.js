@@ -101,7 +101,8 @@ function createController(initial, write, scan, hmi, changed, clock = Date.now, 
     const mMode = createMMode((snapshot) => {
         if (snapshot.capability === 'shared' || snapshot.capability === 'split') shift.setFactory(true);
         publish();
-    }, (mode) => !stopped && !(pendingSettings && pendingSettings.mMode) && requestMode(mode));
+    }, (mode) => !stopped && !(pendingSettings && pendingSettings.mMode) && requestMode(mode),
+    { log: line => console.log('PP DATA M Mode: ' + line) });
     mMode.configure(state.mMode);
 
     function iconSource(id) {
