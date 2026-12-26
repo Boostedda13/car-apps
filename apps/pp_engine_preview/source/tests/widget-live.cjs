@@ -6,7 +6,7 @@ const { startWidget } = require('../tools/pp-data-overlays/widget');
 const { createIntake } = require('../tools/pp-data-overlays/widget-intake');
 function mockReader() {
     return Object.assign(new EventEmitter(), { connected:true, send(m,cb){this.last=m;cb();},
-        disconnect(){this.connected=false;this.emit('close');}, kill(){} });
+        disconnect(){this.connected=false;this.emit('exit');}, kill(){} });
 }
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
@@ -48,7 +48,7 @@ test('Cluster selection owns the reader across app exit, parking and reconnect',
     assert.equal(readers[1].connected,false);
     assert.equal(child.connected,false);
     assert.equal(widget.target(),null);
-    child.emit('close');
+    child.emit('exit');
     t.mock.timers.tick(500);
     await settle();
     assert.equal(readers.length,2);
@@ -60,7 +60,7 @@ test('Cluster selection owns the reader across app exit, parking and reconnect',
     assert.equal(children.length,2);
     client.emit('disconnected');
     assert.equal(children[1].connected,false);
-    children[1].emit('close');
+    children[1].emit('exit');
     widget.close();
     assert.ok(client.closed);
     assert.ok(frames.length);
@@ -263,7 +263,7 @@ async function shiftCluster(t, destination, enabled = true) {
         read:async()=>({shiftDestination:destination, shiftPointEncouragement:enabled,
             shiftStartRpm:6000, shiftOptimalRpm:7200})});
     const app = {};
-    t.after(()=>{ widget.close(); child.emit('close'); });
+    t.after(()=>{ widget.close(); child.emit('exit'); });
     const show = target => client.emit('target',target,'shown');
     const tick = (ms = 125) => { now += ms; t.mock.timers.tick(125); };
     const preview = frame => widget.receive(app, {at:now, data:{preview:frame}});
@@ -618,7 +618,7 @@ test('the independent reader only runs under a lease and ignores late replies af
         wire.send = (data,cb) => {child.emit('message',data);cb();};
         child.disconnect = () => {wire.connected = false;wire.emit('disconnect');};
         run(wire, { setFuel(fuel){ assert.equal(fuel,false); }, allow(until){leases.push(until);},
-            sample(data){assert.equal(data.rpm,900);data.preBoost=1.25;} },()=>now,()=>child.emit('close'));
+            sample(data){assert.equal(data.rpm,900);data.preBoost=1.25;} },()=>now,()=>child.emit('exit'));
         return child;
     },()=>now);
     t.after(()=>client.stop());
@@ -684,6 +684,69 @@ test('a firmware without any TASU schema gets one steady explanation, not a rest
     }
     assert.equal(live.issue, 'TASU config');
     assert.equal(starts, 1);
+});
+
+test('real helper processes restart after switching widgets and after returning from Maps', async t => {
+    const { fork } = require('node:child_process');
+    const { setTimeout: delay } = require('node:timers/promises');
+    const helper = list => () => {
+        const child = fork(require('node:path').join(__dirname, 'support/ipc-child.cjs'));
+        list.push(child);
+        return child;
+    };
+    const readers = [], workers = [];
+    const client = Object.assign(new EventEmitter(), { backend: 'id8', targets: 'ppdata:2240x896,ppfuel:2240x896',
+        connect() { this.emit('ready'); }, close() {}, image({ target }) { return target; }, pixels() { return true; } });
+    const widget = startWidget({ open: () => client, read: async () => ({}),
+        spawn: helper(workers), spawnReader: helper(readers) });
+    t.after(() => widget.close());
+    async function live(list, count, reason) {
+        let answered = false;
+        for (let i = 0; i < 120 && !answered; i++) {
+            await delay(25);
+            const child = list[count - 1];
+            if (child && !child.watched) {
+                child.watched = true;
+                child.on('message', m => { if (m.at) child.answered = true; });
+            }
+            answered = !!(child && child.answered);
+        }
+        assert.ok(answered, reason + ': ' + list.length + ' started');
+        assert.equal(list.filter(child => child.connected).length, 1, reason);
+    }
+    widget.offer();
+    client.emit('target', 'ppdata', 'shown');
+    await live(readers, 1, 'first reader');
+    // The order the G87 cluster renderer reports.
+    client.emit('target', 'ppfuel', 'shown');
+    client.emit('target', 'ppdata', 'parked');
+    await live(readers, 2, 'reader after PP DATA to PP FUEL');
+    const app = {};
+    widget.receive(app, { at: Date.now(), data: false });
+    await delay(300);
+    widget.leave(app);
+    await live(readers, 3, 'reader after leaving PP DATA');
+    client.emit('target', 'ppfuel', 'parked');
+    await delay(300);
+    client.emit('target', 'ppfuel', 'shown');
+    await live(readers, 4, 'reader after Maps');
+    await live(workers, 2, 'worker after Maps');
+});
+
+test('a passive worker that takes time to fork is kept', async t => {
+    t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: 10000 });
+    const workers = [];
+    const client = Object.assign(new EventEmitter(), { backend: 'id8', targets: 'ppdata:2240x896',
+        connect() { this.emit('ready'); this.emit('target', 'ppdata', 'shown'); },
+        close() {}, image() { return 1; }, pixels() { return true; } });
+    let now = 10000;
+    const widget = startWidget({ open: () => client, read: async () => ({}), spawnReader: mockReader, clock: () => now,
+        spawn() { now += 40; const c = mockReader(); workers.push(c); return c; } });
+    t.after(() => widget.close());
+    widget.offer();
+    for (let i = 0; i < 100; i++) { now += 125; t.mock.timers.tick(125); }
+    assert.equal(workers.length, 1);
+    assert.equal(workers[0].connected, true);
 });
 
 test('a stalled reader waits for queued leases but closes when its owner goes silent', t => {

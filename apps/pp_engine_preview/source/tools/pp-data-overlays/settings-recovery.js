@@ -21,6 +21,9 @@ const SETTINGS_KEYS = ['diagnosticsEnabled', 'backgroundDiagnostics', 'language'
     'shiftDestination', 'shiftStartRpm', 'shiftOptimalRpm'];
 
 const object = (value) => !!value && typeof value === 'object' && !Array.isArray(value);
+// BMW's persistence account and group own the two directories above the app homes.
+const SYSTEM_UID = 8000;
+const SYSTEM_GID = 903;
 const appUid = (uid) => Number.isInteger(uid) && uid >= 12202 && uid < 65534;
 const appHome = (uid) => APP_ROOT + '/oap_' + uid;
 const archive = (version) => PREINSTALLED + APP_ID + '@' + version + '.tgz';
@@ -52,9 +55,9 @@ function stampTime(name) {
 // Walk from a trusted root. Pinned parent descriptors prevent a renamed directory or a
 // symlink in a previous app home from redirecting a subsequent open outside the snapshot.
 function reader(root, rootUid, managerUid, fileUid) {
-    function trusted(stat, owners) {
+    function trusted(stat, owners, groups = owners) {
         requireEvidence(owners.includes(stat.uid) && !(stat.mode & 0o002) &&
-            (!(stat.mode & 0o020) || owners.includes(stat.gid)));
+            (!(stat.mode & 0o020) || groups.includes(stat.gid)));
     }
 
     async function visit(file, bin, uid, callback) {
@@ -77,7 +80,9 @@ function reader(root, rootUid, managerUid, fileUid) {
                 if (uid && (logical === appHome(uid) || logical.indexOf(appHome(uid) + '/') === 0)) {
                     owners.push(fileUid(uid), fileUid(managerUid));
                 }
-                trusted(await fstat(fd), owners);
+                const system = !bin && (current === APP_ROOT || current === '/var/opt/public');
+                trusted(await fstat(fd), system ? owners.concat(SYSTEM_UID) : owners,
+                    system ? owners.concat(SYSTEM_GID) : owners);
             }
             return await callback('/proc/self/fd/' + fd + '/' + parts[parts.length - 1]);
         } finally { await close(fd); }

@@ -34,7 +34,7 @@ async function verify() {
     function worker() {
         return Object.assign(new EventEmitter(), {
             connected:true, send(m, cb) { cb(); }, kill() {},
-            disconnect() { this.connected = false; this.emit('close'); },
+            disconnect() { this.connected = false; this.emit('exit'); },
         });
     }
     function spawnReader() {
@@ -46,7 +46,7 @@ async function verify() {
         run(channel, {
             setFuel(fuel) { assert.strictEqual(fuel,true); }, allow() {},
             sample(msg) { sampled++; msg.rail = 1800; },
-        }, Date.now, () => { active--; child.emit('close'); });
+        }, Date.now, () => { active--; child.emit('exit'); });
         return child;
     }
     const service = startWidgetService({ socketPath, settingsPath:path.join(dir,'settings.json'),

@@ -47,7 +47,9 @@ function diagnosticClient(spawn, clock) {
             catch (error) { retry = now + 5000; console.warn('PP DATA Diagnostics:', error.message); return; }
             const s = active = { child, heard: now, fuel, limit: STARTUP_MS };
             child.on('error', () => { if (active === s) stop(); });
-            child.on('close', (code, signal) => {
+            // Node omits 'close' after the owner calls disconnect(). Without 'exit'
+            // a stopped reader would hold this slot and block its replacement.
+            const ended = (code, signal) => {
                 clearTimeout(s.deadline);
                 if (active !== s) return;
                 latest = active = null;
@@ -56,7 +58,9 @@ function diagnosticClient(spawn, clock) {
                 const exit = (s.limit === STARTUP_MS ? 'before' : 'after') + ' its first message (' + (signal || code) + ')';
                 if (exit !== lastExit) console.warn('PP DATA Diagnostics exited ' + exit);
                 lastExit = exit;
-            });
+            };
+            child.on('exit', ended);
+            child.on('close', ended);
             child.on('message', d => {
                 const at = clock();
                 if (active !== s || s.closing || !d || d.fuel !== s.fuel ||
@@ -140,10 +144,12 @@ function startWidget({ enabled, spawn = spawnWorker, spawnReader = spawnDiagnost
         if (session.child.connected) session.child.disconnect();
         else session.child.kill();
     }
-    function start() {
+    // Forking takes time. Stamp the worker with the caller's time, or the same
+    // refresh sees a future heartbeat and retires it at once.
+    function start(now) {
         let child;
-        try { child = spawn(); } catch (e) { retry = clock() + 10000; return; }
-        const session = current = { child, heard: clock(), limit: STARTUP_MS, next: 0 };
+        try { child = spawn(); } catch (e) { retry = now + 10000; return; }
+        const session = current = { child, heard: now, limit: STARTUP_MS, next: 0 };
         child.on('message', data => {
             if (session !== current || session.retiring || !selected || !data) return;
             session.heard = clock();
@@ -151,12 +157,14 @@ function startWidget({ enabled, spawn = spawnWorker, spawnReader = spawnDiagnost
             if (Number.isFinite(data.at) && data.at <= session.heard && data.at > session.heard - 1000) sample = data;
         });
         child.on('error', () => { if (current === session && !session.retiring) retire(); });
-        child.on('close', () => {
+        const ended = () => {
             clearTimeout(session.kill);
             if (session !== current) return;
             current = sample = null;
             if (!session.retiring) retry = clock() + 10000;
-        });
+        };
+        child.on('exit', ended);
+        child.on('close', ended); // Covers a failed spawn.
     }
     function visibility(active, target) {
         if (fuel !== (target === 'ppfuel')) {
@@ -204,7 +212,7 @@ function startWidget({ enabled, spawn = spawnWorker, spawnReader = spawnDiagnost
                 settings = value || {};
             }).catch(() => { if (visit === generation) settings = {}; }).then(() => { reading = false; });
         }
-        if (!current && (now >= retry || retry - now > 10000)) start();
+        if (!current && (now >= retry || retry - now > 10000)) start(now);
         if (current && !current.retiring && (now < current.heard || now - current.heard > current.limit)) {
             retry = now + 10000;
             retire();

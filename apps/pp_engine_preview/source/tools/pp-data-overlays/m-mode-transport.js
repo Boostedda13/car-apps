@@ -87,7 +87,8 @@ function createMModeTransport(onEvent, onLost, spawn = spawnWorker) {
         });
         child.on('error', (error) => retire(current, error));
         child.on('disconnect', () => retire(current, new Error('M Mode worker disconnected')));
-        child.on('close', () => {
+        // Node omits 'close' after a graceful disconnect(). 'exit' frees the slot.
+        const ended = () => {
             if (worker !== current) return;
             clearTimeout(current.force);
             worker = null;
@@ -95,7 +96,9 @@ function createMModeTransport(onEvent, onLost, spawn = spawnWorker) {
             if (running && !current.retiring) onLost();
             if (running && current.restartOnExit) connect();
             else retry();
-        });
+        };
+        child.on('exit', ended);
+        child.on('close', ended);
     }
 
     return {

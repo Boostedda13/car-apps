@@ -1,6 +1,6 @@
 # PP DATA Overlays for iDrive 8
 
-PP DATA `0.2.68` requires Overlays `0.1.38`, Widgets `0.1.1` and Diagnostics `0.1.2` or later. The Store installs or updates all three tools as part of installing PP DATA. PP DATA supplies the settings screen and the tool draws the shortcut and heat icons through Robert's mgu-render. The tool uses the installed iDrive firmware for screen navigation and climate requests.
+PP DATA `0.2.69` requires Overlays `0.1.39`, Widgets `0.1.2` and Diagnostics `0.1.2` or later. The Store installs or updates all three tools as part of installing PP DATA. PP DATA supplies the settings screen and the tool draws the shortcut and heat icons through Robert's mgu-render. The tool uses the installed iDrive firmware for screen navigation and climate requests.
 
 Settings → Overlays shows three equal-width cards for shortcuts, M Mode mappings, and shift lights. The lower climate bar still shows the live seat and steering-wheel heat icons. Tap a shortcut slot to open its destination and icon controls inline. The picker and assigned slots show the artwork used on the lower bar. App previews load only for visible choices and slots.
 
@@ -12,7 +12,7 @@ Before external diagnostics or flashing, park, turn the climate-bar **PP** switc
 
 ## PP DATA cluster widget test
 
-**Open G87 issue after the 0.2.68 release.** The owner still sees live widget data only while PP DATA is open. Check the [current handoff](https://github.com/Boostedda13/car-apps/blob/main/apps/pp_engine_preview/source/docs/HANDOFF.md#open-issue-for-claude) before troubleshooting.
+**Open G87 issue after the 0.2.69 release.** The owner still sees live widget data only while PP DATA is open. Check the [current handoff](https://github.com/Boostedda13/car-apps/blob/main/apps/pp_engine_preview/source/docs/HANDOFF.md#open-issue-for-claude) before troubleshooting.
 
 When installing or updating Overlays, MGU Store shows **Restart pending** on the companion if Cluster Renderer has not confirmed loading the PP DATA widget registration. While parked, use **MGU Store → Settings → Restart head unit** once if prompted. The update never requests an automatic reboot. If the registration is already loaded, proceed directly. While parked, try ROAD and use the steering-wheel content selector to choose **PP DATA**. Switch back by choosing Maps. BMW controls availability by layout.
 
@@ -65,9 +65,9 @@ The builder writes these files to `--out`. Keep them together under `mgu-repo/` 
 
 | File | Purpose |
 | --- | --- |
-| `pp_engine_preview@0.2.68.tgz` | PP DATA app source package. The Store builds it on the MGU with a stock BMW SDK donor. |
-| `pp-data-overlays@0.1.38.tgz` | Overlay companion. Requires mgu-deploy `0.7.11` or later and mgu-render `0.6.10` or later. |
-| `pp-data-widgets@0.1.1.tgz` | Standalone cluster service and PP switch state. Requires cluster-render 0.11.0 or later. |
+| `pp_engine_preview@0.2.69.tgz` | PP DATA app source package. The Store builds it on the MGU with a stock BMW SDK donor. |
+| `pp-data-overlays@0.1.39.tgz` | Overlay companion. Requires mgu-deploy `0.7.11` or later and mgu-render `0.6.10` or later. |
+| `pp-data-widgets@0.1.2.tgz` | Standalone cluster service and PP switch state. Requires cluster-render 0.11.0 or later. |
 | `pp-data-diagnostics@0.1.2.tgz` | On-demand widget reader. Requires mgu-deploy `0.7.11` or later. |
 | `catalog.json` and `PP.png` | Store listing, package sizes, SHA-256 hashes, and PP DATA artwork. |
 

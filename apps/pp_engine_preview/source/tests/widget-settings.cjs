@@ -137,3 +137,49 @@ test('a rejected installed schema says which check failed, once and without path
     assert.deepEqual(warnings.slice(1), ['PP DATA widget TASU schema not used at interface (unexpected contents)',
         'PP DATA widget TASU schema not used at registry (invalid identity)']);
 });
+
+// Owners and modes listed on a G87 (head unit started 2026-12-26).
+const G87 = {
+    '/var/opt/public': [8000, 903, 0o710],
+    '/var/opt/public/oap': [8000, 903, 0o770],
+    '/var/opt/public/oap/oap_12201': [12201, 12201, 0o3770],
+    '/var/opt/public/oap/oap_12201/data': [12201, 12201, 0o750],
+    '/var/opt/public/oap/oap_12201/data/apps': [12201, 12201, 0o770],
+    '/var/opt/public/oap/oap_12201/data/apps/pp_engine_preview.json': [12201, 12201, 0o660],
+    '/var/opt/public/oap/oap_13001': [12201, 13001, 0o750],
+    '/var/opt/public/oap/oap_13001/source': [12201, 13001, 0o750],
+    '/var/opt/public/oap/oap_13001/source/package.json': [12201, 13001, 0o644],
+    '/var/opt/public/oap/oap_13001/someipInterfaces': [12201, 13001, 0o750],
+    '/var/opt/public/oap/oap_13001/someipInterfaces/com_harman_infotainment_systemfunctions_tasu_tasu_InternalTasu.json': [12201, 13001, 0o640],
+};
+
+test('the installed schema is accepted with the G87 folder owners and nothing looser', async (t) => {
+    const f = fixture(t);
+    const root = fs.realpathSync(f.file(''));
+    const schema = { serviceId: 0xf8a6, methods: { sendTasuRequest: {} } };
+    f.write(home + '/someipInterfaces/com_harman_infotainment_systemfunctions_tasu_tasu_InternalTasu.json', schema);
+    let changed = {};
+    const real = fs.fstat;
+    t.mock.method(console, 'warn', () => {});
+    t.mock.method(fs, 'fstat', (fd, callback) => real(fd, (error, stat) => {
+        if (error) return callback(error);
+        const name = '/' + path.relative(root, fs.readlinkSync('/proc/self/fd/' + fd));
+        const [uid, gid, mode] = changed[name] || G87[name] || [0, 0, 0o755];
+        callback(null, Object.assign(stat, { uid, gid, mode: (stat.mode & ~0o7777) | mode }));
+    }));
+    const module = require.resolve('../tools/pp-data-overlays/settings-recovery');
+    delete require.cache[module];
+    t.after(() => { delete require.cache[module]; });
+    const { installedTasu } = require(module);
+    assert.deepEqual(await installedTasu({ root }), schema);
+    const oap = '/var/opt/public/oap';
+    for (const [name, value] of [
+        [oap, [8000, 903, 0o777]], [oap, [8001, 903, 0o770]], [oap, [8000, 904, 0o770]],
+        [oap + '/oap_12201', [8000, 903, 0o770]],
+        [oap + '/oap_12201/data/apps/pp_engine_preview.json', [8000, 903, 0o660]],
+        [oap + '/oap_13001', [8000, 903, 0o750]], ['/var/opt', [8000, 903, 0o755]],
+    ]) {
+        changed = { [name]: value };
+        assert.equal(await installedTasu({ root }), null, name + ' ' + value);
+    }
+});

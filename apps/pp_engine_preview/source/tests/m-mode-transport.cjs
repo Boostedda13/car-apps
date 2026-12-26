@@ -17,7 +17,7 @@ class Worker extends EventEmitter {
     send(message, callback) { this.messages.push(message); callback(); }
     disconnect() { this.connected = false; this.emit('disconnect'); }
     kill() { this.kills++; }
-    closed() { this.emit('close'); }
+    closed() { this.emit('exit'); }
 }
 
 test('M Mode IPC permits one ROAD or SPORT request and ignores stale replies', async () => {
@@ -43,6 +43,27 @@ test('M Mode IPC permits one ROAD or SPORT request and ignores stale replies', a
         assert.equal(worker.connected, false);
         assert.equal(worker.kills, 0, 'normal stop gives the worker time to finish its release');
     } finally { transport.close(); worker.closed(); }
+});
+
+test('a real M Mode worker stopped after sleep is replaced', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: 10000 });
+    const { fork } = require('node:child_process');
+    const { setTimeout: delay } = require('node:timers/promises');
+    const children = [];
+    let ready = 0;
+    const transport = createMModeTransport(() => ready++, () => {}, () => {
+        const child = fork(require('node:path').join(__dirname, 'support/ipc-child.cjs'));
+        children.push(child);
+        return child;
+    });
+    t.after(() => transport.close());
+    transport.start();
+    for (let i = 0; i < 200 && !ready; i++) await delay(25);
+    assert.ok(ready, 'the first worker never answered');
+    t.mock.timers.setTime(40000);
+    for (let i = 0; i < 80 && children.length < 2; i++) await delay(25);
+    assert.equal(children.length, 2);
+    assert.equal(children[0].connected, false);
 });
 
 test('a retired M Mode worker cannot publish events or overlap its replacement', async (t) => {
