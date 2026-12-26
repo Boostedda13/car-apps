@@ -1,5 +1,11 @@
 # Active handoffs
 
-| task | handoff | agent (claude\|codex) | status | updated |
+| Task | Handoff | Agent | Status | Updated |
 | --- | --- | --- | --- | --- |
-| seat-led-bar — heated-seat overlay shows a full-length red bar instead of four LEDs | [seat-led-bar.md](seat-led-bar.md) | claude | published 0.2.48 / 0.1.26; the failed Store update was the Store's 64 MiB branch limit, fixed by removing old archives at the owner's instruction (install not yet confirmed); the owner's check ruled out the second-tool theory; next: a photo of the bar, the real renderer | 2026-12-11 |
+| G87 standalone cluster data | [Current PP DATA handoff](../../apps/pp_engine_preview/source/docs/HANDOFF.md#open-issue-for-claude) | codex | Open after 0.2.67. The owner gets readings only with PP DATA open. Trace the independent reader before changing polling. | 2026-12-26 |
+
+[Next-session prompt](../../apps/pp_engine_preview/source/docs/NEXT-SESSION.md) · [Test and release workflow](../../apps/pp_engine_preview/source/docs/WORKFLOW.md)
+
+## Historical investigations
+
+[Heated-seat LED bar](seat-led-bar.md) records the December 11 investigation and the older Store size issue. Its release numbers and pending checks describe that session. Use the current PP DATA handoff for today's baseline.
