@@ -4,7 +4,9 @@ Start with the [next-session prompt](NEXT-SESSION.md) and [workflow](WORKFLOW.md
 
 ## Open issue for Claude
 
-**Root cause confirmed on the G87 on 2026-12-26. Release 0.2.69 fixes it and still needs its own check on the car.**
+**Root cause confirmed on the G87 on 2026-12-26. Release 0.2.69 fixes it. The PP DATA to PP FUEL switch passed on the car the same day.**
+
+On 0.2.69 the reader accepted the installed schema, and the passive worker stayed up across reader changes. After the switch to PP FUEL a new reader started and decoded a DME measurement 1.6 seconds later. Still open: Maps and back, leaving PP DATA, a ten-minute soak, sleep/wake and M Mode after sleep.
 
 With 0.2.68 installed, a cold start with PP DATA closed produced a decoded DME measurement 17 seconds after boot. Data stopped at 120 seconds, when the cluster changed from PP DATA to PP FUEL. The widget service stayed active with no reader or passive worker, and never started another.
 
