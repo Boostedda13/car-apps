@@ -21,10 +21,14 @@ function spawnDiagnostics() {
     return child;
 }
 
+// Children may load the firmware interface generator before their first message.
+// Their own 15 second startup limit expires first and reports the reason.
+const STARTUP_MS = 20000;
+
 // Only one child, including during shutdown. A busy IPC channel drops ticks
 // rather than queuing expired permissions or delaying foreground takeover.
 function diagnosticClient(spawn, clock) {
-    let active, latest, retry = 0;
+    let active, latest, retry = 0, lastExit;
     function stop() {
         latest = null;
         const s = active;
@@ -41,26 +45,36 @@ function diagnosticClient(spawn, clock) {
             let child;
             try { child = spawn(); }
             catch (error) { retry = now + 5000; console.warn('PP DATA Diagnostics:', error.message); return; }
-            const s = active = { child, heard: now, fuel };
+            const s = active = { child, heard: now, fuel, limit: STARTUP_MS };
             child.on('error', () => { if (active === s) stop(); });
-            child.on('close', () => {
+            child.on('close', (code, signal) => {
                 clearTimeout(s.deadline);
                 if (active !== s) return;
                 latest = active = null;
-                if (!s.closing) retry = clock() + 5000;
+                if (s.closing) return;
+                retry = clock() + 5000;
+                const exit = (s.limit === STARTUP_MS ? 'before' : 'after') + ' its first message (' + (signal || code) + ')';
+                if (exit !== lastExit) console.warn('PP DATA Diagnostics exited ' + exit);
+                lastExit = exit;
             });
             child.on('message', d => {
                 const at = clock();
                 if (active !== s || s.closing || !d || d.fuel !== s.fuel ||
                     !Number.isFinite(d.at) || d.at > at || at - d.at >= 500) return;
                 s.heard = at;
+                s.limit = 6000;
                 latest = d;
             });
         }
         const s = active;
         if (!s || s.closing) return;
         if (s.fuel !== fuel) { stop(); return; }
-        if (now < s.heard || now - s.heard > 6000) { retry = now + 5000; stop(); return; }
+        if (now < s.heard || now - s.heard > s.limit) {
+            console.warn('PP DATA Diagnostics stopped answering');
+            retry = now + 5000;
+            stop();
+            return;
+        }
         if (!s.writing && s.child.connected) {
             s.writing = true;
             const { rpm, rpmAt, outside } = passive;
@@ -71,7 +85,7 @@ function diagnosticClient(spawn, clock) {
         }
         if (latest && now >= latest.at && now - latest.at < 500) return latest;
     }
-    return { stop, sample };
+    return { stop, sample, starting: () => !!active && !active.closing && active.limit === STARTUP_MS };
 }
 
 // Single selected-widget cache. Never feed display carryover into RPM,
@@ -129,10 +143,11 @@ function startWidget({ enabled, spawn = spawnWorker, spawnReader = spawnDiagnost
     function start() {
         let child;
         try { child = spawn(); } catch (e) { retry = clock() + 10000; return; }
-        const session = current = { child, heard: clock() };
+        const session = current = { child, heard: clock(), limit: STARTUP_MS, next: 0 };
         child.on('message', data => {
             if (session !== current || session.retiring || !selected || !data) return;
             session.heard = clock();
+            session.limit = 12000;
             if (Number.isFinite(data.at) && data.at <= session.heard && data.at > session.heard - 1000) sample = data;
         });
         child.on('error', () => { if (current === session && !session.retiring) retire(); });
@@ -190,7 +205,7 @@ function startWidget({ enabled, spawn = spawnWorker, spawnReader = spawnDiagnost
             }).catch(() => { if (visit === generation) settings = {}; }).then(() => { reading = false; });
         }
         if (!current && (now >= retry || retry - now > 10000)) start();
-        if (current && !current.retiring && (now < current.heard || now - current.heard > 12000)) {
+        if (current && !current.retiring && (now < current.heard || now - current.heard > current.limit)) {
             retry = now + 10000;
             retire();
         }
@@ -208,12 +223,11 @@ function startWidget({ enabled, spawn = spawnWorker, spawnReader = spawnDiagnost
         const app = engine && now >= engine.at && now - engine.at < 1200 ? engine.data : null;
         const shift = settings.shiftPointEncouragement && ['both','dash'].includes(settings.shiftDestination);
         if (current && !current.retiring && current.child.connected && !current.writing &&
-            (current.background !== background || now >= current.next || current.next - now > 500)) {
+            (now >= current.next || current.next - now > 500)) {
             const session = current;
             session.next = now + 500;
-            session.background = background;
             session.writing = true;
-            session.child.send({ fuel, shift: !!shift, diagnosticUntil: until }, () => { session.writing = false; });
+            session.child.send({ fuel, shift: !!shift }, () => { session.writing = false; });
         }
         const sim = preview && now >= preview.at && now - preview.at < 500;
         const frame = sim ? preview.frame : shift &&
@@ -242,7 +256,7 @@ function startWidget({ enabled, spawn = spawnWorker, spawnReader = spawnDiagnost
         if (foreground || measured.some(Number.isFinite) || picture) missingSince = undefined;
         else if (missingSince === undefined || now < missingSince) missingSince = now;
         else if (now - missingSince >= 4000) {
-            data.status = !diagnostic ? 'Reader offline' :
+            data.status = !diagnostic ? reader.starting() ? 'Reader starting' : 'Reader offline' :
                 diagnostic.issue || (stopped || !live.rpm ? 'Waiting for RPM' : 'Waiting for DME');
         }
         layer.update(data, picture);

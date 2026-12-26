@@ -3,11 +3,14 @@
 // Fixed DME measurements only. No session change, keepalive or control requests.
 // The foreground app has priority and revokes the short lease when it connects.
 const { REQUESTS, IGNITION, splitWords, decodeCluster, FUEL_REQUESTS, decodeFuel } = require('../../package/data/cluster-signals');
-const NAME = 'com.harman.infotainment.systemfunctions.tasu.tasu.InternalTasu';
+const TASU = 'com.harman.infotainment.systemfunctions.tasu.tasu.InternalTasu';
 const INSTANCE = 'SystemFunctionsInternalTasuInst1';
+const TASU_SPEC = { instances: [INSTANCE], methods: ['sendTasuRequest'], broadcasts: ['sendTasuResponse'] };
 const GAP = 125, TIMEOUT = 2000;
+// Engine-off checks while CDS is missing. Slow enough to leave the bus alone.
+const STOPPED_MS = 5000;
 
-function createIntake(database, native, generate, clock = Date.now, invoke = fn => fn()) {
+function createIntake(config, native, clock = Date.now, invoke = fn => fn()) {
     function schedule(list) {
         return list.map(r => Object.assign({ due: 0, failures: 0 }, r));
     }
@@ -128,11 +131,10 @@ function createIntake(database, native, generate, clock = Date.now, invoke = fn 
             speed.failures = 0;
             fallbackRpm = payload.readUInt16BE(2) / 4;
             fallbackAt = now;
-            speed.due = now + 1500;
-            if (fallbackRpm <= 500) {
-                stoppedEngine = true;
-                reset();
-            } else report('OBD RPM confirmed');
+            stoppedEngine = fallbackRpm <= 500;
+            speed.due = now + (stoppedEngine ? STOPPED_MS : 1500);
+            if (stoppedEngine) reset();
+            else report('OBD RPM confirmed');
             return;
         }
         let replies;
@@ -175,10 +177,6 @@ function createIntake(database, native, generate, clock = Date.now, invoke = fn 
         if (session && session.retired) await release();
         if (stopped || epoch !== generation) return;
         if (!session) {
-            const result = await invoke(() => generate(database, { [NAME]: { instances: [INSTANCE],
-                methods: ['sendTasuRequest'], broadcasts: ['sendTasuResponse'] } }));
-            const config = result && result[NAME];
-            if (stopped || epoch !== generation) return;
             if (!config || Number(config.serviceId) !== 0xf8a6 || !config.methods || !config.methods.sendTasuRequest) {
                 report('missing request configuration');
                 next = clock() + 30000;
@@ -236,7 +234,7 @@ function createIntake(database, native, generate, clock = Date.now, invoke = fn 
             const result = await invoke(() => {
                 const now = clock();
                 if (!current(link) || epoch !== generation ||
-                    !(entry === speed ? leased(now) && !freshRpm && !stoppedEngine : mayRequest(now))) return;
+                    !(entry === speed ? leased(now) && !freshRpm : mayRequest(now))) return;
                 if (entry !== speed) pressureTurn = entry !== entries[0];
                 next = now + GAP;
                 request = waiting = { at: now, items };
@@ -271,8 +269,8 @@ function createIntake(database, native, generate, clock = Date.now, invoke = fn 
             pressureTurn = true;
         },
         allow(until) {
-            // Only an explicit handoff re-arms an exhausted RPM probe. A
-            // delayed heartbeat must not silently replenish the retry budget.
+            // Only an explicit handoff skips the RPM probe's backoff. A
+            // delayed heartbeat must not restart it at full speed.
             if (until === 0 && allowed > 0) speed.failures = speed.due = 0;
             if (!until || allowed <= clock()) {
                 reset();
@@ -297,14 +295,17 @@ function createIntake(database, native, generate, clock = Date.now, invoke = fn 
                 fallbackAt = fallbackRpm = undefined;
                 stoppedEngine = data.rpm <= 500;
                 rpmAt = stoppedEngine ? 0 : data.rpmAt;
+                if (stoppedEngine) speed.due = now + STOPPED_MS;
             } else if (missingSince === undefined || now < missingSince) missingSince = now;
-            if (stoppedEngine) { reset(); return; }
+            // Keep checking for an engine start when CDS cannot report one.
+            const probing = pending || (waiting && waiting.items[0] === speed);
+            if (stoppedEngine && (freshRpm || (!probing && now < speed.due))) { reset(); return; }
             if (waiting && (now < waiting.at || now - waiting.at >= TIMEOUT)) {
                 report('response timeout');
                 failure(waiting, now);
                 if (++session.timeouts >= 2) retire(session);
             }
-            const probe = !freshRpm && now - missingSince >= 1250 && now >= speed.due && speed.failures < 3;
+            const probe = !freshRpm && now - missingSince >= 1250 && now >= speed.due;
             if (!active(now) && !(waiting && waiting.items[0] === speed) && !pending) reset();
             if (!pending && !waiting && (now >= next || next - now > 30000)) {
                 const entry = probe ? speed : mayRequest(now) && choose(now, data.outside);
@@ -330,4 +331,4 @@ function createIntake(database, native, generate, clock = Date.now, invoke = fn 
     };
 }
 
-module.exports = { createIntake };
+module.exports = { createIntake, TASU, TASU_SPEC };

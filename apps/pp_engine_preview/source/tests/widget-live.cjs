@@ -29,22 +29,21 @@ test('Cluster selection owns the reader across app exit, parking and reconnect',
     client.emit('target','ppdata','shown');
     await settle();
     const child=children[0];
-    assert.ok(child.last.diagnosticUntil>Date.now());
+    assert.deepEqual(child.last,{fuel:false,shift:false});
     t.mock.timers.tick(125);
-    assert.ok(child.last.diagnosticUntil>Date.now());
     assert.equal(readers.length,1);
+    assert.ok(readers[0].last.until>Date.now());
     const app={};
     widget.receive(app,{at:Date.now(),data:{boost:1.6}});
     assert.equal(readers[0].connected,false);
     t.mock.timers.tick(125);
-    assert.equal(child.last.diagnosticUntil,0);
+    assert.equal(readers.length,1);
     widget.leave(app);
     t.mock.timers.tick(125);
-    assert.ok(child.last.diagnosticUntil>Date.now());
     await settle();
     t.mock.timers.tick(125);
-    assert.ok(child.last.diagnosticUntil>Date.now());
     assert.equal(readers.length,2);
+    assert.ok(readers[1].last.until>Date.now());
     widget.setEnabled(false);
     assert.equal(readers[1].connected,false);
     assert.equal(child.connected,false);
@@ -81,12 +80,10 @@ function background(t, options = {}) {
             calls.push([args.serviceID, ...args.udsData]);
         }, shutdown() {},
     };
-    const diag = createIntake({}, {buildProxy: async () => {
+    const diag = createIntake({serviceId:0xf8a6, methods:{sendTasuRequest:{}}}, {buildProxy: async () => {
         if (options.ready) await options.ready;
         return proxy;
-    }}, async (db, req) => ({
-        [Object.keys(req)[0]]: {serviceId:0xf8a6, methods:{sendTasuRequest:{}}}
-    }), () => at);
+    }}, () => at);
     t.after(() => diag.close());
     const sample = (rpm = 850) => {
         const data = {at, rpmAt:at, rpm, outside:options.outside, boost:2};
@@ -261,7 +258,8 @@ async function shiftCluster(t, destination, enabled = true) {
         connected:true, send(message, cb){this.last = message; cb();},
         disconnect(){this.connected=false;}, kill(){},
     });
-    const widget = startWidget({spawnReader:mockReader,open:()=>client, spawn:()=>child, clock:()=>now,
+    const readers = [];
+    const widget = startWidget({spawnReader(){ const c=mockReader(); readers.push(c); return c; },open:()=>client, spawn:()=>child, clock:()=>now,
         read:async()=>({shiftDestination:destination, shiftPointEncouragement:enabled,
             shiftStartRpm:6000, shiftOptimalRpm:7200})});
     const app = {};
@@ -291,7 +289,7 @@ async function shiftCluster(t, destination, enabled = true) {
     show('ppdata');
     await settle();
     tick(500);
-    return {child, show, tick, preview, rpm, picture, gauges, screens, leave:()=>widget.leave(app)};
+    return {child, readers, show, tick, preview, rpm, picture, gauges, screens, leave:()=>widget.leave(app)};
 }
 
 for (const destination of ['dash','both']) test('Live shift art takes over and restores either selected widget on ' + destination, async t => {
@@ -391,12 +389,15 @@ test('silent foreground stops blocking a selected widget and a returning app rec
     const c = await shiftCluster(t, 'dash');
     c.preview(null);
     c.tick();
-    assert.equal(c.child.last.diagnosticUntil, 0);
+    assert.ok(c.readers.every(reader => !reader.connected));
+    const count = c.readers.length;
     c.tick(5000);
-    assert.ok(c.child.last.diagnosticUntil > 0);
+    c.tick();
+    assert.equal(c.readers.length, count + 1);
+    assert.equal(c.readers.at(-1).connected, true);
     c.preview(null);
     c.tick();
-    assert.equal(c.child.last.diagnosticUntil, 0);
+    assert.equal(c.readers.at(-1).connected, false);
 });
 
 test('standalone boost and grouped ignition stay populated between successful cycles', async t => {
@@ -425,10 +426,36 @@ test('standalone boost and grouped ignition stay populated between successful cy
     assert(boost >= 70 && angles >= 30, '20 second mock run: ' + boost + ' charge, ' + angles + ' ignition');
 });
 
-test('missing CDS probe stops after three timeouts and never dispatches measurements', async t => {
-    const {advance,calls} = background(t);
+test('an unanswered CDS probe keeps retrying with backoff and never dispatches measurements', async t => {
+    const {advance,calls,reply} = background(t);
     for (let i=0;i<120;i++) await advance(500,null);
-    assert.deepEqual(calls, [[1,12],[1,12],[1,12]]);
+    assert.ok(calls.length >= 5 && calls.length <= 7, 'probes in one minute: ' + calls.length);
+    assert.ok(calls.every(call => call.join() === '1,12'));
+    const count = calls.length;
+    for (let i=0;i<70 && calls.length===count;i++) await advance(500,null);
+    assert.equal(calls.length,count+1);
+    reply([65,12,13,72]);
+    assert.equal((await advance(125,null)).rpm,850);
+    assert.deepEqual(calls.at(-1),[34,66,5]);
+});
+
+test('a widget selected before engine start recovers without CDS or an app visit', async t => {
+    const {advance,calls,reply} = background(t);
+    for (let i=0;i<6;i++) await advance(250,null);
+    assert.deepEqual(calls,[[1,12]]);
+    reply([65,12,0,0]);
+    for (let i=0;i<120;i++) {
+        const count = calls.length;
+        await advance(250,null);
+        if (calls.length > count) reply([65,12,0,0]);
+    }
+    assert.ok(calls.length >= 5 && calls.length <= 8, 'stopped-engine probes in 30 s: ' + calls.length);
+    assert.ok(calls.every(call => call.join() === '1,12'));
+    const count = calls.length;
+    for (let i=0;i<24 && calls.length===count;i++) await advance(250,null);
+    reply([65,12,13,72]);
+    assert.equal((await advance(125,null)).rpm,850);
+    assert.deepEqual(calls.at(-1),[34,66,5]);
 });
 
 test('PP strip alone owns permission across missing profiles, late reads and app handoff',async t=>{
@@ -467,19 +494,16 @@ test('PP strip alone owns permission across missing profiles, late reads and app
     assert.equal(widget.target(),null);
 });
 
-test('only explicit app handoff restores an exhausted RPM fallback budget', async t => {
+test('app handoff probes at once instead of waiting out the RPM backoff', async t => {
     const {advance, calls, reply, diag} = background(t);
     for (let i = 0; i < 80; i++) await advance(500, null);
-    assert.equal(calls.length, 3);
-    await advance(2000, null);
-    for (let i = 0; i < 10; i++) await advance(500, null);
-    assert.equal(calls.length, 3);
+    const count = calls.length;
     diag.allow(0);
     for (let i = 0; i < 6; i++) await advance(250, null);
-    assert.deepEqual(calls[3], [1, 12]);
+    assert.equal(calls.length, count + 1);
     reply([65, 12, 13, 72]);
     assert.equal((await advance(125, null)).rpm, 850);
-    assert.deepEqual(calls[4], [34, 66, 5]);
+    assert.deepEqual(calls.at(-1), [34, 66, 5]);
 });
 
 test('selective TASU subscription follows availability and recovers from repeated timeouts', async t => {
@@ -505,9 +529,7 @@ test('selective TASU subscription follows availability and recovers from repeate
             return link;
         },
     };
-    const reader = createIntake({}, native, (_, spec) => ({
-        [Object.keys(spec)[0]]: {serviceId: 0xf8a6, methods: {sendTasuRequest: {}}},
-    }), () => now, invoke);
+    const reader = createIntake({serviceId: 0xf8a6, methods: {sendTasuRequest: {}}}, native, () => now, invoke);
     t.after(() => reader.close());
     async function advance(ms) {
         for (let elapsed = 0; elapsed < ms; elapsed += 125) {
@@ -612,13 +634,119 @@ test('the independent reader only runs under a lease and ignores late replies af
     assert.equal(children.length,1);
 });
 
+for (const installed of [true, false]) test('the real reader process survives a slow firmware generator, installed schema = ' + installed, async t => {
+    const { fork } = require('node:child_process');
+    const path = require('node:path');
+    const { diagnosticClient } = require('../tools/pp-data-overlays/widget');
+    const children = [];
+    const client = diagnosticClient(() => {
+        const child = fork(path.join(__dirname, '../tools/pp-data-overlays/diagnostic-reader.js'), [], {
+            execArgv: ['-r', path.join(__dirname, 'support/bmw-reader-fakes.cjs')],
+            env: { ...process.env, PP_GENERATOR_MS: '2000' }, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+        });
+        children.push(child);
+        child.send({ installedTasu: installed ? { serviceId: 0xf8a6, methods: { sendTasuRequest: {} } } : null });
+        return child;
+    }, Date.now);
+    t.after(() => client.stop());
+    const deadline = Date.now() + 10000;
+    let live;
+    while (!(live && Number.isFinite(live.preBoost))) {
+        assert.ok(Date.now() < deadline, 'no measurement after ' + children.length + ' reader starts');
+        const now = Date.now();
+        live = client.sample(false, now + 1000, { rpm: 850, rpmAt: now, outside: 20 });
+        await require('node:timers/promises').setTimeout(125);
+    }
+    assert.equal(children.length, 1);
+});
+
+test('a firmware without any TASU schema gets one steady explanation, not a restart loop', async t => {
+    const { fork } = require('node:child_process');
+    const path = require('node:path');
+    const { diagnosticClient } = require('../tools/pp-data-overlays/widget');
+    let starts = 0, live;
+    const client = diagnosticClient(() => {
+        starts++;
+        const child = fork(path.join(__dirname, '../tools/pp-data-overlays/diagnostic-reader.js'), [], {
+            execArgv: ['-r', path.join(__dirname, 'support/bmw-reader-fakes.cjs')],
+            env: { ...process.env, PP_GENERATOR_MS: 'missing' }, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+        });
+        child.send({ installedTasu: null });
+        return child;
+    }, Date.now);
+    t.after(() => client.stop());
+    const deadline = Date.now() + 5000;
+    while (!(live && live.issue)) {
+        assert.ok(Date.now() < deadline, 'no explanation after ' + starts + ' reader starts');
+        const now = Date.now();
+        live = client.sample(false, now + 1000, { rpm: 850, rpmAt: now, outside: 20 });
+        await require('node:timers/promises').setTimeout(125);
+    }
+    assert.equal(live.issue, 'TASU config');
+    assert.equal(starts, 1);
+});
+
+test('a stalled reader waits for queued leases but closes when its owner goes silent', t => {
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    const { run } = require('../tools/pp-data-overlays/diagnostic-reader');
+    const wire = Object.assign(new EventEmitter(), { connected: true, send(data, cb) { cb(); } });
+    let now = 10000, finished = 0;
+    run(wire, { setFuel() {}, allow() {}, sample() {} }, () => now, () => finished++);
+    now += 4000;
+    t.mock.timers.tick(500);
+    assert.equal(finished, 0);
+    wire.emit('message', { fuel: false, until: now + 1000 });
+    for (let i = 0; i < 3; i++) { now += 500; t.mock.timers.tick(500); }
+    assert.equal(finished, 0);
+    for (let i = 0; i < 2; i++) { now += 500; t.mock.timers.tick(500); }
+    assert.equal(finished, 1);
+});
+
+test('a reader gets its full startup allowance, then the shorter silence limit', t => {
+    const { diagnosticClient } = require('../tools/pp-data-overlays/widget');
+    const children = [];
+    let now = 10000;
+    const client = diagnosticClient(() => { const c = mockReader(); children.push(c); return c; }, () => now);
+    t.after(() => client.stop());
+    const pass = ms => { for (const end = now + ms; now < end;) { now += 125; client.sample(false, now + 1000, {}); } };
+    client.sample(false, now + 1000, {});
+    assert.equal(client.starting(), true);
+    pass(15000);
+    assert.equal(children[0].connected, true);
+    children[0].emit('message', { fuel: false, at: now });
+    assert.equal(client.starting(), false);
+    pass(6250);
+    assert.equal(children[0].connected, false);
+    pass(6000);
+    assert.equal(children.length, 2);
+    pass(21000);
+    assert.equal(children[1].connected, false);
+});
+
+test('the passive worker is not killed while the firmware generator is still loading', async t => {
+    t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'], now: 10000 });
+    const workers = [];
+    const client = Object.assign(new EventEmitter(), { backend: 'id8', targets: 'ppdata:2240x896',
+        connect() { this.emit('ready'); this.emit('target', 'ppdata', 'shown'); },
+        close() {}, image() { return 1; }, pixels() { return true; } });
+    const widget = startWidget({ open: () => client, read: async () => ({}), spawnReader: mockReader,
+        spawn() { const c = mockReader(); workers.push(c); return c; } });
+    t.after(() => widget.close());
+    widget.offer();
+    t.mock.timers.tick(14500);
+    assert.equal(workers.length, 1);
+    assert.equal(workers[0].connected, true);
+    t.mock.timers.tick(7000);
+    assert.equal(workers[0].connected, false);
+});
+
 test('a silent standalone reader gets a visible reason after four seconds', async t => {
     const c = await shiftCluster(t, 'head-unit', false);
     c.gauges();
     await require("node:timers/promises").setTimeout(150);
     c.tick(4000);
     assert.ok(c.screens.ppdata.equals(require('../package/renderer/performance-widget')
-        .drawWidget({status:'Reader offline'})));
+        .drawWidget({status:'Reader starting'})));
     await require("node:timers/promises").setTimeout(150);
     c.preview(null);
     c.tick();

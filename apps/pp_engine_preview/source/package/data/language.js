@@ -178,6 +178,7 @@ const ES = new Map(Object.entries({
     'Off': 'No',
     'Display units': 'Unidades',
     'Metric': 'Métrico',
+    'Reader starting': 'Iniciando lector',
     'Reader offline': 'Lector sin conexión', 'Waiting for RPM': 'Esperando RPM',
     'DME timeout': 'DME sin respuesta',
     'TASU config': 'Configuración TASU', 'TASU connection': 'Conexión TASU',

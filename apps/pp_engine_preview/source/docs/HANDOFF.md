@@ -4,20 +4,32 @@ Start with the [next-session prompt](NEXT-SESSION.md) and [workflow](WORKFLOW.md
 
 ## Open issue for Claude
 
-**After the 0.2.67 release the owner still gets widget readings only while PP DATA is open.** Treat standalone operation as failing on the G87. The active versions on the car, the latest caption and the first failed step are unconfirmed. The earlier “Check diagnostics” caption was reported on the previous build. Do not assume it is still present.
+**Release 0.2.68 fixes two reader faults found offline. It has not been tried on the G87.** Through 0.2.67 the owner got widget readings only while PP DATA was open. Keep this issue open until the parked checks below pass.
 
-Start from [development 1e12b17](https://github.com/Boostedda13/car-apps/commit/1e12b17d12bc9186e9b2742cae48d67a87904c0b) and [Store 01eb0fc](https://github.com/Boostedda13/PP-ID8-APPS/commit/01eb0fc43cac84eed90f899019a49c2009991b95). The separate service and reader have already shipped. Keep the foreground dashboard free to close normally.
+| Fault through 0.2.67 | 0.2.68 |
+| --- | --- |
+| Without a usable installed TASU schema, the reader loaded BMW's generator after its 1.5-second lease watchdog had started. Loading blocks the process. A block of about 1.7 seconds or more made the watchdog fire before the queued leases were read. The reader exited silently with code 0 and restarted every five seconds without ever measuring. | The schema is ready before the lease loop starts, with a 15-second limit. The watchdog reads queued leases after a stall. An expired lease still blocks every request. The supervisor allows 20 seconds for the first message, then six seconds of silence. |
+| With CDS RPM missing, one OBD reply at or below 500 rpm, or three unanswered probes, stopped RPM checks until PP DATA was opened. A widget selected before engine start stayed empty. | OBD RPM is checked again every five seconds while the engine is stopped. Unanswered probes back off to 30 seconds. No measurement is requested until RPM exceeds 500. |
 
-Compare a cold start with PP enabled, a working foreground reading and the transition back to BMW Home. Trace the first difference in the same boot. Check target visibility, saved switch state, foreground release, reader process start and lease renewal, fresh RPM, TASU availability, first accepted request, matched reply and first rendered value. Use bounded state-change logs if existing logs cannot distinguish these steps. Keep identifiers and raw vehicle data out of logs. Do not accelerate polling or start a second reader to mask a missing handoff.
+The first fault was reproduced with the real reader process and simulated BMW files. Whether the G87 rejects the installed schema, and how long its generator takes, is unknown. The journal now says so. The unused `diagnosticUntil` worker field was removed.
+
+Useful lines from `journalctl -u pp-data-widgets.service -b --no-pager`:
+
+- `PP DATA widget TASU schema not used at <stage> (<reason>)` names the failed check on the installed schema.
+- `PP DATA Diagnostics: using installed TASU schema` or `generating TASU schema` shows the path taken.
+- `PP DATA Diagnostics exited before its first message (<code>)` or `stopped answering` points to startup or native calls.
+- `PP DATA widget TASU: DME measurement received` confirms a decoded reply.
+
+If readings are still missing, the last reader line present shows how far startup got. Continue from there. Do not accelerate polling or start a second reader. Keep the foreground dashboard free to close normally.
 
 ## Published baseline
 
 | Published component | Responsibility |
 | --- | --- |
-| PP DATA `pp_engine_preview` 0.2.67 | Head-unit app, settings and foreground diagnostic queue |
-| `pp-data-overlays` 0.1.37 | Climate strip, widget registration and foreground relay |
-| `pp-data-widgets` 0.1.0 | Standalone rendering, switch state, shift preferences and reader supervision |
-| `pp-data-diagnostics` 0.1.1 | On-demand read-only child process for a selected widget |
+| PP DATA `pp_engine_preview` 0.2.68 | Head-unit app, settings and foreground diagnostic queue |
+| `pp-data-overlays` 0.1.38 | Climate strip, widget registration and foreground relay |
+| `pp-data-widgets` 0.1.1 | Standalone rendering, switch state, shift preferences and reader supervision |
+| `pp-data-diagnostics` 0.1.2 | On-demand read-only child process for a selected widget |
 
 Give the owner the full source URL **https://github.com/Boostedda13/PP-ID8-APPS/tree/main**. The Store installs all three tools with PP DATA. For the cluster check Robert’s cluster-render 0.11.0 or newer and follow any Store restart notice. Check actual installed versions after restart.
 
@@ -38,8 +50,9 @@ After four seconds without key measurements in background mode, look for a capti
 | Caption | Inspect next |
 | --- | --- |
 | Check diagnostics | Check installed versions and pending restarts. Only the old implementation emits this message. |
+| Reader starting | The child has not sent its first message. Allow 20 seconds, then read the journal lines above. |
 | Reader offline | Child installation, spawn, exits, IPC lease and heartbeat |
-| Waiting for RPM | Fresh CDS RPM above 500, bounded OBD 0C fallback and recovery from engine stop |
+| Waiting for RPM | Fresh CDS RPM above 500, or an OBD 0C reply. Engine-off checks repeat every five seconds. |
 | TASU config / TASU connection / Waiting for TASU | Installed schema, native module loading, proxy resolution and service availability |
 | TASU refused / TASU read failed / DME timeout / Waiting for DME | Request acceptance, reply timing, matching and decoded fields |
 
@@ -63,7 +76,7 @@ The original PP.Tuned Review Studio PNG lives in Boostedda13/pp_data_log_review_
 
 ## Verification
 
-Follow the [release checks](WORKFLOW.md#tests-and-local-screen-preview) on every runtime change. Exercise real local sockets, toggle persistence, disconnects, stale heartbeats, foreground handoff and both widgets. The 0.2.67 release passed 438 source JavaScript cases, 436 extracted-package cases and 11 Python checks. The [isolated package test](../tools/dev/verify-widget-package.cjs) uses a real local socket but supplies a fake worker, reader channel, intake and renderer. It invokes the reader loop directly. It cannot verify the installed child path, process startup, BMW native proxy, actual RPM or ECU replies. Add regression coverage for the first observed failure and repeat the parked checks before closing the issue.
+Follow the [release checks](WORKFLOW.md#tests-and-local-screen-preview) on every runtime change. Exercise real local sockets, toggle persistence, disconnects, stale heartbeats, foreground handoff and both widgets. The 0.2.68 release passed 446 source JavaScript cases, 444 extracted-package cases and the Python checks on Linux with Node 24. The four packages also passed syntax, the socket test and a real reader start with a 3.5-second generator stall on Node 8.17. On Windows run the suite in a Linux container from an LF checkout, because it needs Unix sockets, file owners and modes. The [isolated package test](../tools/dev/verify-widget-package.cjs) uses a real local socket but supplies a fake worker, reader channel, intake and renderer. It invokes the reader loop directly. `tests/widget-live.cjs` forks the real reader against `tests/support/bmw-reader-fakes.cjs`. Neither can verify the installed child path, the BMW native proxy, actual RPM or ECU replies. Add regression coverage for the first observed failure and repeat the parked checks before closing the issue.
 
 ## Heated-seat release status
 

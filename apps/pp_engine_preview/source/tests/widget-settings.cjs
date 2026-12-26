@@ -119,3 +119,21 @@ test('installed diagnostic configuration is pinned to the registered PP DATA hom
     f.write(settings,{backgroundDiagnostics:false,diagnosticsEnabled:false});
     assert.deepEqual(await readWidgetSettings(options),defaults);
 });
+
+test('a rejected installed schema says which check failed, once and without paths or identifiers', async t => {
+    const f = fixture(t);
+    const warnings = [];
+    t.mock.method(console, 'warn', (text) => warnings.push(text));
+    delete require.cache[require.resolve('../tools/pp-data-overlays/settings-recovery')]; // Forget earlier cases' warnings.
+    const { installedTasu } = require('../tools/pp-data-overlays/settings-recovery');
+    const uid = process.getuid();
+    const options = { root: f.file(''), rootUid: uid, fileUid: () => uid };
+    for (let i = 0; i < 3; i++) assert.equal(await installedTasu(options), null);
+    assert.deepEqual(warnings, ['PP DATA widget TASU schema not used at interface (ENOENT)']);
+    f.write(home + '/someipInterfaces/com_harman_infotainment_systemfunctions_tasu_tasu_InternalTasu.json', { serviceId: 1 });
+    assert.equal(await installedTasu(options), null);
+    f.write(registry, { appId: 'another_app', userId: 13001 });
+    assert.equal(await installedTasu(options), null);
+    assert.deepEqual(warnings.slice(1), ['PP DATA widget TASU schema not used at interface (unexpected contents)',
+        'PP DATA widget TASU schema not used at registry (invalid identity)']);
+});

@@ -158,12 +158,14 @@ function validPackage(pkg) {
 // A selected widget rechecks every five seconds. Report each failure once
 // per service lifetime without disclosing JSON contents, paths or identifiers.
 const profileWarnings = new Set();
-function unavailable(stage, reason) {
-    const issue = stage + ' (' + reason + ')';
+function unavailable(stage, reason, subject = 'profile unavailable') {
+    const issue = subject + ' at ' + stage + ' (' + reason + ')';
     if (profileWarnings.has(issue)) return;
     profileWarnings.add(issue);
-    console.warn('PP DATA widget profile unavailable at ' + issue);
+    console.warn('PP DATA widget ' + issue);
 }
+
+const failureReason = (error) => error instanceof SyntaxError ? 'invalid JSON' : error.code || 'verification failed';
 
 async function readCurrentDisplaySettings(options) {
     const { io, readEntry, readPackage, readSettings } = appSettingsReader(options);
@@ -193,7 +195,7 @@ async function readCurrentDisplaySettings(options) {
         if (!sameApp(current) || current.userId !== uid) return unavailable(stage, 'changed');
         return doc;
     } catch (error) {
-        return unavailable(stage, error instanceof SyntaxError ? 'invalid JSON' : error.code || 'verification failed');
+        return unavailable(stage, failureReason(error));
     }
 }
 
@@ -298,18 +300,28 @@ async function installedTasu(options = {}) {
     const { io, readEntry, readPackage } = appSettingsReader(options);
     const { rootUid = 0, managerUid = 12201, fileUid = uid => uid } = options;
     const filename = 'com_harman_infotainment_systemfunctions_tasu_tasu_InternalTasu.json';
+    let stage = 'registry';
+    // The reader then generates the schema from the firmware instead.
+    function rejected(reason) {
+        unavailable(stage, reason, 'TASU schema not used');
+        return null;
+    }
     try {
         const entry = await readEntry('');
-        if (!sameApp(entry)) return null;
+        if (!sameApp(entry)) return rejected('invalid identity');
         const uid = entry.userId;
-        if (!validPackage(await readPackage('', uid))) return null;
+        stage = 'package';
+        if (!validPackage(await readPackage('', uid))) return rejected('invalid identity or version');
+        stage = 'interface';
         const config = await io.json(appHome(uid) + '/someipInterfaces/' + filename, '', uid,
             [rootUid, fileUid(managerUid)], 262144, true);
+        if (!object(config) || Number(config.serviceId) !== 0xf8a6 ||
+            !config.methods || !config.methods.sendTasuRequest) return rejected('unexpected contents');
+        stage = 'registry recheck';
         const current = await readEntry('');
-        if (!sameApp(current) || current.userId !== uid || Number(config.serviceId) !== 0xf8a6 ||
-            !config.methods || !config.methods.sendTasuRequest) return null;
+        if (!sameApp(current) || current.userId !== uid) return rejected('changed');
         return config;
-    } catch (error) { return null; }
+    } catch (error) { return rejected(failureReason(error)); }
 }
 
 module.exports = { recoverDisplaySettings, readCurrentDisplaySettings, installedTasu };
