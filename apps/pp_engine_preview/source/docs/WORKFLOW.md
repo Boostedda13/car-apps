@@ -54,7 +54,7 @@ Node 24 runs the tests, including the mock-timer API. Use the same page actions 
 
 Run `python3 -B tools/dev/replay-regressions.py` from the development source. It discovers the Python packaging checks and runs every top-level JavaScript suite from source. It then runs the runtime cases against freshly extracted app and companion archives. Each runtime case must match its source filename, test name and occurrence count. Missing assignments, duplicates, empty JS suites, failures, skipped cases and TODOs block release.
 
-Before pairing any test fixtures, replay runs `tools/dev/verify-widget-package.cjs` against the four separately extracted packages. It exercises the real Unix socket, PP On with a missing app profile, foreground takeover, shift preference sync, app exit and PP Off. The vehicle inputs, child transport and renderer are simulated. Run it under Node 8 too with the extraction parent as its only argument.
+Before pairing any test fixtures, replay runs `tools/dev/verify-widget-package.cjs` against the four separately extracted packages. It exercises the real Unix socket, PP On with a missing app profile, foreground takeover, shift preference sync, app exit and PP Off. Only the Overlays-to-Widgets socket is real. The app connection, passive worker, reader launch, intake and renderer are simulated. The test supplies a fixed PP FUEL rail value and cannot establish live ECU communication or validate the PP DATA target on the car. Run it under Node 8 too with the extraction parent as its only argument.
 
 Assign each new `tests/*.cjs` file once in `tools/dev/replay-regressions.py`. Use the standalone app or companion group where possible. Use `PAIRED` for tests requiring the app and tools together. Use `WIDGET_PAIR` for the Widgets, Diagnostics and overlay client integration and `DEVELOPER` for developer tools. Run the linked-launch and full catalog checks separately for a release. [Heated-seat release status](HANDOFF.md#heated-seat-release-status)
 
@@ -366,6 +366,8 @@ Review and stage only the release files for the intended components. Use a norma
 In the car, add `https://github.com/Boostedda13/PP-ID8-APPS/tree/main` as the GitHub source. The PP DATA app pulls in Overlays, Widgets and Diagnostics through declared Store dependencies. The source remains separate from the Store's built-in sources even if GitHub shows the same signed-in account next to several sources. The Store handles dependency removal. Follow any pending iDrive restart shown by the Store.
 
 ## On-car checks when a change affects them
+
+**Standalone widget acceptance remains open.** See the [G87 report](HANDOFF.md#open-issue-for-claude). Record the first fresh measurement before opening the app and after closing it. A visible widget, working foreground data or a passing simulated socket test alone cannot establish that the independent reader works.
 
 - Run the [standalone widget and climate switch checklist](HANDOFF.md#parked-reproduction-and-acceptance) before opening PP DATA after a cold start. Record the exact background caption.
 

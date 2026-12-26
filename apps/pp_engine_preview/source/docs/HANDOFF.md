@@ -2,9 +2,17 @@
 
 Start with the [next-session prompt](NEXT-SESSION.md) and [workflow](WORKFLOW.md). The priority is **live cluster data with PP DATA closed**. The widget can appear without receiving a single measurement.
 
+## Open issue for Claude
+
+**After the 0.2.67 release the owner still gets widget readings only while PP DATA is open.** Treat standalone operation as failing on the G87. The active versions on the car, the latest caption and the first failed step are unconfirmed. The earlier “Check diagnostics” caption was reported on the previous build. Do not assume it is still present.
+
+Start from [development 1e12b17](https://github.com/Boostedda13/car-apps/commit/1e12b17d12bc9186e9b2742cae48d67a87904c0b) and [Store 01eb0fc](https://github.com/Boostedda13/PP-ID8-APPS/commit/01eb0fc43cac84eed90f899019a49c2009991b95). The separate service and reader have already shipped. Keep the foreground dashboard free to close normally.
+
+Compare a cold start with PP enabled, a working foreground reading and the transition back to BMW Home. Trace the first difference in the same boot. Check target visibility, saved switch state, foreground release, reader process start and lease renewal, fresh RPM, TASU availability, first accepted request, matched reply and first rendered value. Use bounded state-change logs if existing logs cannot distinguish these steps. Keep identifiers and raw vehicle data out of logs. Do not accelerate polling or start a second reader to mask a missing handoff.
+
 ## Published baseline
 
-| Installed component | Responsibility |
+| Published component | Responsibility |
 | --- | --- |
 | PP DATA `pp_engine_preview` 0.2.67 | Head-unit app, settings and foreground diagnostic queue |
 | `pp-data-overlays` 0.1.37 | Climate strip, widget registration and foreground relay |
@@ -13,7 +21,7 @@ Start with the [next-session prompt](NEXT-SESSION.md) and [workflow](WORKFLOW.md
 
 Give the owner the full source URL **https://github.com/Boostedda13/PP-ID8-APPS/tree/main**. The Store installs all three tools with PP DATA. For the cluster check Robert’s cluster-render 0.11.0 or newer and follow any Store restart notice. Check actual installed versions after restart.
 
-**Vehicle evidence.** On the G87, readings previously appeared only on Engine. The owner saw blanks between updates roughly 5–10 seconds apart, no standalone data through 0.2.65 and no visible PP switch beside the passenger heater. On 0.2.66 the owner then confirmed that switching PP On produced **Check diagnostics** until opening the dashboard. This isolated a permission veto before the standalone reader started. The precise profile check is unknown. The new service removes that dependency. Test on the car is pending. A prior simultaneous loss of both PP displays after about four minutes left BMW screens working. Store safe mode after long sleep was also reported. Record these separately. No cause was established. Preserve logs and leave recovery protections intact.
+**Vehicle evidence.** On the G87, readings previously appeared only on Engine. The owner saw blanks between updates roughly 5–10 seconds apart, no standalone data through 0.2.65 and no visible PP switch beside the passenger heater. On 0.2.66 the owner then confirmed that switching PP On produced **Check diagnostics** until opening the dashboard. This isolated a permission veto before the standalone reader started. The precise profile check is unknown. The standalone service removed that profile dependency, but the symptom persisted. A prior simultaneous loss of both PP displays after about four minutes left BMW screens working. Store safe mode after long sleep was also reported. Record these separately. No cause was established. Preserve logs and leave recovery protections intact.
 
 ## Parked reproduction and acceptance
 
@@ -55,7 +63,7 @@ The original PP.Tuned Review Studio PNG lives in Boostedda13/pp_data_log_review_
 
 ## Verification
 
-Follow the [release checks](WORKFLOW.md#tests-and-local-screen-preview) on every runtime change. Exercise real local sockets, toggle persistence, disconnects, stale heartbeats, foreground handoff and both widgets. Offline fixtures cannot confirm BMW service availability, RPM timing or on-car behavior.
+Follow the [release checks](WORKFLOW.md#tests-and-local-screen-preview) on every runtime change. Exercise real local sockets, toggle persistence, disconnects, stale heartbeats, foreground handoff and both widgets. The 0.2.67 release passed 438 source JavaScript cases, 436 extracted-package cases and 11 Python checks. The [isolated package test](../tools/dev/verify-widget-package.cjs) uses a real local socket but supplies a fake worker, reader channel, intake and renderer. It invokes the reader loop directly. It cannot verify the installed child path, process startup, BMW native proxy, actual RPM or ECU replies. Add regression coverage for the first observed failure and repeat the parked checks before closing the issue.
 
 ## Heated-seat release status
 
