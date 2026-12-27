@@ -11,10 +11,7 @@ const { play } = require('../package/renderer/kit/record');
 
 const SEATS = [['driver.heat', 864], ['passenger.heat', 2486]];
 const SEAT_WIDTH = 120;
-const FACE_STARTS = [0, 32, 64, 96];
 const HEAT = [255, 48, 59];
-const UNLIT = [54, 54, 54];
-const STRIP = [1, 4, 8];
 const BEHIND = [16, 247, 147];
 
 class Renderer extends EventEmitter {
@@ -55,37 +52,27 @@ function sameColor(canvas, x, y, [r, g, b]) {
 function screenBehind() {
     const trim = new Canvas(SEAT_WIDTH + 2, HEIGHT).clear('#3a5672');
     trim.fillRect(0, 30, 52, 50, [...BEHIND, 255]);
-    // The screen behind the seat surface: a charcoal band with a blue highlight in the rows of the LED strip.
+    // The screen behind the seat surface: a charcoal band with a blue highlight under the glyph.
     trim.gradientRect(0, 97, trim.w, 16, [[0, '#131820'], [1, '#353c46']]);
     trim.gradientRect(72, 97, trim.w - 72, 16, [[0, '#273744'], [1, '#476781']]);
     return trim;
 }
 
-// max: how many LEDs the seat has. painted: whether the seat's strip is painted. It always is
-// while heat is on; at Off it is only while a tap or a change of level settles.
-function assertSeatFrame(client, level, background, max = 4, painted = level > 0) {
+function assertSeatFrame(client, level, background) {
     const layered = new Canvas(background.w, HEIGHT).blit(background, 0, 0);
     const { canvas } = client;
     layered.blit(canvas, 1, client.placement.y - TOP);
-    if (level) {
-        assert.deepEqual(rgb(layered, 1, 101), HEAT, 'the original flat red seat block must reach its left edge');
-    }
     for (let y = 0; y < HEIGHT; y++) {
         for (let x = 0; x < SEAT_WIDTH; x++) {
             const glyph = x >= 67 && x < 99 && y >= 36 && y < 76;
-            const strip = painted && y >= 99 && y < 107;
-            const face = FACE_STARTS.findIndex(left => x >= left && x < left + 24);
             if (!glyph) {
-                // Every pixel of a painted strip is the seat's own: a lit LED, an unlit LED or the strip colour.
-                const expected = !strip ? rgb(background, x + 1, y)
-                    : face !== -1 && face < level ? HEAT
-                    : face !== -1 && face < max && level ? UNLIT : STRIP;
+                const expected = rgb(background, x + 1, y);
                 if (!sameColor(layered, x + 1, y, expected)) {
                     assert.deepEqual(rgb(layered, x + 1, y), expected, `level ${level}, composited pixel (${x}, ${y})`);
                 }
             }
-            // Outside its glyph and its painted strip the surface stays fully clear, whatever the trim colour.
-            const expectedAlpha = glyph ? (level ? 255 : 153) : strip ? 255 : 0;
+            // Outside its glyph the surface stays fully clear, whatever the trim colour.
+            const expectedAlpha = glyph ? (level ? 255 : 153) : 0;
             const alpha = canvas.d[4 * (y * SEAT_WIDTH + x) + 3];
             if (alpha !== expectedAlpha) assert.equal(alpha, expectedAlpha, `level ${level}, PP alpha at (${x}, ${y})`);
         }
@@ -102,7 +89,7 @@ function assertSeatFrame(client, level, background, max = 4, painted = level > 0
     assert.deepEqual(rgb(layered, SEAT_WIDTH + 1, 103), rgb(background, SEAT_WIDTH + 1, 103));
 }
 
-test('each confirmed level lights that many 24 px blocks on the seat strip, and a settled Off draws nothing in it', () => {
+test('every confirmed level turns the glyph red, and nothing but the glyph is ever drawn', () => {
     const worker = new EventEmitter();
     const requests = [];
     worker.connected = true;
@@ -149,8 +136,7 @@ test('each confirmed level lights that many 24 px blocks on the seat strip, and 
                 if (max < 4) {
                     status[key] = { level: 0, max };
                     confirm(status);
-                    // The Off before is still settling: only the plain strip shows.
-                    assertSeatFrame(client, 0, trim, max, true);
+                    assertSeatFrame(client, 0, trim);
                 }
                 const cycle = [[0, max], [max, 0]];
                 if (max === 4) cycle.unshift([4, 0]); // Turn off the initial full-heat state.
@@ -159,7 +145,7 @@ test('each confirmed level lights that many 24 px blocks on the seat strip, and 
                     if (status[key].level !== from) {
                         status[key] = { level: from, max }; // Chosen in BMW's climate menu.
                         confirm(status);
-                        assertSeatFrame(client, from, trim, max, true);
+                        assertSeatFrame(client, from, trim);
                     }
                     const previous = status[key];
                     client.touch(84, 55);
@@ -170,24 +156,19 @@ test('each confirmed level lights that many 24 px blocks on the seat strip, and 
                     assert.deepEqual(manager.state()[key], previous);
                     client.touch(84, 55);
                     assert.equal(requests.length, 1, 'a pending tap cannot submit a second write');
-                    // The strip is painted from the moment the request leaves, even at Off.
-                    assertSeatFrame(client, previous.level, trim, max, true);
+                    // The picture changes only once the car confirms.
+                    assertSeatFrame(client, previous.level, trim);
                     requests.shift();
 
                     status[key] = { level, max };
                     confirm(status, request.id);
                     assert.deepEqual(manager.state()[key], status[key]);
-                    assertSeatFrame(client, level, trim, max, true);
+                    assertSeatFrame(client, level, trim);
                     assert.deepEqual(client.placement, placement);
                     assert.deepEqual(client.claims, claims);
                     assert.equal(clients.length, SEATS.length, 'heat confirmation updates the original renderer');
                 }
             }
-            // Four seconds after the last Off the strip is clear again. Both seats together stay
-            // inside the ten seconds the strip tolerates between its own timer ticks.
-            now += 4000;
-            strip.replace(0, [], manager.state());
-            assertSeatFrame(client, 0, trim, 3, false);
         }
 
         const retired = clients[0];
@@ -206,7 +187,7 @@ test('each confirmed level lights that many 24 px blocks on the seat strip, and 
     assert.ok(clients.every((client) => client.closed && !client.visible && !client.claims.length));
 });
 
-test('a seat press at three or four cannot cross a provider revision with identical LEDs', (t) => {
+test('a seat press at three or four cannot cross a provider revision with an identical picture', (t) => {
     const worker = Object.assign(new EventEmitter(), { connected: true, kill() {} });
     const requests = [];
     worker.send = (request, done) => { requests.push(request); done(); };
@@ -256,7 +237,7 @@ test('a seat press at three or four cannot cross a provider revision with identi
             snapshot[key] = { level: next, max: 4 };
             ++revisions[key];
             report(request.id);
-            assertSeatFrame(client, next, trim, 4, true);
+            assertSeatFrame(client, next, trim);
         }
     }
 });
@@ -328,32 +309,18 @@ test('climate retries a failed worker launch and cancels retry on shutdown', (t)
     assert.equal(launches, 2);
 });
 
-test('the manager says which seat has a heat request with the car, until the car answers or seven seconds pass', (t) => {
-    t.mock.timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'], now: 100000 });
+test('one heat request at a time for the whole car, until the car answers', (t) => {
     const worker = Object.assign(new EventEmitter(), { connected: true, requests: [], kill() {},
         send(request, done) { this.requests.push(request); done(); } });
     const manager = createClimate(() => {}, () => worker);
     t.after(() => manager.close());
     manager.start();
     const driver = 'driver.heat', passenger = 'passenger.heat';
-    const snapshot = { [driver]: { level: 0, max: 4 }, [passenger]: { level: 0, max: 4 } };
-    worker.emit('message', { snapshot, revisions: { [driver]: 1, [passenger]: 1 } });
-    assert.deepEqual([manager.pending(driver), manager.pending(passenger)], [false, false]);
-
+    worker.emit('message', { snapshot: { [driver]: { level: 0, max: 4 }, [passenger]: { level: 0, max: 4 } },
+        revisions: { [driver]: 1, [passenger]: 1 } });
     assert.equal(manager.tap(driver), true);
-    assert.deepEqual([manager.pending(driver), manager.pending(passenger)], [true, false], 'only the seat that asked is waiting');
-    assert.equal(manager.tap(passenger), false, 'one request at a time for the whole car');
-    assert.deepEqual([manager.pending(driver), manager.pending(passenger)], [true, false]);
+    assert.equal(manager.tap(passenger), false);
     worker.emit('message', { done: worker.requests[0].id });
-    assert.equal(manager.pending(driver), false, 'the car has answered');
-
     assert.equal(manager.tap(passenger), true);
-    for (let elapsed = 0; elapsed < 6400; elapsed += 800) {
-        t.mock.timers.tick(800);
-        worker.emit('message', { pulse: true }); // The worker is alive. Only the car is silent.
-    }
-    t.mock.timers.tick(500);
-    assert.equal(manager.pending(passenger), true, '6.9 s after the tap');
-    t.mock.timers.tick(100);
-    assert.equal(manager.pending(passenger), false, 'an unanswered request is given up after seven seconds');
+    assert.deepEqual(worker.requests.map(request => request.key), [driver, passenger]);
 });

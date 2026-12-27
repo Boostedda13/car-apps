@@ -44,7 +44,7 @@ const OVERLAY_COLORS = {
         Shortcuts: PALETTE.teal, shiftLights: PALETTE.blue, mMode: PALETTE.orange, dashWidgets: '#8c00ff',
     },
     strip: {
-        heat: PALETTE.red, heatTrack: '#363636', heatStrip: '#010408',
+        heat: PALETTE.red,
         dashOn: '#00f050', dashOff: '#ff0020',
     },
 };

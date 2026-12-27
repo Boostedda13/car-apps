@@ -19,7 +19,7 @@ async function tasuConfig(installed) {
 }
 
 function run(channel, intake, clock, finish) {
-    let ended = false, sending = false, last = clock(), checked = last;
+    let ended = false, sending = false, last = clock(), checked = last, lease;
     const timer = setInterval(() => {
         const now = clock(), gap = now - checked;
         checked = now;
@@ -43,14 +43,24 @@ function run(channel, intake, clock, finish) {
         if (ended || !m || !Object.prototype.hasOwnProperty.call(READS, m.view) || !Number.isFinite(m.until) ||
             m.until <= now || m.until - now > 1000 || !channel.connected) return;
         last = now;
+        lease = m;
         intake.setView(m.view);
         intake.allow(m.until);
-        const data = { at: now, view: m.view, rpm: m.rpm, rpmAt: m.rpmAt, outside: m.outside };
+        answer(now);
+    });
+    // Pass a new reading on at once instead of holding it for the owner's next message.
+    intake.onReading = () => {
+        const now = clock();
+        if (!ended && lease && now < lease.until && lease.until - now <= 1000 && channel.connected) answer(now, true);
+    };
+    function answer(now, fresh) {
+        const data = { at: now, view: lease.view, rpm: lease.rpm, rpmAt: lease.rpmAt, outside: lease.outside };
+        if (fresh) data.fresh = true;
         intake.sample(data);
         if (sending) return;
         sending = true;
         channel.send(data, error => { sending = false; if (error) close('IPC failed'); });
-    });
+    }
 }
 
 if (require.main === module) {

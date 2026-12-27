@@ -18,8 +18,8 @@ SUITES = {
         "performance-widget.cjs", "cluster-widget.cjs", "widget-worker.cjs", "widget-settings.cjs",
     ),
     "pp-data-overlays": (
-        "seat-led-strip.cjs", "seat-climate.cjs", "seat-full-heat.cjs", "seat-draw-commands.cjs",
-        "seat-alpha.cjs", "seat-composition.cjs", "seat-iterio-ownership.cjs",
+        "seat-one-tap.cjs", "seat-climate.cjs", "seat-draw-commands.cjs",
+        "seat-alpha.cjs", "seat-iterio-ownership.cjs",
         "overlay-strip-recovery.cjs", "overlays-service-start.cjs", "seat-climate-worker.cjs",
         "m-mode.cjs", "m-mode-worker.cjs", "m-mode-transport.cjs", "overlay-worker-lifecycle.cjs",
         "queued-settings-recovery.cjs", "shift-lights-worker.cjs", "shift-lights.cjs", "companion-recovery.cjs",
@@ -39,7 +39,7 @@ SUITES = {
 WIDGET_PAIR = ("widget-live.cjs",)
 PAIRED = ("overlays-settings.cjs", "overlays.cjs", "shortcut-icons.cjs")
 # These test the developer tools themselves, which are absent from production.
-DEVELOPER = ("fault-audit.cjs", "seat-frame-checker.cjs", "widget-read-test.cjs")
+DEVELOPER = ("fault-audit.cjs", "widget-read-test.cjs")
 
 
 def check(root, filenames, label):

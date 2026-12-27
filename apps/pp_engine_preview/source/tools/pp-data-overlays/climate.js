@@ -130,8 +130,6 @@ function createClimate(onChange, spawn = spawnWorker) {
         },
         state() { return current; },
         revision(key) { return revisions[key]; },
-        // True while this control's heat request is with the car.
-        pending(key) { return !!pending && pending.key === key; },
         tap(key) {
             const at = Date.now();
             if (!live || !KEYS.includes(key) || !current[key] || !checkWorker(at) || pending || !child.connected ||

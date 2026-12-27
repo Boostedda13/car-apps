@@ -254,16 +254,14 @@ test('the companion serves Settings while its renderer client is missing and rep
     assert.deepEqual(released, ['driver glyph', 'wheel glyph', 'passenger glyph']);
 });
 
-test('the service tells the strip whether a seat tap was sent to the car', async () => {
+test('the service sends a seat tap to the heaters and a shortcut press to the shortcuts', async () => {
     const config = load('./config');
     const proc = serviceProcess();
     const server = Object.assign(new EventEmitter(), { listen(_, ready) { ready(); }, close() {} });
     const succeeded = (...args) => args.pop()();
     const asked = [], saved = [], permission = [];
     const screens = [];
-    let sent = true;
-    let open = 'driver.heat';
-    let gesture, requestOpen;
+    let gesture;
     const dependencies = {
         net: { createServer: () => server },
         fs: { chmod: succeeded, chown: succeeded, unlink: (_, done) => done(Object.assign(new Error('absent'), { code: 'ENOENT' })) },
@@ -273,12 +271,10 @@ test('the service tells the strip whether a seat tap was sent to the car', async
         './m-mode-transport': () => ({ start() {}, close() {}, request() {} }),
         './app-icons': { createAppIcons: () => ({ replace() { return []; }, close() {} }) },
         './oe-icons': { scan: async () => {}, makeIcons: glyphs => glyphs, dropIcons() {} },
-        './climate': () => ({ start() {}, close() {}, revision() {}, tap(key) { asked.push(key); return sent; },
-            pending: key => key === open }),
+        './climate': () => ({ start() {}, close() {}, revision() {}, tap(key) { asked.push(key); } }),
         '/var/opt/mgu-render/current/mgu_render_client.js': { RenderClient: class {} },
-        './strip': { startStrip: (createClient, onGesture, onStatus, clock, heatRevision, heatPending) => {
+        './strip': { startStrip: (createClient, onGesture) => {
             gesture = onGesture;
-            requestOpen = heatPending;
             return { shown: () => false, setHeatIcons() {}, setAppIcons() {}, replace() {}, close() {} };
         } },
     };
@@ -286,26 +282,18 @@ test('the service tells the strip whether a seat tap was sent to the car', async
         setInterval, clearInterval, require: id => dependencies[id] || load(id) });
     await start();
     try {
-        assert.equal(gesture('widget',false),false);
+        gesture('widget', false);
         await new Promise(resolve=>setImmediate(resolve));
         assert.deepEqual(saved,[]);
         assert.deepEqual(permission,[true]);
         assert.deepEqual(asked,[]);
         assert.deepEqual(screens,[]);
-        // The strip paints over a seat's LED strip the moment this answer is true.
-        assert.equal(gesture('driver.heat', false), true);
-        sent = false; // Another request is still open, or the car is not ready.
-        assert.equal(gesture('passenger.heat', false), false);
+        gesture('driver.heat', false);
+        gesture('passenger.heat', false);
         assert.deepEqual(asked, ['driver.heat', 'passenger.heat']);
 
-        // The strip stays painted for as long as the manager has that seat's request with the car.
-        assert.deepEqual([requestOpen('driver.heat'), requestOpen('passenger.heat')], [true, false]);
-        open = '';
-        assert.equal(requestOpen('driver.heat'), false);
-
         // A shortcut is not a heat request. Holding the first shortcut saves the screen now showing.
-        sent = true;
-        assert.equal(gesture(0, true), false);
+        gesture(0, true);
         await new Promise(setImmediate);
         assert.deepEqual(screens, ['current screen'], 'a shortcut press reaches the shortcut controller');
         assert.deepEqual(asked, ['driver.heat', 'passenger.heat'], 'a shortcut press asks nothing of the heaters');
@@ -369,7 +357,7 @@ function guardedService(answer) {
             makeIcons: glyphs => glyphs, dropIcons() {} },
         './climate': changed => { run.reportHeat = changed; return { start() {}, close() {}, revision() {}, tap() { return false; } }; },
         '/var/opt/mgu-render/current/mgu_render_client.js': { RenderClient: class {} },
-        './strip': { startStrip: (createClient, onGesture, onStatus, clock, heatRevision, heatPending, onSeatShown) => {
+        './strip': { startStrip: (createClient, onGesture, onStatus, clock, heatRevision, onSeatShown) => {
             run.stripStatus = onStatus;
             run.show = (...keys) => {
                 // As the real strip: one surface after the other appears within a tick, and it tells

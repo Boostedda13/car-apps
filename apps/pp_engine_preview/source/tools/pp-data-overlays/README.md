@@ -1,6 +1,6 @@
 # PP DATA Overlays for iDrive 8
 
-PP DATA `0.2.73` requires Overlays `0.1.43`, Widgets `0.1.6` and Diagnostics `0.1.6` or later. The Store installs or updates all three tools as part of installing PP DATA. PP DATA supplies the settings screen and the tool draws the shortcut and heat icons through Robert's mgu-render. The tool uses the installed iDrive firmware for screen navigation and climate requests.
+PP DATA `0.2.74` requires Overlays `0.1.44`, Widgets `0.1.7` and Diagnostics `0.1.7` or later. The Store installs or updates all three tools as part of installing PP DATA. PP DATA supplies the settings screen and the tool draws the shortcut and heat icons through Robert's mgu-render. The tool uses the installed iDrive firmware for screen navigation and climate requests.
 
 Settings → Overlays shows three equal-width cards for shortcuts, M Mode mappings, and shift lights. The lower climate bar still shows the live seat and steering-wheel heat icons. Tap a shortcut slot to open its destination and icon controls inline. The picker and assigned slots show the artwork used on the lower bar. App previews load only for visible choices and slots.
 
@@ -67,10 +67,10 @@ The builder writes these files to `--out`. Keep them together under `mgu-repo/` 
 
 | File | Purpose |
 | --- | --- |
-| `pp_engine_preview@0.2.73.tgz` | PP DATA app source package. The Store builds it on the MGU with a stock BMW SDK donor. |
-| `pp-data-overlays@0.1.43.tgz` | Overlay companion. Requires mgu-deploy `0.7.11` or later and mgu-render `0.6.10` or later. |
-| `pp-data-widgets@0.1.6.tgz` | Standalone cluster service and PP DASH state. Requires cluster-render 0.11.0 or later. |
-| `pp-data-diagnostics@0.1.6.tgz` | On-demand widget reader. Requires mgu-deploy `0.7.11` or later. |
+| `pp_engine_preview@0.2.74.tgz` | PP DATA app source package. The Store builds it on the MGU with a stock BMW SDK donor. |
+| `pp-data-overlays@0.1.44.tgz` | Overlay companion. Requires mgu-deploy `0.7.11` or later and mgu-render `0.6.10` or later. |
+| `pp-data-widgets@0.1.7.tgz` | Standalone cluster service and PP DASH state. Requires cluster-render 0.11.0 or later. |
+| `pp-data-diagnostics@0.1.7.tgz` | On-demand widget reader. Requires mgu-deploy `0.7.11` or later. |
 | `catalog.json` and `PP.png` | Store listing, package sizes, SHA-256 hashes, and PP DATA artwork. |
 
 ## Head-unit integration
@@ -86,7 +86,7 @@ The builder writes these files to `--out`. Keep them together under `mgu-repo/` 
 - The companion handles driver-seat, passenger-seat, and steering-wheel heat through the installed BMW interfaces. It loads glyphs at runtime from the vehicle's firmware and colors them from confirmed live state. Each supported seat keeps one surface, a fixed glyph position, and its original touch area. A seat with a missing glyph or an unavailable control gets no PP button.
 - Heat indicators need no setup. Only one tool may draw a seat button. While one of its own seat buttons is on the screen, the companion keeps IterioDev Overlays’ button on that spot switched off: it asks the moment its button appears and every five seconds after that. It leaves that tool’s other buttons and any seat it does not have on the screen alone, and it does nothing when that tool is not installed. The service journal says what the check found: that tool not running or its seat buttons already off, once for as long as that stays the same, and every switch-off that tool confirms with the buttons as that tool names them. A request that fails after the change was sent is written with the buttons it asked for. That tool stores the choice, so its seat button stays off until it is turned on again in that tool’s own app, also while PP DATA Overlays shows no seat button, is stopped or is removed. A button turned back on there is switched off again at the next check.
 - Once ClimateMaster identifies a seat, Overlays waits for a fresh level from that service after an interruption. A partial update for the other seat cannot substitute a different heat level.
-- A seat button owns its LED strip, the 120 × 8 px area under the glyph. While heat is on the whole strip is painted: a dark strip under one 24 × 8 px LED per level the seat has, at 32 px intervals, red for each confirmed level and dark gray for the rest. One tap asks for the seat’s top level and lights every LED once the car confirms it. A tap with any heat on asks for Off. At Off the plain dark strip stays while the seat’s heat request is with the car and for about three seconds after a tap or a change of level, then the strip is fully clear. Nothing under a painted strip can show through it.
+- A heated seat or steering wheel symbol is red at every heat level and white at Off, with no bar under it. One tap on a seat asks for its top level. A tap with any heat on asks for Off. The color changes once the car confirms.
 - A press that spans a heat-provider change is discarded, even when the displayed level stays the same. [Seat rendering and verification](https://github.com/Boostedda13/car-apps/blob/main/apps/pp_engine_preview/source/docs/HEATED-SEAT-DRAWING.md)
 
 If Settings reports the companion is unreachable, `systemctl status pp-data-overlays.service` shows whether the installed unit is running and `journalctl -b -u pp-data-overlays.service` shows its initialization and authorization messages. MGU Store can record the package as installed before the first full head-unit restart starts the new unit. For overlapping climate artwork, `systemctl cat mgu-render.service` shows which `overlay_apps` setting each installed drop-in supplies. The renderer reads changes at startup.

@@ -198,12 +198,13 @@ function decodePull(reply) {
 }
 
 // What each widget asks for. A group travels as one request while the DME accepts it.
-// `lead` gives the first request every second turn.
+// `lead` gives the first request every second turn. The background reader also gives it every
+// turn the others leave free.
 const READS = {
     ppdata: { requests: REQUESTS, groups: [BOOST_IDS], lead: true, decode: decodeCluster },
-    ppfuel: { requests: FUEL_REQUESTS, groups: [FUEL_WORDS], decode: decodeFuel },
+    ppfuel: { requests: FUEL_REQUESTS, groups: [FUEL_WORDS], lead: true, decode: decodeFuel },
     ppboost: { requests: TARGET_REQUESTS, groups: [TARGET_IDS], lead: true, decode: decodeTarget },
-    ppheat: { requests: HEAT_REQUESTS, groups: [HEAT_IDS], decode: decodeHeat },
+    ppheat: { requests: HEAT_REQUESTS, groups: [HEAT_IDS], lead: true, decode: decodeHeat },
     ppknock: { requests: KNOCK_REQUESTS, groups: [BOOST_IDS], lead: true, decode: decodeKnock },
     pppull: { requests: PULL_REQUESTS, groups: [BOOST_IDS, PULL_WORDS], lead: true, decode: decodePull },
 };

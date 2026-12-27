@@ -131,16 +131,16 @@ test('DME reads require fresh RPM and a live lease, match echoes and yield on ap
     reply([65,15,74]);
     assert.equal(sample().intake,34);
     assert.equal(sample().heat,14);
-    await advance(110);
+    // Nothing else is due, so boost is asked for again without a tick, 25 ms after the last request.
+    await advance(24);
     assert.equal(calls.length,2);
-    // The owner ticks every 125 ms. A tick that lands a little early must not wait for the next one.
-    await advance(12);
+    await advance(1);
     assert.deepEqual(calls[2], BOOST);
     reply([98,66,5,100,0,85,76,254,66,1,100,0]);
     diag.allow(0);
     assert.equal(sample().heat,undefined);
     assert.equal((await advance(100)).preBoost,null);
-    assert.equal(calls.length,3);
+    assert.equal(calls.length,4, 'one new request with the new lease');
 });
 
 test('Revoking lease before asynchronous proxy initialization finishes suppresses the request', async t => {
@@ -194,7 +194,7 @@ test('Timed out requests release the queue and a late pressure response cannot r
     assert.deepEqual(calls[2],[34,66,5],'a group without an answer falls back to single reads');
 });
 
-test('selected boost is read four times a second while the other gauges share the queue', async t => {
+test('boost takes every turn the other gauges leave free', async t => {
     const { advance, reply, calls } = background(t, { outside: 20 });
     await advance(0);
     const boost = [];
@@ -213,9 +213,8 @@ test('selected boost is read four times a second while the other gauges share th
         }
         await advance(tick % 3 ? 86 : 83);
     }
-    assert(boost.length >= 112 && boost.length <= 120, boost.length + ' boost reads in thirty seconds');
-    assert(calls.length <= 241, 'never more than one request a tick');
-    assert(calls.length <= 175, calls.length + ' requests, fewer than when ignition was read');
+    assert.ok(answered >= 240, 'every turn is used');
+    assert(boost.length >= 215 && boost.length < 240, boost.length + ' boost reads in thirty seconds');
 });
 
 test('Fuel selection cancels engine replies, reads only fuel identifiers and keeps one global request gap', async t => {
@@ -230,15 +229,20 @@ test('Fuel selection cancels engine replies, reads only fuel identifiers and kee
     assert.deepEqual(calls.at(-1), [34,86,88,86,193,88,137,88,22,88,243]);
     reply([127,34,49]);
     await advance(125);
-    for (const id of [0x5658,0x56c1,0x5889,0x5816,0x58f3,0x550d,0x52]) {
-        const args = id > 255 ? [34,id>>8,id&255] : [1,id];
-        assert.deepEqual(calls.at(-1), args);
+    const seen = new Set();
+    for (let turn = 0; turn < 20; turn++) {
+        const [service, ...bytes] = calls.at(-1);
+        const id = service === 1 ? bytes[0] : bytes[0] * 256 + bytes[1];
+        assert.equal(bytes.length, service === 1 ? 1 : 2);
+        seen.add(id);
         if (id === 0x550d) reply([127,34,49]);
         else if (id === 0x52) reply([65,82,51]);
         else reply([98,id>>8,id&255,16,0]);
         diag.setView('ppfuel');
-        if (id !== 0x52) await advance();
+        await advance(250);
     }
+    seen.delete(0xf101); // the software check
+    assert.deepEqual([...seen].sort((a, b) => a - b), [0x52,0x550d,0x5658,0x56c1,0x5816,0x5889,0x58f3]);
     assert.equal(sample().ethanol,20);
     assert.equal(sample().lambda,1);
     assert.equal(sample().lambdaTarget,1);
@@ -410,7 +414,7 @@ test('fuel reads five words together, rejects a mismatched echo and refreshes wi
         reply(words);
         batches++;
     }
-    assert.equal(batches,21);
+    assert.ok(batches >= 75, batches + ' of 81 turns read fuel');
 });
 
 test('silent foreground stops blocking a selected widget and a returning app reclaims it', async t => {
@@ -1216,7 +1220,7 @@ async function boostRate(t, view, latency = 302, seconds = 60) {
             reply(body);
         }
     }
-    assert.ok(Math.min(...gaps) >= 110, 'requests stay apart: ' + Math.min(...gaps));
+    assert.ok(Math.min(...gaps) >= 25, 'requests stay apart: ' + Math.min(...gaps));
     return boosts / (seconds - 10);
 }
 
@@ -1225,9 +1229,67 @@ test('boost refreshes at least two and a half times a second on PP DATA with the
     assert.ok(rate >= 2.5, rate.toFixed(2) + ' boost readings a second');
 });
 
-test('a quick DME is still asked at most eight times a second', async t => {
+test('boost fills every free turn when the DME answers in a fifth of a second', async t => {
+    for (const [view, least] of [['ppdata', 3.9], ['ppboost', 4.5]]) {
+        const rate = await boostRate(t, view, 202);
+        assert.ok(rate >= least, view + ' ' + rate.toFixed(2) + ' boost readings a second');
+    }
+});
+
+test('a new reading leaves the reader at once, but never without a lease', t => {
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    const { run } = require('../tools/pp-data-overlays/diagnostic-reader');
+    let now = 10000, boost = 1;
+    const sent = [];
+    const wire = Object.assign(new EventEmitter(), { connected: true, send(data, cb) { sent.push(data); cb(); } });
+    const intake = { setView() {}, allow() {}, sample(data) { data.preBoost = boost; } };
+    run(wire, intake, () => now, () => {});
+    intake.onReading();
+    assert.equal(sent.length, 0, 'nobody asked yet');
+    wire.emit('message', { view: 'ppdata', until: now + 1000, rpm: 900, rpmAt: now });
+    assert.equal(sent[0].fresh, undefined);
+    now += 40;
+    boost = 2;
+    intake.onReading();
+    assert.deepEqual([sent.length, sent[1].preBoost, sent[1].at, sent[1].rpmAt, sent[1].fresh], [2, 2, 10040, 10000, true]);
+    now += 1000;
+    intake.onReading();
+    assert.equal(sent.length, 2, 'the lease has run out');
+    wire.emit('disconnect');
+});
+
+test('a new reading is drawn at once, an ordinary answer waits for the next tick', async t => {
+    t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: 10000 });
+    const readers = [];
+    let frames = 0;
+    const client = Object.assign(new EventEmitter(), { backend: 'id8', targets: 'ppdata:2240x896',
+        connect() { this.emit('ready'); }, close() {}, drop() {}, image() { return 1; }, pixels() { frames++; return true; } });
+    const real = () => require('node:timers/promises').setTimeout(60); // the layer paces itself on uptime
+    const widget = startWidget({ open: () => client, read: async () => ({}), spawn: mockReader,
+        spawnReader() { const c = mockReader(); readers.push(c); return c; } });
+    t.after(() => widget.close());
+    widget.offer();
+    client.emit('target', 'ppdata', 'shown');
+    await settle();
+    t.mock.timers.tick(125);
+    const answer = (preBoost, more) => readers[0].emit('message',
+        { view: 'ppdata', at: Date.now(), rpm: 2000, rpmAt: Date.now(), preBoost, ...more });
+    t.mock.timers.tick(60);
+    await real();
+    let before = frames;
+    answer(0.5);
+    assert.equal(frames, before);
+    answer(1, { fresh: true });
+    assert.ok(frames > before, 'drawn without a tick');
+    before = frames;
+    await real();
+    answer(1, { fresh: true });
+    assert.equal(frames, before, 'the same picture is not drawn twice');
+});
+
+test('a quick DME is read at its own speed, one request at a time', async t => {
     const rate = await boostRate(t, 'ppdata', 20);
-    assert.ok(rate <= 8, rate.toFixed(2) + ' boost readings a second');
+    assert.ok(rate > 25 && rate <= 40, rate.toFixed(2) + ' boost readings a second');
 });
 
 const has = (calls, ...ids) => calls.some(call => call.join() === [34, ...ids.flatMap(word)].join());
@@ -1270,7 +1332,7 @@ test('PP KNOCK puts every word on its own cylinder and only reads software it kn
     assert.deepEqual(older.data.cylinders, [0, -4, -2, -5, -1, -3], 'sent in firing order 1 5 3 6 2 4');
     assert.deepEqual(older.calls.find(call => call[0] === 35), [35, 36, 0x60, 0, 0x38, 0xbe, 0, 12]);
     const reads = older.calls.filter(call => call[0] === 35).length;
-    assert.ok(reads >= 36 && reads <= 49, reads + ' timing reads in twelve seconds');
+    assert.ok(reads >= 60, reads + ' timing reads in twelve seconds');
     const unknown = await run({ program: 0x14, tail: [0x99, 9] });
     assert.equal(unknown.data.cylinders, null);
     assert.equal(unknown.data.preBoost, 1, 'boost goes on without it');

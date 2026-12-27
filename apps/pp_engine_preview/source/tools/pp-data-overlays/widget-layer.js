@@ -8,7 +8,7 @@ const { Canvas } = require('../../package/renderer/kit/canvas');
 const { WIDGET_VIEWS } = require('../../package/data/widget-views');
 const W = 600, H = 440;
 const ENTRY = { klass: 'content', prewarm: 1, remember: 1, x: 820, y: 220, w: 2, h: 2, fps: 1 };
-const PICTURE = { klass: 'content', x: 820, y: 220, w: W, h: H, fps: 8 };
+const PICTURE = { klass: 'content', x: 820, y: 220, w: W, h: H, fps: 30 };
 
 function connect() {
     const { ClusterRender } = require('/var/opt/cluster-render/current/cluster_render_client.js');
@@ -127,7 +127,7 @@ function createWidget(open = connect, draw = (data, canvas) => require('../../pa
         try {
             if (!client) start();
             if (!shown || !ref || (!picture && typeof signature !== 'number' && clock() < due)) return;
-            due = clock() + 125;
+            due = clock() + 40;
             const key = picture ? picture.imageId : require('../../package/renderer/performance-widget').widgetSignature(data);
             if (signature === key) return;
             // ClusterRender.pixels synchronously copies into its own backing store.

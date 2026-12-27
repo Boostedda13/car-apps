@@ -2,7 +2,7 @@
 
 A widget is one small set of requests, listed in `READS` in [cluster-signals.js](../package/data/cluster-signals.js). Only the widget on screen polls. Maps, any factory view or PP DASH off stops the reader. PP DATA open adds the requests of its current page to the same queue.
 
-The background reader sends one request at a time, at least 125 ms apart, and sends the next as soon as the reply is in. On the G87 that means about 3 to 5 requests a second. The intervals below are targets. Do not repeat what the factory dash shows: RPM, gear, road speed, outside temperature or fuel level. RPM is still read in the background to confirm that the engine is running.
+The background reader works at best effort: one request at a time, and the next leaves as soon as the reply is in. The first group of each widget takes every turn the other reads leave free, so its interval below only applies to reads made by the PP DATA app. A 25 ms minimum between two requests and a one-second pause when the DME reports busy are the only brakes. On the G87 that means about 3 to 5 requests a second. The intervals below are targets. Do not repeat what the factory dash shows: RPM, gear, road speed, outside temperature or fuel level. RPM is still read in the background to confirm that the engine is running.
 
 ## Requests
 
@@ -50,13 +50,15 @@ Until 0.2.72 the reader sent only on its owner's 125 ms tick, so a 302 ms reply 
 
 Simulated boost readings a second:
 
-| Widget | Reply time | 0.2.72 | 0.2.73 |
-| --- | --- | --- | --- |
-| PP DATA | 202 ms | 2.4 | 3.2 |
-| PP DATA | 302 ms | 1.5 | 2.5 |
-| PP BOOST | 202 ms | 3.4 | 3.8 |
+| Widget | Reply time | 0.2.72 | 0.2.73 | 0.2.74 |
+| --- | --- | --- | --- | --- |
+| PP DATA | 202 ms | 2.4 | 3.2 | 4.0 |
+| PP BOOST | 202 ms | 3.4 | 3.8 | 4.5 |
+| PP PULL | 202 ms | | 2.1 | 3.1 |
 
-The 0.2.73 reader itself has not run on the car yet. If the DME refuses a group, each value is read on its own as before.
+PP KNOCK boost drops from 2.0 to 1.6 because its cylinder timing leads. 0.2.74 also passes a reading on and draws it when it lands. Before, it waited for the next 125 ms message to the reader and then the next 125 ms drawing tick. The picture layer may now show 30 frames a second instead of 8. Decoding one reply takes about 0.001 ms on a PC, so the DME's reply time is what limits the gauge.
+
+0.2.73 ran on the G87 on 2026-12-26: first measurement two seconds after the widget opened, no restarts. 0.2.74 has not run on the car yet. A third run of the read test gave 4.8 replies a second. If the DME refuses a group, each value is read on its own as before.
 
 Still open: every cylinder read 0.0 at idle, so confirm under load that the timing block moves with `554C`. MHD calls it `Cyl1 Timing Cor` to `Cyl6 Timing Cor`, which is not proof of knock.
 

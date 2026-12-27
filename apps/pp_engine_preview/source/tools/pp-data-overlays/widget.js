@@ -47,7 +47,7 @@ function createBackoff(shortest, clock) {
 
 // Only one child, including during shutdown. A busy IPC channel drops ticks
 // rather than queuing expired permissions or delaying foreground takeover.
-function diagnosticClient(spawn, clock) {
+function diagnosticClient(spawn, clock, onReading) {
     const retry = createBackoff(5000, clock);
     let active, latest, lastExit, sampledAt = 0;
     function stop() {
@@ -93,6 +93,7 @@ function diagnosticClient(spawn, clock) {
                 s.heard = at;
                 s.limit = 6000;
                 latest = d;
+                if (d.fresh && onReading) onReading();
             });
         }
         const s = active;
@@ -207,7 +208,8 @@ function createPull() {
 }
 
 function startWidget({ enabled, spawn = spawnWorker, spawnReader = spawnDiagnostics, open, read = readWidgetSettings, clock = Date.now } = {}) {
-    const reader = diagnosticClient(spawnReader, clock);
+    // Draw a new reading when it lands. The timer covers everything else.
+    const reader = diagnosticClient(spawnReader, clock, () => { if (selected && !foreground) tick(); });
     const continuity = createContinuity();
     const pull = createPull();
     const retry = createBackoff(10000, clock);

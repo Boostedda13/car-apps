@@ -6,9 +6,9 @@ const { READS, BYTE_IDS, splitReply, DME_SOFTWARE, MHD_MODES, mhdMode, TIMING_ID
 const TASU = 'com.harman.infotainment.systemfunctions.tasu.tasu.InternalTasu';
 const INSTANCE = 'SystemFunctionsInternalTasuInst1';
 const TASU_SPEC = { instances: [INSTANCE], methods: ['sendTasuRequest'], broadcasts: ['sendTasuResponse'] };
-const GAP = 125, TIMEOUT = 2000;
-// The owner's ticks set the pace. One that lands slightly early must not cost a whole tick.
-const EARLY_MS = 10;
+// Best effort: the next request leaves when a reply lands. GAP, between two starts, only matters
+// when replies come faster than that.
+const GAP = 25, TIMEOUT = 2000;
 // The DME will never answer this address or size: unsupported service, layout, length or range.
 const NEVER = [0x11, 0x12, 0x13, 0x14, 0x31];
 // Engine-off checks while CDS is missing. Slow enough to leave the bus alone.
@@ -201,9 +201,14 @@ function createIntake(config, native, clock = Date.now, invoke = fn => fn()) {
             item.at = now;
             item.reply = replies[i];
             item.failures = 0;
-            item.due = request.at + item.interval - EARLY_MS;
+            item.due = request.at + item.interval;
         });
-        setImmediate(proceed);
+        // The lead takes every turn the others leave free.
+        if (lead && request.items.includes(entries[0])) entries[0].due = now;
+        setImmediate(() => {
+            proceed();
+            if (reader.onReading) reader.onReading();
+        });
     }
     /** Ask for the next reading as soon as the last one is in, without waiting for the owner's tick. */
     function proceed() {
@@ -291,7 +296,7 @@ function createIntake(config, native, clock = Date.now, invoke = fn => fn()) {
                 if (!current(link) || epoch !== generation ||
                     !(entry === speed ? leased(now) && !freshRpm : mayRequest(now))) return;
                 if (entry !== speed) leadTurn = entry !== entries[0];
-                next = now + GAP - EARLY_MS;
+                next = now + GAP;
                 request = waiting = { at: now, items };
                 return link.proxy.callMethod('sendTasuRequest', { sourceAddress: 0xf2, targetAddress: 0x12,
                     serviceID: entry.service, subroutineID: 0, udsDataLength: payload.length,
@@ -315,7 +320,7 @@ function createIntake(config, native, clock = Date.now, invoke = fn => fn()) {
         // The reply can land before the call itself returns.
         if (request && !waiting) setImmediate(proceed);
     }
-    return {
+    const reader = {
         setView(name) {
             if (stopped || view === name || !Object.prototype.hasOwnProperty.call(READS, name)) return;
             if (waiting) next = Math.max(next, waiting.at + 500);
@@ -384,6 +389,7 @@ function createIntake(config, native, clock = Date.now, invoke = fn => fn()) {
             await release();
         },
     };
+    return reader;
 }
 
 module.exports = { createIntake, TASU, TASU_SPEC };
