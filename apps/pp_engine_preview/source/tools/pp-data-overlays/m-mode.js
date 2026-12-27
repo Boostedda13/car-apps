@@ -9,6 +9,8 @@ const READ_BUSY = 'read-busy';
 const READ_RETRY_MS = 100;
 const PANEL_PULSE_MS = 250;
 const STARTUP_WINDOW_MS = 8000;
+// A provider can repeat the last drive's selection right after a start.
+const LEFTOVER_MS = 2000;
 const MAX_DISPATCH_DELAY_MS = 2500;
 const MAX_LOG_LINES = 100;
 
@@ -54,6 +56,24 @@ function createMMode(onState, requestMode, { setTimeout: set = setTimeout, clear
     let intent = null;
     let inFlight = null;
     let lastSnapshot = null;
+    // The car starts every drive with both setups off and the ROAD display. These outlive a lost
+    // worker or provider, which must not turn a setup that was already on into a new press.
+    let driving = false;
+    let lastSetup = null;       // the last setup known in this drive
+    let parkedOff = false;      // the last drive ended with both setups confirmed off
+    let listeningSince = null;
+
+    function beginDrive() {
+        parkedOff = lastSetup === 0;
+        lastSetup = null;
+        listeningSince = null;
+    }
+
+    /** The first selection of a drive is a press, unless it may be left over from the last one. */
+    function newThisDrive() {
+        if (active !== null || lastSetup > 0 || listeningSince === null) return false;
+        return parkedOff || clock() - listeningSince >= LEFTOVER_MS;
+    }
 
     function capability() {
         if (closed || ready === false || awake === false) return 'unavailable';
@@ -258,6 +278,7 @@ function createMMode(onState, requestMode, { setTimeout: set = setTimeout, clear
 
     function setup(next, separate, source) {
         if (!separate && next === 2) next = 1;
+        lastSetup = next;
         if (setupSource === 'panel' && source === 'absolute' && active === next && split === separate) {
             // The authoritative source corroborates the already observed selection.
             setupSource = source;
@@ -280,6 +301,7 @@ function createMMode(onState, requestMode, { setTimeout: set = setTimeout, clear
         const other = 3 - button;
         const firstSelection = setupSource === null && panel[button] === null && selected;
         const knownActivation = setupSource === null && panel[button] === false && selected;
+        const firstOfDrive = selected && newThisDrive();
         const corroborated = beforePanelAt === undefined || (neutralPulseAt !== null && beforePanelAt === neutralPulseAt);
         neutralPulseAt = null;
         firstPanelAt = null;
@@ -289,12 +311,14 @@ function createMMode(onState, requestMode, { setTimeout: set = setTimeout, clear
             setup(button, true, 'panel');
             // An explicit inactive→active report for this button establishes its first transition,
             // even on firmware that has never sent the other button's starting state.
-            if (knownActivation) {
+            if (knownActivation || firstOfDrive) {
+                if (firstOfDrive) note('first M' + button + ' of this drive');
                 startupAt = null;
                 plan(settings[button === 1 ? 'm1' : 'm2']);
             } else if (firstSelection && corroborated && settings.enabled && hasLiveState() && Number.isFinite(afterNeutralAt)) {
                 firstPanelAt = afterNeutralAt;
-            } else if (firstSelection) note('M' + button + ' was already selected, used as the starting state');
+            } else if (firstSelection) note('M' + button + ' was already selected' + (listeningSince === null ? '' :
+                ' ' + (clock() - listeningSince) + ' ms after the start') + ', used as the starting state');
         } else if (panel[other] === false) setup(0, true, 'panel');
     }
 
@@ -368,6 +392,8 @@ function createMMode(onState, requestMode, { setTimeout: set = setTimeout, clear
                 status = idleStatus();
             }
         } else if (type === 'vehicle' && typeof message.awake === 'boolean') {
+            if (message.awake && !driving) beginDrive();
+            driving = message.awake;
             if (awake !== message.awake) {
                 const waking = awake === false && message.awake;
                 awake = message.awake;
@@ -375,6 +401,7 @@ function createMMode(onState, requestMode, { setTimeout: set = setTimeout, clear
                 if (waking) startupAt = clock();
                 if (status === 'checking') status = idleStatus();
             }
+            if (ready && awake && listeningSince === null) listeningSince = clock();
         } else if (ready && awake !== false) {
             if (type === 'setup' && [0, 1, 2].includes(message.active) && typeof message.split === 'boolean') {
                 setup(message.active, message.split, 'absolute');
@@ -413,8 +440,10 @@ function createMMode(onState, requestMode, { setTimeout: set = setTimeout, clear
             publish();
         },
         event,
-        disconnected() {
+        /** `slept`: the head unit was suspended, so the car has been parked since. */
+        disconnected(slept) {
             if (closed) return;
+            if (slept === true) driving = false;
             ready = false;
             providerReason = 'worker';
             awake = null;

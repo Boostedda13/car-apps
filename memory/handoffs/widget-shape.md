@@ -1,13 +1,14 @@
-# Widget shape and PP PULL
+# Widget shape, PP PULL and the first M1 press
 
 Updated 2026-12-27 by claude. Branch `claude/pensive-hawking-dtyolg`. Source: `apps/pp_engine_preview/source`.
 
-**Goal.** Fit the cluster widgets to BMW's angled panel, and make PP PULL keep its report.
+**Goal.** Fit the cluster widgets to BMW's angled panel, make PP PULL keep its report, and switch the dash to SPORT on the first M1 press of a drive.
 
-**Verify.** `python3 -B tools/dev/replay-regressions.py` and `node --test tests/*.cjs` in the source directory. Last result: replay on Node 24 passes, 502 source tests plus all package checks (set `PATH=/opt/node24/bin:$PATH` in the cloud container, and run nothing beside it, because `widget-read-test.cjs` looks for running readers).
+**Verify.** `python3 -B tools/dev/replay-regressions.py` and `node --test tests/*.cjs` in the source directory. Last result: replay on Node 24 passes, 506 source tests plus all package checks (set `PATH=/opt/node24/bin:$PATH` in the cloud container, and run nothing beside it, because `widget-read-test.cjs` looks for running readers).
 
 **Done**
 - PP PULL: the report survives widget switches, Maps and engine stops. The hint says 10 psi, the real threshold.
+- First M1 press: the first selection of a drive now counts without a second button signal. Details, log lines and the remaining two-second guard are in the source handoff.
 - Owner approved the shape on 2026-12-27. All six widgets, the map switch screen and the empty PP PULL follow the panel.
 - The picture layer is 820 by 440 at x 740 (was 600 at x 820). The shift pictures keep their place on the cluster.
 - The map switch number and its caption are drawn from the glyph outline (`crispText`) because the baked digits stop at 128 px. The owner asked for no fuzzy edges.

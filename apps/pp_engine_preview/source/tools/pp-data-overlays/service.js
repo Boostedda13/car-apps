@@ -324,7 +324,7 @@ function createController(initial, write, scan, hmi, changed, clock = Date.now, 
         status(value) { renderStatus = value; publish(); },
         climate(value) { climate = value; publish(); },
         mModeEvent(event) { mMode.event(event); },
-        mModeDisconnected() { mMode.disconnected(); },
+        mModeDisconnected(slept) { mMode.disconnected(slept); },
         close() {
             stopped = true;
             finishSettle(false);
@@ -363,7 +363,7 @@ async function run() {
         if (strip) strip.dropImage(picture);
         record.dropImage(picture);
     });
-    const mModeTransport = createMModeTransport((event) => controller.mModeEvent(event), () => controller.mModeDisconnected());
+    const mModeTransport = createMModeTransport((event) => controller.mModeEvent(event), (slept) => controller.mModeDisconnected(slept));
     const widget = require('./widget-client').startWidget({onEnabled(value) {
         if (stopping || widgetEnabled === value) return;
         widgetEnabled = value;

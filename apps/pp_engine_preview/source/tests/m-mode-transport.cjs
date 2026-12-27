@@ -45,6 +45,25 @@ test('M Mode IPC permits one ROAD or SPORT request and ignores stale replies', a
     } finally { transport.close(); worker.closed(); }
 });
 
+test('a lost worker says whether the head unit slept', async (t) => {
+    t.mock.timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'], now: 10000 });
+    const workers = [], losses = [];
+    const transport = createMModeTransport(() => {}, (slept) => losses.push(slept === true),
+        () => { const worker = new Worker(); workers.push(worker); return worker; });
+    t.after(() => transport.close());
+    const hear = () => workers.at(-1).emit('message', { event: { type: 'availability', ready: true } });
+    transport.start();
+    hear();
+    t.mock.timers.tick(14000); // silent worker while this process keeps running
+    assert.deepEqual(losses, [false]);
+    workers.at(-1).closed();
+    assert.equal(workers.length, 2);
+    hear();
+    t.mock.timers.setTime(Date.now() + 8 * 3600 * 1000);
+    hear(); // a queued message from before the sleep
+    assert.deepEqual(losses, [false, true]);
+});
+
 test('a real M Mode worker stopped after sleep is replaced', async (t) => {
     t.mock.timers.enable({ apis: ['Date'], now: 10000 });
     const { fork } = require('node:child_process');

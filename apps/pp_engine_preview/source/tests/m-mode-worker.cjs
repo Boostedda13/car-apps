@@ -927,23 +927,43 @@ if (['signal', 'burst', 'missing-database', 'cluster-read', 'provider-wake'].inc
         }
     });
 
+    test('the car starts with M1 off, so a later first report requests its mode without a button signal beside it', async (t) => {
+        t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
+        const cases = {
+            'no button signal': r => { r.tick(2500); r.panel(5); },
+            'button signal late': r => { r.tick(2500); r.panel(5); r.tick(251); r.pulse(1); },
+            'button signal early': r => { r.tick(2500); r.pulse(1); r.tick(251); r.panel(5); },
+            'button signal held since the start': r => { r.pulse(1); r.tick(2500); r.panel(5); },
+            'after a neutral panel': r => { r.panel(0); r.tick(2500); r.panel(5); },
+            'back to ROAD with the press': r => {
+                r.f.receive(DRIVE, MODE, { other: 0, requestedMode: 'SPORT' }); r.tick(2500); r.panel(5);
+            },
+            'found by a renewed subscription': async r => {
+                r.tick(5000);
+                const old = r.f.proxies.get(DRIVE);
+                old.availability(false);
+                r.f.worker.tick();
+                for (let i = 0; i < 20; i++) await new Promise(setImmediate);
+                assert.notEqual(r.f.proxies.get(DRIVE), old);
+                r.panel(5);
+            },
+        };
+        for (const [label, sequence] of Object.entries(cases)) {
+            const r = await sp18(t);
+            try {
+                await sequence(r);
+                r.tick(600);
+                await new Promise(setImmediate);
+                assert.deepEqual(r.f.calls.map(({ payload }) => payload.selection), ['SPORT', 'NEUTRAL'], label);
+            } finally { await r.close(); }
+        }
+    });
+
     test('an M1 left on from before the sleep never requests a mode', async (t) => {
         t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
         const cases = {
             'reported on waking, then a press much later': r => { r.panel(5); r.tick(5000); r.pulse(1); },
             'reported on waking together with a press': r => { r.panel(5); r.tick(10); r.pulse(1); },
-            'reported late without a press': r => { r.tick(2500); r.panel(5); },
-            'reported late, press outside the quarter second': r => { r.tick(2500); r.panel(5); r.tick(251); r.pulse(1); },
-            'press first, report outside the quarter second': r => { r.tick(2500); r.pulse(1); r.tick(251); r.panel(5); },
-            'reported with a mode change': r => {
-                r.f.receive(DRIVE, MODE, { other: 0, requestedMode: 'SPORT' }); r.tick(2500); r.panel(5); r.tick(10); r.pulse(1);
-            },
-            'reported by a renewed subscription': r => {
-                r.tick(5000);
-                const drive = r.f.proxies.get(DRIVE);
-                drive.availability(false); drive.availability(true);
-                r.panel(5); r.tick(10); r.pulse(1);
-            },
             'switched off by the first press': r => { r.tick(2500); r.pulse(1); r.tick(10); r.panel(6); },
         };
         for (const [label, sequence] of Object.entries(cases)) {
@@ -969,7 +989,7 @@ if (['signal', 'burst', 'missing-database', 'cluster-read', 'provider-wake'].inc
         } finally { await r.close(); }
     });
 
-    test('a recovered panel getter is a baseline even with a physical pulse nearby', async (t) => {
+    test('a selection first read five seconds into the drive counts as the first press', async (t) => {
         const { createMMode } = require('../tools/pp-data-overlays/m-mode');
         t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
         const state = createMMode(() => {}, (mode) => f.worker.command(mode));
@@ -996,7 +1016,7 @@ if (['signal', 'burst', 'missing-database', 'cluster-read', 'provider-wake'].inc
         t.mock.timers.tick(300);
         await new Promise(setImmediate);
         assert.equal(state.view().active, 1);
-        assert.deepEqual(f.calls, []);
+        assert.deepEqual(f.calls.map(({ payload }) => payload.selection), ['SPORT', 'NEUTRAL']);
     });
 
     test('a brief SP18 selection can be identified before or after its qualified physical press', async (t) => {

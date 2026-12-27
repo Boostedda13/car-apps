@@ -662,6 +662,75 @@ test('a continuously busy native reader expires without a late write', async () 
     state.close();
 });
 
+// Every start of the car begins with both M setups off and the ROAD display.
+test('the first M1 of a drive is a press, even when no second button signal confirms it', async () => {
+    const m1 = { type: 'panel', button: 1, active: true };
+    const begin = () => {
+        const state = fixture();
+        state.configure({ enabled: true, off: 'road' });
+        state.ready(); state.awake(true); state.mode('road');
+        return state;
+    };
+    const drive = async (state, wait) => { await state.tick(wait); state.event(m1); await state.tick(300); };
+    const press = async (state) => { state.mode('sport'); await state.tick(3000); };
+
+    const cold = begin();
+    await drive(cold, 2000);
+    assert.deepEqual(cold.writes, ['sport'], 'after the head unit booted');
+    await press(cold);
+
+    for (const lost of ['parked', 'provider', 'worker', 'slept']) {
+        cold.writes.length = 0;
+        if (lost !== 'slept') cold.awake(false);
+        if (lost === 'provider') cold.ready(false);
+        if (lost === 'worker') cold.disconnected();
+        if (lost === 'slept') cold.disconnected(true);
+        await cold.tick(8 * 3600 * 1000);
+        cold.ready(); cold.awake(true); cold.mode('road');
+        await drive(cold, 2000);
+        assert.deepEqual(cold.writes, ['sport'], 'the next start: ' + lost);
+        await press(cold);
+    }
+
+    const late = begin();
+    await late.tick(5000);
+    late.disconnected(); late.ready(); late.awake(true); late.mode('road');
+    late.event(m1);
+    await late.tick(300);
+    assert.deepEqual(late.writes, ['sport'], 'a press during a gap in the connection');
+});
+
+test('an M1 left over from the last drive or lost in this one is not a press', async () => {
+    const m1 = { type: 'panel', button: 1, active: true };
+    const state = fixture();
+    state.configure({ enabled: true });
+    state.ready(); state.awake(true); state.mode('road');
+    await state.tick(500);
+    state.event(m1);
+    await state.tick(5000);
+    assert.deepEqual(state.writes, [], 'reported at once after the start');
+    for (const slept of [undefined, false]) {
+        state.disconnected(slept);
+        state.ready(); state.awake(true); state.mode('road');
+        await state.tick(5000);
+        state.event(m1);
+        await state.tick(5000);
+        assert.deepEqual(state.writes, [], 'the same drive after a reconnect');
+    }
+    state.awake(false); state.awake(true); state.mode('road');
+    state.event(m1);
+    await state.tick(5000);
+    assert.deepEqual(state.writes, [], 'M1 was on when the car was parked');
+
+    state.event({ type: 'panel', button: 1, active: false });
+    state.event({ type: 'panel', button: 2, active: false });
+    await state.tick(5000);
+    state.awake(false); state.awake(true); state.mode('road');
+    state.event(m1);
+    await state.tick(300);
+    assert.deepEqual(state.writes, ['sport'], 'parked with M1 off, so even an early M1 is new');
+});
+
 test('the log says why a first M1 press did or did not request its mode', async () => {
     async function press({ late = 0, request = () => Promise.resolve(true), after = [], neutral = true } = {}) {
         let now = 0;
@@ -687,7 +756,7 @@ test('the log says why a first M1 press did or did not request its mode', async 
     }
     assert.deepEqual(await press({ after: [{ type: 'mode', mode: 'sport' }] }), ['requesting sport', 'sport confirmed']);
     assert.deepEqual(await press({ late: 260 }), ['first M1 press arrived 260 ms late, used as the starting state']);
-    assert.deepEqual(await press({ neutral: false }), ['M1 was already selected, used as the starting state']);
+    assert.deepEqual(await press({ neutral: false }), ['M1 was already selected 0 ms after the start, used as the starting state']);
     assert.deepEqual(await press({ request: () => Promise.reject(new Error('timed out')) }),
         ['requesting sport', 'sport request failed: timed out']);
 });

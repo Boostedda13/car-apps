@@ -8,6 +8,9 @@ const TIMEOUT_MS = 12000;
 const RETRY_MS = 5000;
 const MAX_RETRY_MS = 60000;
 const SHUTDOWN_MS = 3000;
+const WATCH_MS = 2000;
+// This process missed its own timer for this long, so the head unit was suspended.
+const SLEEP_MS = 15000;
 
 function spawnWorker() {
     const env = Object.assign({}, process.env, { VSOMEIP_APPLICATION_NAME: 'pp-data-mmode-' + process.pid });
@@ -22,6 +25,15 @@ function createMModeTransport(onEvent, onLost, spawn = spawnWorker) {
     let retryDelay = RETRY_MS;
     let watch;
     let id = 0;
+    let watchedAt = 0;
+    let slept = false;
+
+    function lost() {
+        const parked = slept;
+        slept = false;
+        if (parked) onLost(true);
+        else onLost();
+    }
 
     function finish(error, value) {
         if (!pending) return;
@@ -42,7 +54,7 @@ function createMModeTransport(onEvent, onLost, spawn = spawnWorker) {
         if (worker !== current || current.retiring) return;
         current.retiring = true;
         finish(error);
-        if (running) onLost();
+        if (running) lost();
         if (graceful && current.child.connected) {
             current.force = setTimeout(() => current.child.kill('SIGKILL'), SHUTDOWN_MS);
             current.force.unref();
@@ -52,6 +64,7 @@ function createMModeTransport(onEvent, onLost, spawn = spawnWorker) {
     }
 
     function responsive(current, now) {
+        if (now - watchedAt >= SLEEP_MS) slept = true;
         if (now >= current.lastHeard && now - current.lastHeard <= TIMEOUT_MS) return true;
         // After a gap in heartbeats, wait for the old process to release its button before reconnecting.
         current.restartOnExit = current.wasReady;
@@ -63,7 +76,7 @@ function createMModeTransport(onEvent, onLost, spawn = spawnWorker) {
         if (!running || worker) return;
         let child;
         try { child = spawn(); }
-        catch (error) { onLost(); retry(); return; }
+        catch (error) { lost(); retry(); return; }
         const current = { child, revision: 0, lastHeard: Date.now(), retiring: false };
         worker = current;
         child.on('message', (message) => {
@@ -93,7 +106,7 @@ function createMModeTransport(onEvent, onLost, spawn = spawnWorker) {
             clearTimeout(current.force);
             worker = null;
             finish(new Error('M Mode worker closed'));
-            if (running && !current.retiring) onLost();
+            if (running && !current.retiring) lost();
             if (running && current.restartOnExit) connect();
             else retry();
         };
@@ -106,9 +119,12 @@ function createMModeTransport(onEvent, onLost, spawn = spawnWorker) {
             if (running || worker) return;
             running = true;
             retryDelay = RETRY_MS;
+            watchedAt = Date.now();
             watch = setInterval(() => {
-                if (worker && !worker.retiring) responsive(worker, Date.now());
-            }, 2000);
+                const now = Date.now();
+                if (worker && !worker.retiring) responsive(worker, now);
+                watchedAt = now;
+            }, WATCH_MS);
             watch.unref();
             connect();
         },
