@@ -276,12 +276,12 @@ async function shiftCluster(t, destination, enabled = true) {
     const client = Object.assign(new EventEmitter(), {
         backend:'id8', targets:'ppdata:2240x896,ppfuel:2240x896',
         connect(){ this.emit('ready'); }, close(){}, drop(){},
-        image({target}) { screens[target] = Buffer.alloc(600 * 440 * 4); return target; },
+        image({target}) { screens[target] = Buffer.alloc(820 * 440 * 4); return target; },
         pixels(target, rects, bytes) {
             let start = 0;
             for (const {y, h} of rects || [{y:0, h:440}]) {
-                const end = start + h * 2400;
-                bytes.copy(screens[target], y * 2400, start, end);
+                const end = start + h * 3280;
+                bytes.copy(screens[target], y * 3280, start, end);
                 start = end;
             }
             return true;
@@ -308,8 +308,8 @@ async function shiftCluster(t, destination, enabled = true) {
         const file = require('../package/data/shift-encouragement').FRAME_FILES[index];
         const raw = require('node:zlib').gunzipSync(require('node:fs').readFileSync(
             require('node:path').join(__dirname, '../package/renderer/shift-artwork', file)));
-        const expected = Buffer.alloc(600 * 440 * 4);
-        for (let y=0; y<384; y++) raw.copy(expected, (y+28)*2400+108*4, y*1536, (y+1)*1536);
+        const expected = Buffer.alloc(820 * 440 * 4);
+        for (let y=0; y<384; y++) raw.copy(expected, (y+28)*3280+188*4, y*1536, (y+1)*1536);
         // Let real file reads and inflation finish without ageing the sample or preview.
         for (let i=0; i<100; i++) {
             tick(0);

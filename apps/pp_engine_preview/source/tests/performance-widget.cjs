@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { Canvas, rgba } = require('../package/renderer/kit/canvas');
 const { translator } = require('../package/data/language');
-const { WIDGET_WIDTH, WIDGET_HEIGHT, drawWidget, widgetSignature } = require('../package/renderer/performance-widget');
+const { WIDGET_WIDTH, WIDGET_HEIGHT, panelLeft, panelRight, drawWidget, widgetSignature } = require('../package/renderer/performance-widget');
 
 function pixel(frame, x, y) {
     const offset = (y * WIDGET_WIDTH + x) * 4;
@@ -51,13 +51,13 @@ test('every reading stays inside its own space at its widest, in both languages'
         const lean = c => c.right + c.size * 0.16;
         const row = [at('E100'), at('-48.0°'), at('248°'), at('+180')];
         assert.ok(row.every(Boolean), calls.map(c => c.text).join());
-        assert.ok(row[0].left >= 78 && lean(row[0]) <= 196);
-        assert.ok(row[1].left >= 252 && lean(row[1]) <= 390);
-        assert.ok(row[2].left >= 440 && lean(row[2]) <= row[3].left + 4);
-        assert.ok(row[3].right <= 596);
+        assert.ok(row[0].left >= 122 && lean(row[0]) <= 240);
+        assert.ok(row[1].left >= 292 && lean(row[1]) <= 422);
+        assert.ok(row[2].left >= 474 && lean(row[2]) <= row[3].left + 4);
+        assert.ok(row[3].right <= 610);
         assert.ok(row[3].size < row[2].size * 0.75);
         const map = at(language === 'es' ? 'Mapa 4' : 'Map 4');
-        assert.ok(map.left >= 440 && map.right <= 574);
+        assert.ok(map.left >= 655 && map.right <= 789);
     }
 });
 
@@ -76,7 +76,7 @@ const PSI = 14.5037738;
 const slats = (boost, peak) => {
     const frame = drawWidget({ preBoost: boost / PSI, peak: peak == null ? null : peak / PSI });
     return Array.from({ length: 20 }, (_, i) => {
-        const y = 311, x = Math.round(30 + 27.2 * i + 10.6 + (322 - y) * 0.126);
+        const y = 311, x = Math.round(28 + 29.6 * i + 11.3 + (322 - y) * 0.587);
         return { '#8c00ff': 'V', '#ffffff': 'W', '#2a0057': '.' }['#' + Buffer.from(pixel(frame, x, y).slice(0, 3)).toString('hex')] || '?';
     }).join('');
 };
@@ -114,12 +114,12 @@ test('the scale marks every fifth slat and a line separates the bottom row', t =
     t.mock.restoreAll();
     SCALE.forEach((text, i) => {
         const mark = calls.find(c => c.text === text);
-        assert.ok(Math.abs((mark.left + mark.right) / 2 - (30 + 136 * i - 3)) < 2, text);
+        assert.ok(Math.abs((mark.left + mark.right) / 2 - (28 + 148 * i + (i ? -6 : 4))) < 2, text);
         assert.ok(mark.right < WIDGET_WIDTH);
     });
     for (const values of [{ preBoost: 1 }, { map: 2, mapChanged: true }]) {
         const frame = drawWidget(values);
-        for (const x of [40, 300, 560]) assert.ok(pixel(frame, x, 357)[3] > 100, 'line at ' + x);
+        for (const x of [42, 300, 615]) assert.ok(pixel(frame, x, 357)[3] > 100, 'line at ' + x);
     }
 });
 
@@ -134,7 +134,25 @@ test('the spark plug turns red from three degrees of average retard', () => {
 
 test('a map switch replaces boost with the new map and keeps the bottom row', t => {
     const texts = observeText(t, { ...PULLING, mapChanged: true }).map(c => c.text);
-    assert.deepEqual(texts.sort(), ['Map', '3', 'E46', '-0.8°', '98°', '+24'].sort());
+    assert.deepEqual(texts.sort(), ['E46', '-0.8°', '98°', '+24'].sort());
+    const digit = map => rows(drawWidget({ map, mapChanged: true }), '#8c00ff', 70, 350);
+    assert.equal(new Set([1, 2, 3, 4].map(digit)).size, 4);
+    assert.ok(rows(drawWidget({ map: 1, mapChanged: true }), '#ffffff', 170, 275) > 3000, 'the word Map');
+});
+
+test('the large map number and its caption have sharp edges', () => {
+    for (const map of [1, 2, 3, 4]) {
+        const frame = drawWidget({ map, mapChanged: true });
+        let edge = 0, full = 0, soft = 0;
+        for (let y = 80; y < 350; y++) for (let x = 40, run = 0; x < WIDGET_WIDTH; x++) {
+            const alpha = pixel(frame, x, y)[3];
+            if (alpha === 255) full++;
+            if (alpha > 12 && alpha < 243) { edge++; run++; } else { if (run > 3) soft++; run = 0; }
+        }
+        assert.ok(full > 20000, 'map ' + map + ' fills ' + full);
+        assert.ok(edge < full * 0.07, 'map ' + map + ' has ' + edge + ' blurred pixels for ' + full);
+        assert.ok(soft < 80, 'map ' + map + ' has ' + soft + ' wide edges');
+    }
 });
 
 test('a status caption replaces the logo and the map tag', t => {
@@ -168,29 +186,29 @@ test('PP FUEL values stay clear of the gauges and of each other at their widest'
     t.mock.restoreAll();
     const at = text => calls.find(c => c.text === text);
     const lean = c => c.right + c.size * 0.16;
-    assert.ok(lean(at('5076')) <= 356 && lean(at('16.23')) <= 356);
-    assert.ok(lean(at('5080')) <= 588 && lean(at('1.27')) <= 588);
-    assert.ok(lean(at('145')) <= at('psi').left + 4 && at('psi').right <= 330);
-    assert.ok(lean(at('E100')) <= 588);
-    assert.ok(at('Combustible').left >= 380 && at('Combustible').right <= 574);
+    assert.ok(lean(at('5076')) <= 446 && lean(at('16.23')) <= 370);
+    assert.ok(lean(at('5080')) <= 700 && lean(at('1.27')) <= 624);
+    assert.ok(lean(at('145')) <= at('psi').left + 4 && at('psi').right <= 374);
+    assert.ok(lean(at('E100')) <= 600);
+    assert.ok(at('Combustible').left >= 595 && at('Combustible').right <= 789);
 });
 
-const fuelBar = (values, y) => {
+const fuelBar = (values, y, left) => {
     const frame = drawWidget({ view: 'ppfuel', ...values });
     return Array.from({ length: 12 }, (_, i) => {
-        const hex = Buffer.from(pixel(frame, Math.round(356 + i * 18.8 + 6.9 + 23 * 0.21), y).slice(0, 3)).toString('hex');
+        const hex = Buffer.from(pixel(frame, Math.round(left + i * 23 + 8.5 + 23 * 0.587), y).slice(0, 3)).toString('hex');
         return { ff0080: 'R', ffd500: 'L', ffffff: 'W', '2a0057': '.' }[hex] || '?';
     }).join('');
 };
 
 test('PP FUEL gauges show actual against a white target slat', () => {
-    const rail = (rail, railTarget) => fuelBar({ rail, railTarget }, 133);
+    const rail = (rail, railTarget) => fuelBar({ rail, railTarget }, 133, 446);
     assert.equal(rail(3000, null), 'RRRRRR......', '500 psi a slat');
     assert.equal(rail(2500, 3000), 'RRRRRW......');
     assert.equal(rail(3500, 3000), 'RRRRRWR.....', 'the target shows through a higher actual');
     assert.equal(rail(null, 3000), '.....W......');
     assert.equal(rail(9000, null), 'RRRRRRRRRRRR');
-    const lambda = (lambda, lambdaTarget) => fuelBar({ lambda, lambdaTarget }, 263);
+    const lambda = (lambda, lambdaTarget) => fuelBar({ lambda, lambdaTarget }, 263, 370);
     assert.equal(lambda(0.85, null), 'LLLLL.......', '0.05 a slat from 0.60');
     assert.equal(lambda(1, 0.85), 'LLLLWLLL....');
     assert.equal(lambda(0.5, null), '............');
@@ -199,7 +217,7 @@ test('PP FUEL gauges show actual against a white target slat', () => {
 
 test('PP FUEL draws its own icons and hides its tag behind a status', t => {
     const frame = drawWidget(FUEL);
-    for (const [color, x0, y0] of [['#ff0080', 24, 103], ['#ffd500', 24, 233], ['#ffffff', 360, 160], ['#ffffff', 360, 290], ['#0a7bff', 22, 368], ['#00f050', 330, 368]]) {
+    for (const [color, x0, y0] of [['#ff0080', 104, 103], ['#ffd500', 28, 233], ['#ffffff', 430, 160], ['#ffffff', 354, 290], ['#0a7bff', 66, 368], ['#00f050', 374, 368]]) {
         let n = 0;
         for (let y = y0; y < y0 + 56; y++) for (let x = x0; x < x0 + 50; x++) if (pixel(frame, x, y).slice(0, 3).join() === rgba(color).slice(0, 3).join()) n++;
         assert.ok(n > 150, color + ' at ' + x0 + ',' + y0 + ': ' + n);
@@ -228,8 +246,8 @@ test('PP BOOST prints boost, target, wastegate, retard and intake temperature', 
     assert.deepEqual(texts(t, { view: 'ppboost', wastegate: 0, boostTarget: 0 }),
         [...SCALE, 'Boost', '—', '0.0', '0%', '—', '—'].sort());
     const frame = drawWidget(BOOST);
-    assert.ok(inked(frame, '#ffffff', 30, 190) > 150, 'crosshair');
-    assert.ok(inked(frame, '#0a7bff', 22, 368) > 500, 'wastegate');
+    assert.ok(inked(frame, '#ffffff', 66, 190) > 150, 'crosshair');
+    assert.ok(inked(frame, '#0a7bff', 66, 368) > 500, 'wastegate');
     assert.ok(!texts(t, { ...BOOST, status: 'Reader offline' }).includes('Boost'));
 });
 
@@ -237,7 +255,7 @@ test('PP BOOST marks the target in white above or below actual boost', () => {
     const bars = (boost, target) => {
         const frame = drawWidget({ view: 'ppboost', preBoost: boost / PSI, boostTarget: target / PSI });
         return Array.from({ length: 20 }, (_, i) => ({ '#8c00ff': 'V', '#ffffff': 'W', '#2a0057': '.' })[
-            color(frame, 30 + 27.2 * i + 10.6 + 11 * 0.126, 311)] || '?').join('');
+            color(frame, 28 + 29.6 * i + 11.3 + 11 * 0.587, 311)] || '?').join('');
     };
     assert.equal(bars(20, 26), 'V'.repeat(10) + '..W' + '.'.repeat(7));
     assert.equal(bars(26, 20), 'V'.repeat(9) + 'WVVV' + '.'.repeat(7));
@@ -260,8 +278,8 @@ test('PP HEAT rows are blue while cold, green when ready and red when hot', () =
         const [row, ...steps] = cases[key];
         for (const [value, wanted] of steps.concat([[null, unknown]])) {
             const frame = drawWidget({ view: 'ppheat', [key]: value });
-            assert.ok(inked(frame, wanted, 24, 88 + row * 89) > 150, key + ' ' + value);
-            assert.equal(color(frame, 300 + 7 + 23 * 0.21, 119 + row * 89), value === null ? '#2a0057' : wanted, key + ' ' + value);
+            assert.ok(inked(frame, wanted, 116 - 52 * row, 88 + row * 89) > 150, key + ' ' + value);
+            assert.equal(color(frame, 392 - 52 * row + 9 + 23 * 0.587, 119 + row * 89), value === null ? '#2a0057' : wanted, key + ' ' + value);
         }
     }
 });
@@ -269,7 +287,7 @@ test('PP HEAT rows are blue while cold, green when ready and red when hot', () =
 test('PP HEAT gauges fill 15 degrees Fahrenheit a slat from 60', () => {
     const lit = value => {
         const frame = drawWidget({ view: 'ppheat', oil: (value - 32) / 1.8 });
-        return Array.from({ length: 14 }, (_, i) => color(frame, 300 + 20.1 * i + 7.5 + 23 * 0.21, 119) === '#2a0057' ? '.' : 'X').join('');
+        return Array.from({ length: 14 }, (_, i) => color(frame, 392 + 24 * i + 9 + 23 * 0.587, 119) === '#2a0057' ? '.' : 'X').join('');
     };
     assert.equal(lit(60), '.'.repeat(14));
     assert.equal(lit(210), 'X'.repeat(10) + '....');
@@ -292,7 +310,7 @@ test('PP KNOCK bars hang from the top to five degrees and turn red from three', 
         const frame = drawWidget({ view: 'ppknock', cylinders: [0, angle, 0, 0, 0, 0] });
         const seen = {};
         for (let y = 148; y < 252; y++) {
-            const c = color(frame, 30 + 93 + 35 + (254 - y) * 0.12, y);
+            const c = color(frame, 40 + 115 + 36 + (254 - y) * 0.587, y);
             seen[c] = (seen[c] || 0) + 1;
         }
         return seen;
@@ -304,8 +322,8 @@ test('PP KNOCK bars hang from the top to five degrees and turn red from three', 
     assert.ok(Math.abs(depth(-3)['#ff0020'] - 63) <= 2);
     assert.equal(depth(-12)['#ff0020'], 104);
     const frame = drawWidget({ view: 'ppknock', cylinders: [-3, 0, 0, 0, 0, 0], worst: -3 });
-    assert.ok(inked(frame, '#ff0020', 50, 82) > 300 && inked(frame, '#ff0020', 374, 368) > 300);
-    assert.equal(inked(drawWidget({ view: 'ppknock', worst: -2.9 }), '#ff0020', 374, 368), 0);
+    assert.ok(inked(frame, '#ff0020', 132, 82) > 300 && inked(frame, '#ff0020', 404, 368) > 300);
+    assert.equal(inked(drawWidget({ view: 'ppknock', worst: -2.9 }), '#ff0020', 404, 368), 0);
 });
 
 const PULL = { view: 'pppull', pull: { peak: 26.8 / PSI, from: 3104, to: 6951, retard: -1.5, railDrop: -140.4, lambda: 0.841, intakeRise: 12.2 } };
@@ -315,7 +333,7 @@ test('PP PULL sums up the last pull', t => {
         'lean', '0.84', 'IAT', '+22°'].sort());
     assert.deepEqual(texts(t, { view: 'pppull', pull: { peak: 1, from: null, to: 5000, retard: null, railDrop: 0, lambda: null, intakeRise: 0 } }),
         ['Last pull', '14.5', 'psi', 'peak', '—', 'avg', '—', 'psi', '0', 'lean', '—', 'IAT', '+0°'].sort());
-    assert.ok(inked(drawWidget({ view: 'pppull', pull: { retard: -3 } }), '#ff0020', 24, 314) > 100);
+    assert.ok(inked(drawWidget({ view: 'pppull', pull: { retard: -3 } }), '#ff0020', 64, 314) > 100);
 });
 
 test('PP PULL says when there has been no pull instead of showing dashes', t => {
@@ -346,7 +364,6 @@ test('the four newer widgets keep every text apart at its widest, in both langua
         const calls = observeText(t, { view, language, ...WIDEST[view] });
         t.mock.restoreAll();
         for (const c of calls) {
-            assert.ok(c.left >= 14 && c.right <= 592, language + ' ' + view + ' ' + c.text + ' ' + c.left + '-' + c.right);
             assert.ok(c.size >= 18, language + ' ' + view + ' ' + c.text + ' size ' + c.size);
         }
         for (const line of LINES[view]) for (let i = 0; i + 2 < line.length; i += 2) {
@@ -357,10 +374,33 @@ test('the four newer widgets keep every text apart at its widest, in both langua
             assert.ok(lean(a) <= b.left - line[i + 1] + 5, [language, view, a.text, lean(a), b.text, b.left].join(' '));
         }
         const line = view === 'pppull' ? 301 : 357;
-        for (const x of [40, 300, 560]) assert.equal(color(drawWidget({ view, ...WIDEST[view] }), x, line), '#8c00ff');
+        for (const x of [42, 300, 615]) assert.equal(color(drawWidget({ view, ...WIDEST[view] }), x, line), '#8c00ff');
     }
     const heat = observeText(t, { view: 'ppheat', ...WIDEST.ppheat }).filter(c => ['302', '284', '-40', '°'].includes(c.text));
-    assert.ok(heat.length === 6 && heat.every(c => lean(c) <= 300), 'temperatures stay left of their gauges');
+    assert.ok(heat.length === 6 && heat.every(c => lean(c) <= 392 - 52 * Math.round((c.baseline - 144) / 89)), 'temperatures stay left of their gauges');
+});
+
+const inside = (values) => {
+    const frame = drawWidget(values), name = JSON.stringify(values);
+    let left = WIDGET_WIDTH, right = WIDGET_WIDTH;
+    for (let y = 0; y < WIDGET_HEIGHT; y++) for (let x = 0; x < WIDGET_WIDTH; x++) {
+        if (frame[(y * WIDGET_WIDTH + x) * 4 + 3] < 40) continue;
+        left = Math.min(left, x - panelLeft(y));
+        right = Math.min(right, panelRight(y) - x - 1);
+    }
+    assert.ok(left >= 8 && right >= 8, name + ' clears the panel by ' + left.toFixed(1) + ' and ' + right.toFixed(1));
+};
+
+test('every widget stays inside the slanted BMW panel, at its widest and without readings', () => {
+    const widest = { ...WIDEST,
+        ppdata: { map: 4, preBoost: 2.8, peak: 2.8, retard: -48, ethanol: 100, intake: 120, heat: 100 },
+        ppfuel: { rail: 5076, railTarget: 5080, lambda: 16.23, lambdaTarget: 1.27, lowPsi: 145, ethanol: 100 } };
+    for (const language of ['en', 'es']) for (const view of Object.keys(widest)) {
+        inside({ view, language, ...widest[view] });
+        inside({ view, language });
+        inside({ view, language, status: 'Waiting for TASU' });
+    }
+    for (const map of [1, 2, 3, 4]) inside({ ...PULLING, language: 'es', map, mapChanged: true });
 });
 
 test('every widget repaints for what it shows and for nothing else', () => {

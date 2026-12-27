@@ -25,8 +25,8 @@ test('Companion offers only the selectable PP widget, draws on selection, caps r
     assert.equal(c.frames.length,0);
     c.emit('target','ppdata','shown');
     widget.update({preBoost: 1});
-    assert.deepEqual([c.layers[1].w,c.layers[1].h,c.frames[0].ref],[600,440,2]);
-    assert.equal(c.frames[0].bytes.length,600*440*4);
+    assert.deepEqual([c.layers[1].w,c.layers[1].h,c.frames[0].ref],[820,440,2]);
+    assert.equal(c.frames[0].bytes.length,820*440*4);
     widget.update({preBoost: 2});
     assert.equal(c.frames.length,1);
     time = 250;
@@ -104,7 +104,7 @@ test('All eight original images render centered and return immediately to gauges
     t.after(() => { art.close(); layer.close(); });
     layer.offer();
     c.emit('target', 'ppdata', 'shown');
-    const output = Buffer.alloc(600 * 440 * 4);
+    const output = Buffer.alloc(820 * 440 * 4);
     for (let i = 0; i < 8; i++) {
         await art.load(i);
         const picture = art.picture(i);
@@ -112,13 +112,13 @@ test('All eight original images render centered and return immediately to gauges
         const frame = c.frames[i];
         let offset = 0;
         for (const r of frame.rects || [{y:0,h:440}]) {
-            const end = offset + r.h * 2400;
-            frame.bytes.copy(output, r.y * 2400, offset, end);
+            const end = offset + r.h * 3280;
+            frame.bytes.copy(output, r.y * 3280, offset, end);
             offset = end;
         }
         const expected = Buffer.alloc(output.length);
         for (let y = 0; y < 384; y++)
-            picture.data.copy(expected, ((28 + y) * 600 + 108) * 4, y * 1536, (y+1)*1536);
+            picture.data.copy(expected, ((28 + y) * 820 + 188) * 4, y * 1536, (y+1)*1536);
         assert.ok(output.equals(expected));
     }
     layer.update({preBoost: 1});
@@ -166,7 +166,7 @@ test('Six widgets hold one full picture between them, whichever is shown', () =>
         if (i) c.emit('target', WIDGET_VIEWS[i - 1], 'parked');
         layer.update({ view: name });
         const pixels = c.held().map(l => l.w * l.h);
-        assert.equal(pixels.filter(size => size === 600 * 440).length, 1, name);
+        assert.equal(pixels.filter(size => size === 820 * 440).length, 1, name);
         assert.equal(c.held().length, 7);
     }
     layer.close();

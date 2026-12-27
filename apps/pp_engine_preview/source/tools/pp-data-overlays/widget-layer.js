@@ -2,13 +2,14 @@
 
 // PP Widgets owns the selectable cluster widgets, independent of center-screen focus.
 // cluster-render shares 16 MB of pixel memory between all its clients and counts a full
-// widget as 2.1 MB. Each widget keeps a tiny empty layer, which lists it in the cluster's
+// widget as 2.9 MB. Each widget keeps a tiny empty layer, which lists it in the cluster's
 // menu. Only the visible widget also has a full layer.
 const { Canvas } = require('../../package/renderer/kit/canvas');
 const { WIDGET_VIEWS } = require('../../package/data/widget-views');
-const W = 600, H = 440;
+// The picture spans BMW's angled panel, so it starts left of the panel's straight middle.
+const W = 820, H = 440;
 const ENTRY = { klass: 'content', prewarm: 1, remember: 1, x: 820, y: 220, w: 2, h: 2, fps: 1 };
-const PICTURE = { klass: 'content', x: 820, y: 220, w: W, h: H, fps: 30 };
+const PICTURE = { klass: 'content', x: 740, y: 220, w: W, h: H, fps: 30 };
 
 function connect() {
     const { ClusterRender } = require('/var/opt/cluster-render/current/cluster_render_client.js');
@@ -139,7 +140,7 @@ function createWidget(open = connect, draw = (data, canvas) => require('../../pa
                 canvas.d.fill(0);
                 pixels = Buffer.from(canvas.d.buffer);
                 for (let y = 0; y < 384; y++) {
-                    picture.data.copy(pixels, ((28 + y) * W + 108) * 4, y * 1536, (y + 1) * 1536);
+                    picture.data.copy(pixels, ((28 + y) * W + 188) * 4, y * 1536, (y + 1) * 1536);
                 }
             } else pixels = draw(data, canvas);
             if (!send(client, ref, previous, pixels)) throw new Error('Widget pixels rejected');
