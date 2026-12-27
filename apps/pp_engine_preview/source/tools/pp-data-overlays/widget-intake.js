@@ -40,7 +40,7 @@ function createIntake(config, native, clock = Date.now, invoke = fn => fn()) {
     // OBD PID 0C on this same queue. Never infer RPM from an app snapshot.
     const speed = { service: 1, id: 0x0c, due: 0, failures: 0 };
     let missingSince, fallbackAt, fallbackRpm, stoppedEngine = false;
-    let freshRpm = false;
+    let freshRpm = false, outside;
     let issue;
     const warned = new Set();
     function report(reason) {
@@ -203,6 +203,14 @@ function createIntake(config, native, clock = Date.now, invoke = fn => fn()) {
             item.failures = 0;
             item.due = request.at + item.interval - EARLY_MS;
         });
+        setImmediate(proceed);
+    }
+    /** Ask for the next reading as soon as the last one is in, without waiting for the owner's tick. */
+    function proceed() {
+        const now = clock();
+        if (pending || waiting || now < next || !mayRequest(now)) return;
+        const entry = choose(now, outside);
+        if (entry) poll(entry);
     }
     // TASU replies are selective. Subscribe on the same offered proxy used
     // for requests, and discard callbacks from a retired subscription.
@@ -304,6 +312,8 @@ function createIntake(config, native, clock = Date.now, invoke = fn => fn()) {
                 next = clock() + 5000;
             }
         } finally { pending = false; }
+        // The reply can land before the call itself returns.
+        if (request && !waiting) setImmediate(proceed);
     }
     return {
         setView(name) {
@@ -326,6 +336,7 @@ function createIntake(config, native, clock = Date.now, invoke = fn => fn()) {
         },
         sample(data) {
             const now = clock();
+            outside = data.outside;
             // A missing tick pauses new requests. Keep the last replies through brief
             // scheduling gaps, but clear them immediately on a reported engine stop.
             if (!leased(now)) return;

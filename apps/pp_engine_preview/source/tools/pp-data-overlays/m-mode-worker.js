@@ -11,6 +11,8 @@ const REQUEST_CODES = Object.freeze({ road: 1, sport: 2 });
 const PRESS_MS = 500;
 const CALL_MS = 450;
 const PULSE_REARM_MS = 1000;
+// A provider reports what is already selected right after a wake or subscription.
+const SELECTION_QUIET_MS = 2000;
 const INIT_RETRY_MS = 750;
 const HEARTBEAT_MS = 2000;
 const BASELINE_RETRY_MS = 5000;
@@ -256,6 +258,7 @@ function createModeWorker(database, native, emit, options = {}) {
     let lastPanel = null;
     let panelPress = null;
     let beforePanelAt = null;
+    let quietSince = clock();
     let retrySetupRead = false;
     let lastPulse = -Infinity;
     let lastTick = clock();
@@ -334,6 +337,7 @@ function createModeWorker(database, native, emit, options = {}) {
         lastPanel = panelPress = beforePanelAt = null;
         pressReleased = null;
         lastPulse = -Infinity;
+        quietSince = clock();
         const endpoint = endpoints.get(DRIVE);
         if (endpoint) {
             endpoint.connection++;
@@ -361,6 +365,12 @@ function createModeWorker(database, native, emit, options = {}) {
         return Number.isFinite(at) && now >= at && now - at <= PANEL_PULSE_MS;
     }
 
+    // Without any panel report since the wake, a selection that comes this late is new, not left over.
+    // It still needs the physical press beside it before it requests a mode.
+    function silentSinceWake(now) {
+        return lastPanel === null && now - quietSince >= SELECTION_QUIET_MS;
+    }
+
     function modeReport(mode, initial) {
         const old = snapshot.get('mode');
         if (!mode || (initial && old)) return;
@@ -370,6 +380,8 @@ function createModeWorker(database, native, emit, options = {}) {
 
     function panelReport(first, code, initial) {
         const mode = first >= 1 && first <= 6 ? driverMode(Math.ceil(first / 2)) : null;
+        const known = snapshot.get('mode');
+        const firstPress = !initial && silentSinceWake(clock()) && (!known || known.mode === mode);
         // The mode and M-button panel belong to one report. Resolve the mode first.
         modeReport(mode, initial);
         const previous = lastPanel;
@@ -386,7 +398,7 @@ function createModeWorker(database, native, emit, options = {}) {
             beforePanelAt = null;
             return;
         }
-        const afterNeutral = !initial && ready && previous === 0 && event.active && mode !== null;
+        const afterNeutral = !initial && ready && (previous === 0 || firstPress) && event.active && mode !== null;
         if (afterNeutral) {
             const now = clock();
             const leading = recent(beforePanelAt, now);
@@ -420,7 +432,7 @@ function createModeWorker(database, native, emit, options = {}) {
         const setup = snapshot.get('setup');
         if (panelPress && recent(panelPress.afterNeutralAt, now)) {
             send(Object.assign({ type: 'pulse' }, panelPress));
-        } else if (lastPanel === 0 && snapshot.has('mode') && (!setup || setup.type === 'panel')) {
+        } else if (((lastPanel === 0 && snapshot.has('mode')) || silentSinceWake(now)) && (!setup || setup.type === 'panel')) {
             // The two notifiers can arrive in either order. This marker alone identifies no button.
             beforePanelAt = now;
             send({ type: 'pulse', beforePanelAt });
@@ -549,6 +561,7 @@ function createModeWorker(database, native, emit, options = {}) {
                     } })));
                     accepted = true;
                     subscribed[field] = signal;
+                    if (field === 'controlDisplayMSystems') quietSince = clock();
                     if (initial !== undefined) receive(initial, true);
                 } catch (error) { /* Retry rejected registrations on this offer. */ }
             }

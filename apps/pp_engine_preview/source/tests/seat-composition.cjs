@@ -83,7 +83,7 @@ test('first hot frame and a reoffered seat paint their whole strip over any trim
 });
 
 for (const side of ['driver', 'passenger']) {
-    test(side + ' follows all five taps across live trim changes with a frame in flight', t => {
+    test(side + ' follows full heat, Off and every menu level across live trim changes with a frame in flight', t => {
         t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 100000 });
         const key = side + '.heat';
         const requests = [];
@@ -127,18 +127,26 @@ for (const side of ['driver', 'passenger']) {
         if (renderer.waiting) renderer.ack();
         check(0);
         checkTransparent();
-        for (const [index, next] of [1, 2, 3, 4, 0].entries()) {
+        // One tap for full heat, one for Off. Levels between come from BMW's climate menu.
+        let level = 0;
+        for (const [next, tapped] of [[4, true], [0, true], [1, false], [0, true], [2, false], [0, true], [3, false], [0, true]]) {
             advance(2); // Hold the last known-state keepalive in flight across confirmation.
             const before = renderer.frames.length;
-            renderer.emit('touch', 'down', 84, 55);
-            renderer.emit('touch', 'up', 84, 55);
-            assert.equal(requests.length, index + 1);
-            assert.equal(requests[index].expected.level, index);
-            confirm(next, requests[index].id);
+            let id;
+            if (tapped) {
+                const sent = requests.length;
+                renderer.emit('touch', 'down', 84, 55);
+                renderer.emit('touch', 'up', 84, 55);
+                assert.equal(requests.length, sent + 1);
+                assert.equal(requests[sent].expected.level, level);
+                id = requests[sent].id;
+            }
+            confirm(next, id);
+            level = next;
             assert.equal(renderer.frames.length, before);
             renderer.ack();
             assert.equal(renderer.frames.length, before + 1);
-            check(next, true); // The fifth tap leaves the plain strip up while Off settles.
+            check(next, true); // Off leaves the plain strip up while it settles.
             renderer.ack();
             advance(2);
             assert.equal(renderer.frames.length, before + 2, 'a settled level must be presented again');

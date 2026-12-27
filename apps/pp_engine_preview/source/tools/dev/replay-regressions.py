@@ -18,7 +18,7 @@ SUITES = {
         "performance-widget.cjs", "cluster-widget.cjs", "widget-worker.cjs", "widget-settings.cjs",
     ),
     "pp-data-overlays": (
-        "seat-led-strip.cjs", "seat-climate.cjs", "seat-fourth-tap.cjs", "seat-draw-commands.cjs",
+        "seat-led-strip.cjs", "seat-climate.cjs", "seat-full-heat.cjs", "seat-draw-commands.cjs",
         "seat-alpha.cjs", "seat-composition.cjs", "seat-iterio-ownership.cjs",
         "overlay-strip-recovery.cjs", "overlays-service-start.cjs", "seat-climate-worker.cjs",
         "m-mode.cjs", "m-mode-worker.cjs", "m-mode-transport.cjs", "overlay-worker-lifecycle.cjs",

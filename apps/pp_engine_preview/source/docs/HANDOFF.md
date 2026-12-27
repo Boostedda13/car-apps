@@ -4,20 +4,22 @@ Start with the [next-session prompt](NEXT-SESSION.md) and [workflow](WORKFLOW.md
 
 ## Open car checks
 
-Standalone cluster data passed on the G87 on 2026-12-26 with 0.2.69. The PP DATA to PP FUEL switch started a new reader, which decoded a DME measurement 1.6 seconds later. Nothing newer has run on the car.
+Standalone cluster data passed on the G87 on 2026-12-26 with 0.2.69. The PP DATA to PP FUEL switch started a new reader, which decoded a DME measurement 1.6 seconds later. 0.2.72 was installed on 2026-12-26.
 
 | Check | What to look for |
 | --- | --- |
 | Widget speed with PP DATA open | Before 0.2.70, ignition and retard refreshed every 2.9 to 6.4 seconds in simulation because page reads crowded them out. Since then 0.6 to 1.0 seconds in the same simulation. 0.2.71 also skips page reads the car already publishes, which frees about a fifth of the Engine page's requests. |
-| DME reply time | Never measured. It decides whether the 125 ms gap between reads can shrink. Measure it before raising the pace. |
-| New requests, 0.2.72 | The [read test](WIDGET-REQUESTS.md) tries every new group, the 44-byte MHD read and the six-cylinder timing read. Compare the map tag with MHD while switching maps. |
-| Six widgets, 0.2.72 | After the head unit restart all enabled widgets are listed and can be picked. Hidden ones keep only a 2 by 2 placeholder layer, and one full picture moves to the widget on screen, so the cluster's 16 MB pixel memory holds. Whether the cluster keeps offering a widget with only a placeholder is unproven on the car. If it does not, choose fewer widgets. |
+| DME reply time | Measured on 2026-12-26: 3.5 replies a second in one run and 4.5 in a second run, one request at a time. [Numbers](WIDGET-REQUESTS.md#read-test-on-the-g87-2026-12-26). Shortening the 125 ms gap will not help. |
+| New requests, 0.2.72 | All answered in the read test. Still compare the map tag with MHD while switching maps, and the timing block under load. |
+| Six widgets, 0.2.72 | After the head unit restart all enabled widgets are listed and can be picked. Hidden ones keep only a 2 by 2 placeholder layer, and one full picture moves to the widget on screen, so the cluster's 16 MB pixel memory holds. On 2026-12-26 the G87 offered all six with placeholders, and its log shows each of them selected and shown. |
 | PP DASH button, 0.2.72 | At x 141 to 221, right of the heated wheel button, full bar height. Check that it clears BMW's seat ventilation and temperature controls. |
+| One-tap seat heat, 0.2.73 | Off to full on one tap, any level to Off on the next, on both seats. The owner asked for no steps between. Checked offline only. |
 | Ethanol on an MHD flex fuel car | The widget should match the E content MHD shows on the cluster. |
-| First M1 press after the Overlays service starts | Not fixed. See below. |
+| First M1 press after a long sleep, 0.2.73 | SPORT should appear on the first press. Fixed for the leading suspect, which was never confirmed on the car. See below. |
+| Boost speed, 0.2.73 | PP DATA should refresh boost about 2.5 to 3.2 times a second, up from 1.5 to 2.4 in the same simulation. The car accepted the larger groups in the read test, but the new reader has not run there. A map change can take 2 seconds to show. |
 | Maps and back, leaving PP DATA, a ten-minute soak, sleep/wake, M Mode after sleep | Data returns without opening PP DATA. |
 
-**First M1 press.** The owner sees SPORT only on the second activation. In a capture every press worked, with both button signals 1 ms apart. `statusMConfigurationMDrive` never answers its getter on this car. Offline, a press delivered more than 250 ms late or a failed first command gives the same symptom. The service logs which one happened, at most 100 lines per start. Read them after the first press with `journalctl -u pp-data-overlays.service -b --no-pager | grep 'M Mode'`. Failed commands are deliberately not retried.
+**First M1 press.** The owner sees SPORT only on the second activation. The owner says it happens after a long sleep, not after a restart or fresh install. On 0.2.72 the first press after a restart was confirmed in the same second. Leading suspect, not proven on the car: waking clears the known button state, so when BMW sends nothing before the first press, that press is taken as the starting state. The journal then says `M1 was already selected, used as the starting state`. The controller did this offline until 0.2.73. Now a first report that comes at least 2 seconds after the wake or subscription counts as a press when BMW's physical button signal arrives within 250 ms of it. A report soon after the wake, or without that signal, is still a starting state and never requests a mode. In a capture every press worked, with both button signals 1 ms apart. `statusMConfigurationMDrive` never answers its getter on this car. Offline, a press delivered more than 250 ms late or a failed first command gives the same symptom. The service logs which one happened, at most 100 lines per start. Read them after the first press with `journalctl -u pp-data-overlays.service -b --no-pager | grep 'M Mode'`. Failed commands are deliberately not retried.
 
 **Ethanol source.** MHD takes ethanol from a CAN sensor, so BMW's 550D may not follow it. Both readers fetch one byte in percent at `0xB00060D2` with service 23, `Ethanol Content (CAN)`. The address comes from the MHD 5.42 logger definitions in the owner's `MHD_DISASEMBLY` repo (`RamSources.java`) and is identical for all nine listed 5C64 version 14 programs. The read is sent only after F101 reports that software. `0xB00060C2` is `Ethanol Content (Active)`, which MHD can hold or replace. A value of 0 or above 100, a refusal or other software falls back to 550D, then OBD 52. The Details page still shows only the BMW reading. A 63 reply names no address, so the app's map and ethanol reads share one late reply window.
 
@@ -53,10 +55,10 @@ If readings are missing, the last reader line present shows how far startup got.
 
 | Published component | Responsibility |
 | --- | --- |
-| PP DATA `pp_engine_preview` 0.2.72 | Head-unit app, settings and foreground diagnostic queue |
-| `pp-data-overlays` 0.1.42 | Climate strip, widget registration and foreground relay |
-| `pp-data-widgets` 0.1.5 | Standalone rendering, switch state, shift preferences and reader supervision |
-| `pp-data-diagnostics` 0.1.5 | On-demand read-only child process for a selected widget |
+| PP DATA `pp_engine_preview` 0.2.73 | Head-unit app, settings and foreground diagnostic queue |
+| `pp-data-overlays` 0.1.43 | Climate strip, widget registration and foreground relay |
+| `pp-data-widgets` 0.1.6 | Standalone rendering, switch state, shift preferences and reader supervision |
+| `pp-data-diagnostics` 0.1.6 | On-demand read-only child process for a selected widget |
 
 Give the owner the full source URL **https://github.com/Boostedda13/PP-ID8-APPS/tree/main**. The Store installs all three tools with PP DATA. For the cluster check Robert’s cluster-render 0.11.0 or newer and follow any Store restart notice. Check actual installed versions after restart.
 
@@ -103,7 +105,7 @@ The original PP.Tuned Review Studio PNG lives in Boostedda13/pp_data_log_review_
 
 ## Verification
 
-Follow the [release checks](WORKFLOW.md#tests-and-local-screen-preview) on every runtime change. Exercise real local sockets, toggle persistence, disconnects, stale heartbeats, foreground handoff and both widgets. The 0.2.72 build passed 511 source JavaScript cases, 504 extracted-package cases and the Python checks on Linux with Node 24. The four packages also passed syntax, the socket test and a real reader start with a 3.5-second generator stall on Node 8.17. On Windows run the suite in a Linux container from an LF checkout, because it needs Unix sockets, file owners and modes. The [isolated package test](../tools/dev/verify-widget-package.cjs) uses a real local socket but supplies a fake worker, reader channel, intake and renderer. It invokes the reader loop directly. `tests/widget-live.cjs` forks the real reader against `tests/support/bmw-reader-fakes.cjs`. Neither can verify the installed child path, the BMW native proxy, actual RPM or ECU replies. Add regression coverage for the first observed failure and repeat the parked checks before closing the issue.
+Follow the [release checks](WORKFLOW.md#tests-and-local-screen-preview) on every runtime change. Exercise real local sockets, toggle persistence, disconnects, stale heartbeats, foreground handoff and both widgets. The 0.2.73 build passed 524 source JavaScript cases, 516 extracted-package cases and the Python checks on Linux with Node 24. The four packages also passed syntax, the socket test and a real reader start with a 3.5-second generator stall on Node 8.17. On Windows run the suite in a Linux container from an LF checkout, because it needs Unix sockets, file owners and modes. The [isolated package test](../tools/dev/verify-widget-package.cjs) uses a real local socket but supplies a fake worker, reader channel, intake and renderer. It invokes the reader loop directly. `tests/widget-live.cjs` forks the real reader against `tests/support/bmw-reader-fakes.cjs`. Neither can verify the installed child path, the BMW native proxy, actual RPM or ECU replies. Add regression coverage for the first observed failure and repeat the parked checks before closing the issue.
 
 ## Heated-seat release status
 

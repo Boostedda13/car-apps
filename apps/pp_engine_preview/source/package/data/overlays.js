@@ -13,7 +13,6 @@ const MAX_REPLY = 512 * 1024;
 const TARGET_PAGE = PREVIEW_LIMIT - 4;
 const SHIFT_RENDERERS = ['off', 'missing', 'connecting', 'connected', 'disconnected'];
 const SHIFT_LAYERS = ['hidden', 'waiting', 'shown', 'suspended', 'stalled', 'error', 'factory'];
-const ITERIO_SEAT_RESULTS = ['IterioDev seat buttons hidden', 'No active IterioDev seat buttons', 'IterioDev Overlays is not running'];
 const M_MODES = ['road', 'sport', 'track'];
 const M_CAPABILITIES = ['checking', 'unavailable', 'shared', 'split'];
 const M_STATUS = ['ready', 'checking', 'unavailable', 'unchanged', 'requested', 'use-factory-track', 'request-failed'];
@@ -121,7 +120,6 @@ class Overlays {
 
     resetPicker() {
         this.panel = 'settings';
-        this.iterioSeatResult = '';
         this.slot = 0;
         this.page = 0;
         this.query = '';
@@ -270,11 +268,7 @@ class Overlays {
                 this.targets = [];
                 this.icons = null;
             }
-            if (this.pending === 'hide-iterio-seat-buttons' && update !== true) {
-                if (ITERIO_SEAT_RESULTS.includes(this.notice)) this.iterioSeatResult = this.notice;
-                else this.error = 'Could not confirm IterioDev seat button settings';
-                this.clearPending();
-            } else if (this.pending === 'state' && update !== true) {
+            if (this.pending === 'state' && update !== true) {
                 if (this.expectedCount !== null && this.expectedCount !== state.count) {
                     this.error = this.notice || 'Shortcut count could not be confirmed';
                 }
@@ -299,7 +293,6 @@ class Overlays {
         this.expectedCount = message.op === 'count' ? message.count : null;
         this.error = '';
         this.notice = '';
-        this.iterioSeatResult = '';
         this.waitFor(response);
         this.socket.write(JSON.stringify(message) + '\n');
         return true;
@@ -387,9 +380,7 @@ class Overlays {
         if (!this.current || this.pending) return;
         const [, command, a, b] = id.split(':');
         const number = Number(a);
-        if (command === 'hide-iterio-seat-buttons' && this.panel === 'settings') {
-            this.send({ op: command }, command);
-        } else if (command === 'shift' && this.panel === 'settings') {
+        if (command === 'shift' && this.panel === 'settings') {
             this.changeShift(a, b);
         } else if (command === 'm-mode' && this.panel === 'settings') {
             this.changeMMode(a, b);
@@ -454,7 +445,6 @@ class Overlays {
         view.navigation = state.navigation === 'ready' || state.navigation === 'unavailable' ? state.navigation : '';
         view.render = caption(state.render);
         view.notice = this.error || this.notice;
-        view.iterioSeatResult = this.iterioSeatResult || '';
         view.slots = state.slots.map((slot) => ({
             title: caption(slot.title), icon: caption(slot.iconName),
             missing: slot.missing === true, empty: slot.empty === true,

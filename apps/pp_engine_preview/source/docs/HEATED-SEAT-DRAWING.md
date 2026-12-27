@@ -2,7 +2,7 @@
 
 ## Still open on the car
 
-The owner reported a red bar across the LEDs. On 2026-12-11 **Hide IterioDev seat buttons** answered `IterioDev Overlays is not running`, so that tool was not the source on this car. Whether the painted strip removed the bar has not been confirmed. No offline check shows what the head unit composes. If the bar is still there, start from a photo of the screen. The dark painted strip has not been accepted by the owner as a look either.
+The owner reported a red bar across the LEDs. On 2026-12-11 the companion reported `IterioDev Overlays is not running`, so that tool was not the source on this car. Whether the painted strip removed the bar has not been confirmed. No offline check shows what the head unit composes. If the bar is still there, start from a photo of the screen. The dark painted strip has not been accepted by the owner as a look either.
 
 ## Current seat output
 
@@ -16,7 +16,7 @@ Each supported seat has a 120 × 120 px surface on the 2880 × 960 center screen
 | Off, while that seat’s heat request is with the car, and for 3.2 to 4.0 seconds after an accepted seat tap or a confirmed change of level | The plain `#010408` strip with no face. It goes up with the first frame the display accepts after the tap or the report. A request stays open until the car answers or seven seconds pass. The timed hold ends on the strip’s 800 ms timer. |
 | Off, settled | Nothing. All 960 strip pixels have zero alpha. |
 
-Taps one through four add one red face each on a four-level seat. The fifth tap removes them all once the car confirms Off. A seat with three levels has three faces and switches Off on the fourth tap. Heat changed from the climate menu follows the same states from the moment its report is drawn. A wake discards a timed hold. The hold belongs to the seat: a surface replaced after a silent renderer carries it on, and so does a seat the car takes away and offers again.
+One tap on a seat that is Off asks for its top level. A tap at any level asks for Off. The faces change once the car confirms, all in one step. Levels between come from BMW’s climate menu. A seat with three levels has three faces. Heat changed from the climate menu follows the same states from the moment its report is drawn. A wake discards a timed hold. The hold belongs to the seat: a surface replaced after a silent renderer carries it on, and so does a seat the car takes away and offers again.
 
 ## Who can draw at a seat
 
@@ -51,4 +51,4 @@ Compose every frame over a full-length red line under the seat, on light, dark a
 
 `node tools/dev/seat-composition.cjs ITERIO_TOOL_DIR` runs the real IterioDev Overlays service in its demo mode and checks that PP’s request removes its two seat buttons and nothing else.
 
-On the parked vehicle, first read the service journal for the line about IterioDev: `is not running`, `are already off` or `switched off IterioDev seat buttons`. It is written 15 seconds or more after the service starts, once a PP seat button is on the screen. A wake writes nothing new unless the finding changed or a button was switched off again, so read back to the last start. Only the journal tells whether that tool’s seat buttons had been on. **Settings → Overlays → Hide IterioDev seat buttons** reports what it finds when it is pressed: once the check has switched them off, it answers `No active IterioDev seat buttons`. Then cycle each side through all five taps on bright and dark screens. Check that no red shows between or beside the LEDs at any level, on the fifth tap, or in the seconds after it. Note how the dark strip looks against the dash and whether anything appears once the plain strip clears. The native-renderer replay uses simulated vehicle status and cannot show what the head unit composes on this particular car.
+On the parked vehicle, first read the service journal for the line about IterioDev: `is not running`, `are already off` or `switched off IterioDev seat buttons`. It is written 15 seconds or more after the service starts, once a PP seat button is on the screen. A wake writes nothing new unless the finding changed or a button was switched off again, so read back to the last start. Only the journal tells whether that tool’s seat buttons had been on. Then tap each side on and off, on bright and dark screens, and set each lower level from BMW’s climate menu. Check that no red shows between or beside the LEDs at any level, on the tap to Off, or in the seconds after it. Note how the dark strip looks against the dash and whether anything appears once the plain strip clears. The native-renderer replay uses simulated vehicle status and cannot show what the head unit composes on this particular car.

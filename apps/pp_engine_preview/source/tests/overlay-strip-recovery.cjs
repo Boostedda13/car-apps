@@ -247,20 +247,18 @@ test('fast taps on two seat sockets can finish out of order without consuming a 
 });
 
 for (const side of ['driver', 'passenger']) {
-    test(side + ' fourth tap keeps four separate LEDs over a red line on the first and settled full-heat frames', (t) => {
+    test(side + ' full heat from the climate menu keeps four separate LEDs over a red line on the first and settled full-heat frames', (t) => {
         const key = side + '.heat';
         const worker = Object.assign(new EventEmitter(), { connected: true, kill() {} });
-        const requests = [];
-        worker.send = (message, done) => { requests.push(message); done(); };
         const manager = createClimate(snapshot => run.strip.replace(0, [], snapshot), () => worker);
-        const run = fixture(true, 0, key => manager.tap(key));
+        const run = fixture(true, 0);
         const icons = makeIcons({ [key]: Buffer.alloc(SIZE * SIZE, 255) });
         const trim = new Canvas(120, 120).gradientRect(0, 0, 120, 120, [[0, '#202a37'], [1, '#384553']]);
         t.after(() => { manager.close(); run.strip.close(); dropIcons(icons); });
         manager.start();
         run.strip.setHeatIcons(icons);
-        function confirm(level, done) {
-            worker.emit('message', { snapshot: { [key]: { level, max: 4 } }, revisions: { [key]: level }, done });
+        function confirm(level) {
+            worker.emit('message', { snapshot: { [key]: { level, max: 4 } }, revisions: { [key]: level } });
         }
         confirm(3);
         const [seat] = run.clients;
@@ -275,13 +273,10 @@ for (const side of ['driver', 'passenger']) {
         checkPresented(3, 1);
         const three = seat.words.slice();
         seat.ack();
-        seat.emit('touch', 'down', 84, 55);
         assert.equal(seat.frames, 1);
-        seat.emit('touch', 'up', 84, 55);
-        assert.deepEqual(requests.map(request => request.expected), [{ level: 3, max: 4 }]);
         run.advance(2); // A repeat of level three is in flight when four is confirmed.
         assert.deepEqual(seat.words, three);
-        confirm(4, requests[0].id);
+        confirm(4);
         assert.equal(seat.frames, 2);
         assert.deepEqual(seat.words, three);
         seat.ack();

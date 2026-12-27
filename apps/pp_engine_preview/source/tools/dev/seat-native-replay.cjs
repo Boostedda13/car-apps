@@ -113,6 +113,7 @@ async function record(companion, renderer, directory, icons) {
         confirm();
         await new Promise(resolve => setImmediate(resolve));
         advance(20);
+        // This stand-in car answers one level at a time, so every level is drawn.
         for (const level of [1, 2, 3, 4, 0]) {
             for (const [side, key] of seats.entries()) {
                 const before = requests.length;

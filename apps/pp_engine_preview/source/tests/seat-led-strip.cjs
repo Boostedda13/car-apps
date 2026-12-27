@@ -101,31 +101,39 @@ function parkedCar(t, side, max = 4) {
 }
 
 for (const [side, origin] of [['driver', 864], ['passenger', 2486]]) {
-    test(side + ' seat lights one more LED per tap and none after the fifth while a red line is held underneath', t => {
+    test(side + ' seat lights every LED on one tap and none on the next while a red line is held underneath', t => {
         const car = parkedCar(t, side);
         const { display, requests } = car;
         car.report(0);
         car.see('Off before any tap', 0, false, false);
         assert.deepEqual(display.box, { x: origin, y: 840, w: 120, h: 120, scale: 1 });
 
-        for (const level of [1, 2, 3, 4]) {
+        for (const level of [1, 2, 3]) {
+            car.report(level); // Chosen in BMW's climate menu.
+            car.see('level ' + level + ' from the climate menu', level, true, true);
             display.tap();
-            assert.equal(requests.length, level, 'tap ' + level + ' reaches the car');
-            assert.deepEqual(requests.at(-1).expected, { level: level - 1, max: 4 });
-            // A second tool's line can be there as soon as the seat is touched.
-            car.see('tap ' + level + ' before the car answers', level - 1, true, true);
-            car.report(level, requests.at(-1).id);
-            car.see('tap ' + level + ' confirmed', level, true, true);
-            car.wait(1600);
-            car.see('level ' + level + ' settled', level, true, true);
+            assert.equal(requests.length, level, 'the tap at level ' + level + ' reaches the car');
+            assert.deepEqual(requests.at(-1).expected, { level, max: 4 });
+            car.see('tap at level ' + level + ' before the car answers', level, true, true);
+            car.report(0, requests.at(-1).id);
+            car.see('level ' + level + ' turned off', 0, true, true);
         }
+
+        display.tap();
+        assert.deepEqual(requests.at(-1).expected, { level: 0, max: 4 });
+        // A second tool's line can be there as soon as the seat is touched.
+        car.see('tap for full heat before the car answers', 0, true, true);
+        car.report(4, requests.at(-1).id);
+        car.see('full heat confirmed', 4, true, true);
+        car.wait(1600);
+        car.see('full heat settled', 4, true, true);
 
         display.tap();
         assert.equal(requests.length, 5);
         assert.deepEqual(requests.at(-1).expected, { level: 4, max: 4 });
-        car.see('fifth tap before the car answers', 4, true, true);
+        car.see('tap for Off before the car answers', 4, true, true);
         car.report(0, requests.at(-1).id);
-        car.see('fifth tap confirmed', 0, true, true);
+        car.see('Off confirmed', 0, true, true);
         car.wait(2400); // The line under the seat is still there.
         car.see('Off with the line still underneath', 0, true, true);
         car.wait(2400);
@@ -143,17 +151,21 @@ test('a seat with three heat levels has three LEDs and the fourth position stays
     const car = parkedCar(t, 'driver', 3);
     car.report(0);
     car.see('Off', 0, false, false);
-    for (const level of [1, 2, 3]) {
-        car.display.tap();
-        car.see('tap ' + level + ' before the car answers', level - 1, true, true);
-        car.report(level, car.requests.at(-1).id);
+    for (const level of [1, 2]) {
+        car.report(level);
         car.see(level + ' of three', level, true, true);
     }
+    car.report(0);
+    car.see('Off from the climate menu', 0, true, true);
+    car.display.tap();
+    car.see('tap for full heat before the car answers', 0, true, true);
+    car.report(3, car.requests.at(-1).id);
+    car.see('three of three', 3, true, true);
     car.display.tap();
     assert.deepEqual(car.requests.at(-1).expected, { level: 3, max: 3 });
-    car.see('fourth tap before the car answers', 3, true, true);
+    car.see('tap for Off before the car answers', 3, true, true);
     car.report(0, car.requests.at(-1).id);
-    car.see('fourth tap switches a three-level seat Off', 0, true, true);
+    car.see('Off confirmed', 0, true, true);
 });
 
 test('a tap the car never answers keeps the strip painted until the request is given up', t => {

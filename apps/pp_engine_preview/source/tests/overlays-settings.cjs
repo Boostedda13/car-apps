@@ -255,36 +255,11 @@ test('Overlays overview, native focus and shortcut pickers in English and Spanis
     assert(!render().has('overlay:slot:0'));
     deliver({ state: state(4) });
     assert.strictEqual(overlays.view().busy, false);
-    const hideAction = 'hide-iterio-seat-buttons';
-    const stateWithHeat = state(4);
-    const requestCount = requests.length;
-    deliver({ update: true, state: stateWithHeat });
-    assert.strictEqual(requests.length, requestCount, 'receiving seat state must not change another tool');
-    for (const language of ['en', 'es']) {
-        const name = translator(language)('Hide IterioDev seat buttons');
-        checkOverview(language, [name], []);
-    }
-    selectByKnob(hideAction);
-    assert.deepStrictEqual(requests.pop(), { op: hideAction });
-    deliver({ update: true, state: stateWithHeat });
-    assert(overlays.view().busy);
-    assert(!render().has('overlay:' + hideAction), 'a pending operation must not be sent twice');
-    const failure = 'Could not confirm IterioDev seat button settings';
-    deliver({ error: failure });
-    deliver({ update: true, state: stateWithHeat });
-    for (const language of ['en', 'es']) checkOverview(language, [translator(language)(failure)], []);
-    for (const notice of ['IterioDev seat buttons hidden', 'No active IterioDev seat buttons', 'IterioDev Overlays is not running']) {
-        tap(hideAction);
-        assert.deepStrictEqual(requests.pop(), { op: hideAction });
-        deliver({ state: { ...stateWithHeat, notice } });
-        deliver({ update: true, state: stateWithHeat });
-        for (const language of ['en', 'es']) checkOverview(language, [translator(language)(notice)], []);
-    }
     checkOverview('en', ['Shortcuts', 'M Mode', 'Shift lights', 'Lights start at', 'All flash at', 'Head-up display',
         'Signal source', 'Cluster renderer', '4500 rpm', '6500 rpm', 'Link to M1 / M2', 'Start in SPORT',
         'M1 on', 'M2 on', 'M1 / M2 off', 'M1 active · SPORT',
         'SPORT can change driver assistance. Select TRACK in BMW M Mode.'],
-        ['Climate', 'Driver seat heat', 'Passenger seat heat', 'Steering wheel heat', 'Widget diagnostics']);
+        ['Climate', 'Driver seat heat', 'Passenger seat heat', 'Steering wheel heat', 'Widget diagnostics', 'Hide IterioDev seat buttons']);
     checkOverview('es', ['Accesos directos', 'Modo M', 'Luces de cambio', 'Encender luces a', 'Parpadear todas a',
         'Pantalla frontal', 'Fuente de la señal', 'Renderizador del cuadro', 'Vincular a M1 / M2',
         'Iniciar en SPORT', 'M1 activado', 'M2 activado', 'M1 / M2 desactivados', 'M1 activo · SPORT',

@@ -102,7 +102,7 @@ function assertSeatFrame(client, level, background, max = 4, painted = level > 0
     assert.deepEqual(rgb(layered, SEAT_WIDTH + 1, 103), rgb(background, SEAT_WIDTH + 1, 103));
 }
 
-test('each confirmed tap lights one more 24 px block on the seat strip, and a settled Off draws nothing in it', () => {
+test('each confirmed level lights that many 24 px blocks on the seat strip, and a settled Off draws nothing in it', () => {
     const worker = new EventEmitter();
     const requests = [];
     worker.connected = true;
@@ -149,12 +149,18 @@ test('each confirmed tap lights one more 24 px block on the seat strip, and a se
                 if (max < 4) {
                     status[key] = { level: 0, max };
                     confirm(status);
-                    // The fifth tap of the cycle before is still settling: only the plain strip shows.
+                    // The Off before is still settling: only the plain strip shows.
                     assertSeatFrame(client, 0, trim, max, true);
                 }
-                const cycle = Array.from({ length: max }, (_, i) => i + 1).concat(0);
-                if (max === 4) cycle.unshift(0); // Turn off the initial full-heat state.
-                for (const level of cycle) {
+                const cycle = [[0, max], [max, 0]];
+                if (max === 4) cycle.unshift([4, 0]); // Turn off the initial full-heat state.
+                for (let level = 1; level < max; level++) cycle.push([level, 0]);
+                for (const [from, level] of cycle) {
+                    if (status[key].level !== from) {
+                        status[key] = { level: from, max }; // Chosen in BMW's climate menu.
+                        confirm(status);
+                        assertSeatFrame(client, from, trim, max, true);
+                    }
                     const previous = status[key];
                     client.touch(84, 55);
                     assert.equal(requests.length, 1);

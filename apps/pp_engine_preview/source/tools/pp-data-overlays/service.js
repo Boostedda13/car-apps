@@ -31,17 +31,8 @@ const APP_START_SETTLE_MS = 2000;
 const APP_SWITCH_SETTLE_MS = 300;
 const HEAT_KEYS = ['driver.heat', 'passenger.heat', 'driver.wheel'];
 const ICON_RETRY_MS = 5000;
-// The Settings page waits four seconds for an answer. Its request to the other overlay tool may
-// take 2.5 of them, and no more than is left of 3.5 from its arrival. A check running in front of it gets one.
+// How long a check waits for the other overlay tool.
 const SEAT_CHECK_MS = 1000;
-const SEAT_REQUEST_MS = 2500;
-const SEAT_REPLY_MS = 3500;
-
-// Milliseconds as timers count them. Setting the car's clock does not move them.
-function monotonic() {
-    const [seconds, nanos] = process.hrtime();
-    return seconds * 1000 + nanos / 1000000;
-}
 
 function createPreviewQueue(load, send) {
     let request = null;
@@ -408,20 +399,6 @@ async function run() {
         controller.climate(supported);
     }
 
-    // One request at a time reaches the other overlay tool. A request nobody waits for any more is not
-    // sent, and one with a time to answer by gets what is left of it when its turn comes.
-    let seatWork = Promise.resolve();
-    function hideSeats(keys, isReady, timeoutMs, answerBy = Infinity) {
-        const work = seatWork.then(() => {
-            if (!keys.some(isReady)) return { present: false, changed: [] };
-            const limit = Math.min(timeoutMs, answerBy - monotonic());
-            if (!(limit > 0)) throw new Error('IterioDev Overlays did not confirm seat setup');
-            return hideIterioSeatButtons(keys, { isReady, timeoutMs: limit });
-        });
-        seatWork = work.catch(() => {});
-        return work;
-    }
-
     // This service draws its own seat buttons. A second tool drawing the same seats puts its
     // level line under or over these LEDs, so its button stays off wherever one of these is on the screen.
     const onScreen = (key) => !stopping && !!strip && strip.shown(key);
@@ -456,7 +433,7 @@ async function run() {
             return shown;
         };
         try {
-            const result = await hideSeats(keys, stillShown, SEAT_CHECK_MS);
+            const result = await hideIterioSeatButtons(keys, { isReady: stillShown, timeoutMs: SEAT_CHECK_MS });
             if (result.changed.length) {
                 switchedOff(result.changed);
                 guardNote = 'IterioDev seat buttons are already off';
@@ -529,20 +506,6 @@ async function run() {
         controller.status('connecting');
     }
 
-    async function hideSeatButtons(isCurrent) {
-        try {
-            const result = await hideSeats(SEATS, isCurrent, SEAT_REQUEST_MS, monotonic() + SEAT_REPLY_MS);
-            let notice = 'IterioDev seat buttons hidden';
-            if (!result.present) notice = 'IterioDev Overlays is not running';
-            else if (!result.changed.length) notice = 'No active IterioDev seat buttons';
-            else switchedOff(result.changed);
-            return { state: Object.assign(controller.view(), { notice }) };
-        } catch (error) {
-            if (!stopping) console.warn('PP DATA IterioDev seat buttons:', error.message);
-            return { error: 'Could not confirm IterioDev seat button settings' };
-        }
-    }
-
     const server = net.createServer((client) => {
         if (!owner || clients.size >= 2 || stopping) { client.destroy(); return; }
         const authorizedUid = owner;
@@ -573,11 +536,6 @@ async function run() {
                     if (Object.keys(message).length !== 1) { send(client, { error: 'Unexpected settings recovery arguments' }); return; }
                     const settingsRecovery = await recoverDisplaySettings(authorizedUid);
                     if (!stopping && owner === authorizedUid) send(client, { settingsRecovery });
-                } else if (message && message.op === 'hide-iterio-seat-buttons') {
-                    if (Object.keys(message).length !== 1) { send(client, { error: 'Unexpected seat button arguments' }); return; }
-                    const isCurrent = () => !stopping && !client.destroyed && owner === authorizedUid;
-                    const reply = await hideSeatButtons(isCurrent);
-                    if (isCurrent()) send(client, reply);
                 } else send(client, await controller.command(message));
             }
             catch (error) { send(client, { error: 'Overlays request failed' }); }

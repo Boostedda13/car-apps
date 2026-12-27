@@ -165,8 +165,8 @@ function drawOverlays(canvas, view, targets, t) {
 
     const overview = panel === 'settings';
     const status = busy ? (view.applyingCount ? 'Applying shortcut count' : 'Waiting for PP DATA Overlays') :
-        view.notice || view.iterioSeatResult || RENDER_STATUS[view.render] || (view.navigation === 'unavailable' ? 'Shortcut navigation unavailable' : '');
-    const healthy = !status || status === 'Shortcut saved' || status === view.iterioSeatResult;
+        view.notice || RENDER_STATUS[view.render] || (view.navigation === 'unavailable' ? 'Shortcut navigation unavailable' : '');
+    const healthy = !status || status === 'Shortcut saved';
     text(status || 'PP DATA Overlays connected', 2478, 178, overview ? 1160 : 1480, SIZE.compact,
         healthy ? METRIC_COLORS.coolant : THRESHOLD_COLORS.warn, RIGHT_VALUE);
 
@@ -200,7 +200,6 @@ function drawOverlays(canvas, view, targets, t) {
     const slotRows = Math.max(sides[0].length, sides[1].length);
     const footer = TOP + 220 + slotRows * 62;
     if (overview) {
-        button('hide-iterio-seat-buttons', 'Hide IterioDev seat buttons', 630, 141, 650, { enabled: !busy });
         button('reset-ask', 'Reset shortcuts', bodyX, footer, afterLabel('Reset shortcuts', 0, SIZE.compact) + 18, { enabled: !busy });
         if (view.shortcutCount) wrap('Hold a shortcut on the strip to save the current screen.', bodyX, footer + 94, INNER_W, SIZE.compact);
         const ui = { text, button, wrap, afterLabel, labelGroup, divider, targets, canvas };

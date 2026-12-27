@@ -145,41 +145,6 @@ test('an error before the Settings handshake can recover on the next connection'
     }
 });
 
-test('an explicit IterioDev seat preference waits for its own reply and is never replayed on reconnect', (t) => {
-    t.mock.timers.enable({ apis: ['setTimeout'] });
-    const { overlays, sockets, deliver } = fixture();
-    const state = { count: 0, slots: [{}, {}, {}, {}] };
-    const command = 'hide-iterio-seat-buttons';
-    try {
-        overlays.enter();
-        deliver({ state });
-        assert.deepEqual(sockets[0].requests, []);
-        overlays.action('overlay:' + command);
-        assert.deepEqual(sockets[0].requests, [{ op: command }]);
-        const notice = 'IterioDev seat buttons hidden';
-        deliver({ update: true, state: { ...state, notice } });
-        assert.equal(overlays.view().busy, true);
-        assert.equal(overlays.view().iterioSeatResult, '');
-        t.mock.timers.tick(4000);
-        assert.equal(overlays.view().status, 'PP DATA Overlays did not respond');
-        assert.equal(sockets[0].destroyed, true);
-        t.mock.timers.tick(1000);
-        overlays.resume();
-        deliver({ state });
-        assert.deepEqual(sockets[1].requests, []);
-        sockets[0].emit('data', JSON.stringify({ state: { ...state, notice } }) + '\n');
-        assert.equal(overlays.view().iterioSeatResult, '');
-        overlays.action('overlay:' + command);
-        deliver({ state: { ...state, notice } });
-        deliver({ update: true, state });
-        assert.equal(overlays.view().iterioSeatResult, notice);
-        assert.equal(overlays.view().busy, false);
-        assert.deepEqual(sockets[1].requests, [{ op: command }]);
-    } finally {
-        overlays.leave();
-    }
-});
-
 test('reconnecting during picker loading allows a fresh destination and icon request', (t) => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     const { overlays, sockets, fail, deliver, ready } = fixture();

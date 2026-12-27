@@ -15,7 +15,7 @@ function requestFor(message, id, key = DRIVER) {
 }
 
 for (const backend of [MASTER, LEGACY]) {
-    test(`${backend.split('.').pop()} confirms each seat heat step through four and wraps to off`, { timeout: 5000 }, async (t) => {
+    test(`${backend.split('.').pop()} turns seat heat fully on with one tap and off with the next`, { timeout: 5000 }, async (t) => {
         const master = backend === MASTER;
         const status = master ? 'statusSeatClimateHeating' : 'statusAURAPerso';
         const setter = master ? 'requestSeatClimateSeatHeating' : 'operationAURAPerso';
@@ -86,13 +86,19 @@ for (const backend of [MASTER, LEGACY]) {
 
         await worker.start();
         assert.deepEqual(displayed[DRIVER], { level: 0, max: 4 });
-        for (const [index, level] of [1, 2, 3, 4, 0].entries()) {
+        for (const [index, level] of [4, 0, 4, 0].entries()) {
             const accepted = press(index + 1);
-            if (level === 4) assert.equal(await press(6), false, 'a second pending tap is rejected');
+            if (!index) assert.equal(await press(6), false, 'a second pending tap is rejected');
             assert.equal(await accepted, true);
             assert.deepEqual(displayed[DRIVER], { level, max: 4 });
         }
-        assert.deepEqual(writes, [1, 2, 3, 4, 0]);
+        assert.deepEqual(writes, [4, 0, 4, 0]);
+        for (const partial of [1, 2, 3]) {
+            publishLevel(partial); // Chosen in BMW's climate menu.
+            assert.equal(await press(10 + partial), true);
+            assert.deepEqual(displayed[DRIVER], { level: 0, max: 4 }, 'any heat turns off with one tap');
+        }
+        assert.deepEqual(writes.slice(4), [0, 0, 0]);
         availability(false);
         assert.equal(displayed[DRIVER], null);
         publishLevel(4);
@@ -190,7 +196,7 @@ test('legacy AUTO event-only subscriptions recover on startup and after a wake',
     worker.enqueue({ id: 3, key: DRIVER, expected: { level: 2, max: 4 }, at: Date.now(), revision: latest().revisions[DRIVER] });
     await until(() => done(3));
     assert.equal(done(3).success, true);
-    assert.deepEqual(writes, [3]);
+    assert.deepEqual(writes, [0]);
 
     // BMW applies the write without notifying. The replacement proxy's first subscription is silent.
     echo = false;
@@ -200,7 +206,7 @@ test('legacy AUTO event-only subscriptions recover on startup and after a wake',
     assert.equal(done(4).success, false);
     assert.equal(latest().snapshot[DRIVER], null, 'drop the unconfirmed event-only cache');
     await until(() => latest().snapshot[DRIVER]?.level === 4);
-    assert.deepEqual(writes, [3, 4], 'recovery observes the applied setting without replaying the command');
+    assert.deepEqual(writes, [0, 4], 'recovery observes the applied setting without replaying the command');
     assert.equal(connections.length, 4);
 
     silentSubscriptions = 10;
@@ -229,7 +235,7 @@ test('a pending seat command confirms from a second read after a delayed provide
     const proxy = {
         init() {}, subscribeToAvailability(listener) { listener(true); },
         subscribe({ name, onReceive }) { onReceive(name === status ? level(0) : availability); },
-        getValue(name) { assert.equal(name, status); return level(++reads === 1 ? 0 : 1); },
+        getValue(name) { assert.equal(name, status); return level(++reads === 1 ? 0 : 4); },
         callMethod(name) { assert.equal(name, request); writes++; return { accepted: 'IS_ACCEPTED' }; },
     };
     const worker = createNativeClimate({ [MASTER]: config }, { [MASTER]: spec }, { buildProxy: () => proxy },
@@ -330,11 +336,11 @@ test('a seat advertised by ClimateMaster waits for its own fresh level through p
     const first = master();
     first.offer(true);
     assert.equal(latest().snapshot[DRIVER].level, 1, 'a silent Master has not claimed the native Climate seat');
-    assert.equal(latest().snapshot[psg].level, 2);
+    assert.equal(latest().snapshot[psg].level, 0);
     advertise(1);
     await until(() => first.subscribed('statusAvailableSeatClimate'));
     assert.equal(latest().snapshot[DRIVER], null, 'the claimed seat waits for a Master intensity');
-    assert.equal(latest().snapshot[psg].level, 2, 'an unclaimed native seat keeps its live provider');
+    assert.equal(latest().snapshot[psg].level, 0, 'an unclaimed native seat keeps its live provider');
     advertise(1, 2);
     assert.equal(latest().snapshot[psg], null, 'advertised passenger heat needs a Master intensity');
     heat(2, 1);
@@ -380,7 +386,7 @@ test('a seat advertised by ClimateMaster waits for its own fresh level through p
     await until(() => latest().snapshot[DRIVER]?.level === 4);
     assert.ok(await tap(6, DRIVER));
     assert.ok(await tap(7, psg));
-    assert.deepEqual(writes, [[LEGACY, 2, 2], [MASTER, 1, 0], [MASTER, 2, 0]]);
+    assert.deepEqual(writes, [[LEGACY, 2, 0], [MASTER, 1, 0], [MASTER, 2, 0]]);
 });
 
 test('a replacement worker preserves known Master ownership without restoring old levels', async t => {
@@ -388,7 +394,7 @@ test('a replacement worker preserves known Master ownership without restoring ol
     assert.equal(latest().snapshot[DRIVER], null);
     assert.equal(await tap(1, DRIVER), false);
     assert.ok(await tap(2, 'passenger.heat'));
-    assert.deepEqual(writes, [[LEGACY, 2, 2]]);
+    assert.deepEqual(writes, [[LEGACY, 2, 0]]);
 });
 
 test('a delayed level read cannot revive a seat that lost and regained Master availability', async t => {

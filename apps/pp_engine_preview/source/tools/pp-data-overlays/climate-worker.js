@@ -551,7 +551,10 @@ function createNativeClimate(configs, specs, native, notify, timed, loadConfig, 
 
     async function tap(work) {
         const { route, epoch } = work;
-        const level = route.part.level >= route.part.max ? 0 : route.part.level + 1;
+        const { level: now, max } = route.part;
+        // One tap turns a seat fully on. With any heat on, one tap turns it off. The wheel steps through its levels.
+        const next = work.key === 'driver.wheel' ? now + 1 : now ? 0 : max;
+        const level = next > max ? 0 : next;
         let baseline;
         try {
             const response = await timed(() => {

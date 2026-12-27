@@ -254,101 +254,6 @@ test('the companion serves Settings while its renderer client is missing and rep
     assert.deepEqual(released, ['driver glyph', 'wheel glyph', 'passenger glyph']);
 });
 
-test('the Settings socket hides only the two IterioDev seat buttons on an explicit request', { timeout: 10000 }, async t => {
-    const folder = mkdtempSync(path.join(tmpdir(), 'pp-seat-buttons-'));
-    t.after(() => rmSync(folder, { recursive: true, force: true }));
-    const ppSocket = path.join(folder, 'pp.sock');
-    const iterioSocket = path.join(folder, 'iterio.sock');
-    const keys = ['driver.heat', 'passenger.heat'];
-    const calls = [];
-    const inputs = [];
-    const proc = serviceProcess();
-    const config = load('./config');
-    const succeeded = (...args) => args.pop()();
-    const { hideIterioSeatButtons } = load('./iterio-seats');
-    let server, reportHeat;
-    const dependencies = {
-        net: { createServer(handler) {
-            server = net.createServer(handler);
-            const listen = server.listen.bind(server);
-            server.listen = (_, ready) => listen(ppSocket, ready);
-            return server;
-        } },
-        fs: { chmod: succeeded, chown: succeeded, unlink: (_, cb) => require('node:fs').unlink(ppSocket, cb) },
-        './config': { ...config, load: async file => { inputs.push(file); return config.defaults(); },
-            registryUid: async () => 12227, installedApps: async () => [] },
-        './navigation': () => ({ close() {} }),
-        './m-mode-transport': () => ({ start() {}, close() {}, request() {} }),
-        './app-icons': { createAppIcons: () => ({ replace() { return []; }, close() {} }) },
-        './oe-icons': { scan: async (_, closing, offered, found) => { for (const key of offered) found(key, key); },
-            makeIcons: glyphs => glyphs, dropIcons() {} },
-        './climate': changed => { reportHeat = changed; return { start() {}, close() {} }; },
-        '/var/opt/mgu-render/current/mgu_render_client.js': { RenderClient: class {} },
-        './strip': { startStrip: () => ({ shown: () => false, setHeatIcons() {}, setAppIcons() {}, replace() {}, close() {} }) },
-        './iterio-seats': { hideIterioSeatButtons: (requested, options) => {
-            calls.push(Array.from(requested));
-            return hideIterioSeatButtons(requested, { ...options, socketPath: iterioSocket });
-        } },
-    };
-    const start = serviceEntry({ process: proc, module: { exports: {} }, console, setTimeout, clearTimeout,
-        setInterval, clearInterval, require: id => dependencies[id] || load(id) });
-    await start();
-    t.after(async () => {
-        const ended = new Promise(resolve => server.once('close', resolve));
-        proc.emit('SIGTERM');
-        await ended;
-    });
-    const socket = net.createConnection(ppSocket);
-    const lines = createInterface({ input: socket })[Symbol.asyncIterator]();
-    async function reply() {
-        for (;;) {
-            const { value, done } = await lines.next();
-            assert.equal(done, false);
-            const msg = JSON.parse(value);
-            if (!msg.update) return msg;
-        }
-    }
-    async function command(extra) {
-        socket.write(JSON.stringify({ op: 'hide-iterio-seat-buttons', ...extra }) + '\n');
-        return reply();
-    }
-    assert.ok((await reply()).state);
-    reportHeat(Object.fromEntries(keys.map(key => [key, { level: 2, max: 4 }])));
-    await new Promise(setImmediate);
-    assert.deepEqual(inputs, ['/var/opt/pp-data-overlays/settings.json']);
-    assert.deepEqual(calls, [], 'the other tool keeps its seat buttons while this one has none on screen');
-    assert.deepEqual(await command({ key: 'driver.wheel' }), { error: 'Unexpected seat button arguments' });
-    assert.deepEqual(calls, []);
-    assert.equal((await command()).state.notice, 'IterioDev Overlays is not running');
-    assert.deepEqual(calls, [keys]);
-
-    const requests = [];
-    const snapshot = { slots: [{}, {}, {}, {}], car: { seats: { driver: { heat: true }, passenger: { heat: true } } },
-        settings: { seats: true, show: { [keys[0]]: 'on', [keys[1]]: 'auto', 'driver.wheel': 'on' } } };
-    let rejectRequest = false;
-    const iterio = net.createServer(peer => {
-        const respond = () => peer.write(JSON.stringify({ state: snapshot }) + '\n');
-        respond();
-        createInterface({ input: peer }).on('line', line => {
-            const request = JSON.parse(line);
-            requests.push(request);
-            if (rejectRequest) return peer.end();
-            if (request.op === 'set') Object.assign(snapshot.settings.show, request.settings.show);
-            respond();
-        });
-    });
-    await new Promise(resolve => iterio.listen(iterioSocket, resolve));
-    try {
-        assert.equal((await command()).state.notice, 'IterioDev seat buttons hidden');
-        assert.equal((await command()).state.notice, 'No active IterioDev seat buttons');
-        assert.deepEqual(requests, [{ op: 'get' }, { op: 'set', settings: { show: {
-            'driver.heat': 'off', 'passenger.heat': 'off' } } }, { op: 'get' }]);
-        assert.equal(snapshot.settings.show['driver.wheel'], 'on');
-        rejectRequest = true;
-        assert.deepEqual(await command(), { error: 'Could not confirm IterioDev seat button settings' });
-    } finally { await new Promise(resolve => iterio.close(resolve)); }
-});
-
 test('the service tells the strip whether a seat tap was sent to the car', async () => {
     const config = load('./config');
     const proc = serviceProcess();
@@ -408,7 +313,6 @@ test('the service tells the strip whether a seat tap was sent to the car', async
 });
 
 const SEAT_KEYS = ['driver.heat', 'passenger.heat'];
-const PRESS = '{"op":"hide-iterio-seat-buttons"}\n';
 
 async function until(condition, message) {
     const end = process.hrtime.bigint() + 5000000000n;
@@ -640,57 +544,6 @@ test('a failing seat button check is reported once and tried again', async () =>
     } finally { service.stop(); }
 });
 
-test('the Settings button waits for a running seat button check instead of failing', async () => {
-    const [driver, passenger] = SEAT_KEYS;
-    let release;
-    const held = new Promise(resolve => { release = resolve; });
-    const service = guardedService(async () => {
-        await held;
-        return { present: true, changed: [] };
-    });
-    await service.start();
-    await service.settle();
-    try {
-        const client = service.settings();
-        assert.ok(!client.destroyed);
-        service.reportHeat({ [driver]: { level: 1, max: 4 } });
-        service.show(driver);
-        await service.settle();
-        assert.equal(service.asked.length, 1, 'the automatic check is under way');
-        client.emit('data', '{"op":"hide-iterio-seat-buttons"}\n');
-        await service.settle();
-        assert.equal(service.asked.length, 1, 'the request from Settings waits its turn');
-        release();
-        await service.settle();
-        assert.equal(service.most, 1, 'the other tool is never asked twice at once');
-        assert.deepEqual(service.asked, [[driver], [driver, passenger]], 'the button asks for both seats, whatever is on the screen');
-        assert.equal(client.replies.at(-1).state.notice, 'No active IterioDev seat buttons');
-    } finally { service.stop(); }
-});
-
-test('a Settings request still waiting when the service stops is not sent to the other tool', async () => {
-    const [driver] = SEAT_KEYS;
-    let release;
-    const held = new Promise(resolve => { release = resolve; });
-    const service = guardedService(async () => {
-        await held;
-        return { present: true, changed: [] };
-    });
-    await service.start();
-    await service.settle();
-    try {
-        const waiting = service.settings();
-        service.show(driver);
-        await service.settle();
-        waiting.emit('data', '{"op":"hide-iterio-seat-buttons"}\n');
-        await service.settle();
-        service.stop();
-        release();
-        await service.settle();
-        assert.deepEqual(service.asked, [[driver]], 'the waiting request opens no connection');
-    } finally { service.stop(); }
-});
-
 test('seat buttons that appear in the same strip tick are checked in one request', async () => {
     const [driver, passenger] = SEAT_KEYS;
     const service = guardedService(async keys => ({ present: true, changed: keys }));
@@ -721,33 +574,7 @@ test('however often a check is called for while one runs, one more follows it', 
         assert.deepEqual(service.asked, [[driver]]);
         release();
         await service.settle();
-        assert.deepEqual(service.asked, [[driver], [driver, passenger]], 'the checks called for meanwhile do not queue up in front of a Settings request');
-    } finally { service.stop(); }
-});
-
-test('a check waiting its turn still covers the seat that stayed when the other one left', async () => {
-    const [driver, passenger] = SEAT_KEYS;
-    let release;
-    const held = new Promise(resolve => { release = resolve; });
-    let calls = 0;
-    const service = guardedService(async (keys, options) => {
-        if (!calls++) await held;
-        // As the real module: a button is switched off only for a seat that is still wanted.
-        return { present: true, changed: keys.filter(options.isReady) };
-    });
-    await service.start();
-    await service.settle();
-    try {
-        const client = service.settings();
-        client.emit('data', PRESS);
-        await service.settle();
-        service.show(driver, passenger); // Both seats appear while the request from Settings is with the other tool.
-        await service.settle();
-        service.hide(passenger);
-        release();
-        await service.settle();
-        assert.deepEqual(service.asked, [[driver, passenger], [driver, passenger]]);
-        assert.equal(service.journal().at(-1), 'info PP DATA Overlays switched off IterioDev seat buttons: driver.heat');
+        assert.deepEqual(service.asked, [[driver], [driver, passenger]], 'the checks called for meanwhile become one');
     } finally { service.stop(); }
 });
 
@@ -800,29 +627,6 @@ test('a check whose seat left the screen says nothing about the other tool', asy
     } finally { service.stop(); }
 });
 
-test('a check whose seat left the screen while it waited its turn says nothing about the other tool', async () => {
-    const [driver] = SEAT_KEYS;
-    let release;
-    const held = new Promise(resolve => { release = resolve; });
-    const service = guardedService(async () => {
-        await held;
-        return { present: true, changed: [] };
-    });
-    await service.start();
-    await service.settle();
-    try {
-        service.settings().emit('data', PRESS); // With the other tool, which is running.
-        await service.settle();
-        service.show(driver);
-        await service.settle();
-        service.hide(driver);
-        release();
-        await service.settle();
-        assert.equal(service.asked.length, 1, 'the check is not sent');
-        assert.deepEqual(service.journal(), [], 'a tool that was not asked is not reported as not running');
-    } finally { service.stop(); }
-});
-
 test('the check after one whose seat left the screen says what it found', async () => {
     const [driver] = SEAT_KEYS;
     let release;
@@ -848,208 +652,20 @@ test('the check after one whose seat left the screen says what it found', async 
     } finally { service.stop(); }
 });
 
-test('a switch-off from the Settings button is written to the journal too', async () => {
-    const [, passenger] = SEAT_KEYS;
-    const service = guardedService(async () => ({ present: true, changed: [passenger] })); // The other one was off already.
-    await service.start();
-    await service.settle();
-    try {
-        const client = service.settings();
-        client.emit('data', PRESS);
-        await service.settle();
-        assert.equal(client.replies.at(-1).state.notice, 'IterioDev seat buttons hidden');
-        assert.deepEqual(service.journal(), ['info PP DATA Overlays switched off IterioDev seat buttons: passenger.heat']);
-    } finally { service.stop(); }
-});
-
-test('a press on the Settings button that switches nothing off writes nothing to the journal', async () => {
-    let result = { present: false, changed: [] };
-    const service = guardedService(async () => result);
-    await service.start();
-    await service.settle();
-    try {
-        const client = service.settings();
-        client.emit('data', PRESS);
-        await service.settle();
-        assert.equal(client.replies.at(-1).state.notice, 'IterioDev Overlays is not running');
-        result = { present: true, changed: [] };
-        client.emit('data', PRESS);
-        await service.settle();
-        assert.equal(client.replies.at(-1).state.notice, 'No active IterioDev seat buttons');
-        assert.deepEqual(service.journal(), []);
-    } finally { service.stop(); }
-});
-
 test('a request to the other tool that fails after the service was stopped writes nothing to the journal', async () => {
     const [driver] = SEAT_KEYS;
-    for (const fromSettings of [false, true]) {
-        let fail;
-        const held = new Promise((resolve, reject) => { fail = reject; });
-        const service = guardedService(() => held);
-        await service.start();
-        await service.settle();
-        try {
-            if (fromSettings) service.settings().emit('data', PRESS);
-            else service.show(driver);
-            await service.settle();
-            assert.equal(service.asked.length, 1, 'the request is with the other tool');
-            service.stop();
-            fail(new Error('IterioDev Overlays did not confirm seat setup'));
-            await service.settle();
-            assert.deepEqual(service.journal(), []);
-        } finally { service.stop(); }
-    }
-});
-
-test('a request from a Settings page that was left is not sent while the service keeps running', async () => {
-    const [driver] = SEAT_KEYS;
-    let release;
-    const held = new Promise(resolve => { release = resolve; });
-    const service = guardedService(async () => {
-        await held;
-        return { present: true, changed: [] };
-    });
+    let fail;
+    const held = new Promise((resolve, reject) => { fail = reject; });
+    const service = guardedService(() => held);
     await service.start();
-    await service.settle();
-    try {
-        const gone = service.settings();
-        service.show(driver);
-        await service.settle();
-        gone.emit('data', PRESS);
-        await service.settle();
-        gone.destroy(); // Settings was left while its request waited behind the check.
-        release();
-        await service.settle();
-        assert.deepEqual(service.asked, [[driver]]);
-    } finally { service.stop(); }
-});
-
-test('a Settings request made during a check is answered inside the four seconds the app waits', async t => {
-    const [driver] = SEAT_KEYS;
-    const tool = await otherTool(t); // Frozen: it accepts the connection and never says anything.
-    t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
-    const { hideIterioSeatButtons } = load('./iterio-seats');
-    const service = guardedService((keys, options) => hideIterioSeatButtons(keys, { ...options, socketPath: tool.socketPath }));
-    await service.start();
-    await service.settle();
-    try {
-        const client = service.settings();
-        service.show(driver);
-        await until(() => tool.peers.length === 1, 'the automatic check reaches the other tool');
-        client.emit('data', PRESS); // Pressed just as the check began.
-        await service.settle();
-        t.mock.timers.tick(1000);
-        await until(() => tool.peers.length === 2, 'one second after the press the check has been given up and the request is on its way');
-        t.mock.timers.tick(2400);
-        await service.settle();
-        assert.ok(!client.replies.some(reply => reply.error), 'the request itself keeps its full 2.5 s');
-        t.mock.timers.tick(100);
-        await until(() => client.replies.some(reply => reply.error), 'the request is answered 3.5 s after the press');
-        assert.deepEqual(client.replies.at(-1), { error: 'Could not confirm IterioDev seat button settings' });
-        assert.ok(!client.destroyed, 'Settings stays connected');
-    } finally { service.stop(); }
-});
-
-test('a Settings request behind another one is still answered inside the four seconds the app waits', async t => {
-    const tool = await otherTool(t); // Frozen.
-    t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
-    const { hideIterioSeatButtons } = load('./iterio-seats');
-    const service = guardedService((keys, options) => hideIterioSeatButtons(keys, { ...options, socketPath: tool.socketPath }));
-    await service.start();
-    await service.settle();
-    try {
-        const first = service.settings();
-        first.emit('data', PRESS);
-        await until(() => tool.peers.length === 1, 'the first request reaches the other tool');
-        t.mock.timers.tick(300);
-        first.destroy(); // The Settings page is left with its request under way,
-        t.mock.timers.tick(300);
-        const second = service.settings(); // opened again, and the button is pressed once more.
-        second.emit('data', PRESS);
-        await service.settle();
-        t.mock.timers.tick(1900);
-        await until(() => tool.peers.length === 2, 'the first request has run out and the second is on its way');
-        t.mock.timers.tick(1500);
-        await service.settle();
-        assert.ok(!second.replies.some(reply => reply.error), 'it gets what is left of its 3.5 s');
-        t.mock.timers.tick(100);
-        await until(() => second.replies.some(reply => reply.error), 'the second press is answered 3.5 s after it was made');
-        assert.deepEqual(second.replies.at(-1), { error: 'Could not confirm IterioDev seat button settings' });
-        assert.ok(!second.destroyed, 'Settings stays connected');
-    } finally { service.stop(); }
-});
-
-// Two Settings pages press the button together. The first request is with the other tool until the test lets it go.
-async function twoPresses(t) {
-    let release;
-    const held = new Promise(resolve => { release = resolve; });
-    const limits = [];
-    t.mock.timers.enable({ apis: ['Date'] });
-    const service = guardedService(async (keys, options) => {
-        limits.push(options.timeoutMs);
-        if (limits.length === 1) await held;
-        return { present: true, changed: [] };
-    });
-    await service.start();
-    await service.settle();
-    const first = service.settings();
-    const second = service.settings();
-    first.emit('data', PRESS);
-    second.emit('data', PRESS);
-    await service.settle();
-    assert.deepEqual(limits, [2500], 'the second request waits behind the first');
-    return { service, second, limits, release };
-}
-
-test('a Settings request whose time ran out before its turn is answered without asking the other tool', async t => {
-    const { service, second, limits, release } = await twoPresses(t);
-    try {
-        t.mock.timers.tick(3500); // Nothing is left of its 3.5 s.
-        release();
-        await service.settle();
-        assert.deepEqual(limits, [2500], 'not sent, and not with a limit of nothing either');
-        assert.deepEqual(second.replies.at(-1), { error: 'Could not confirm IterioDev seat button settings' });
-        assert.deepEqual(service.journal(), ['warn PP DATA IterioDev seat buttons: IterioDev Overlays did not confirm seat setup']);
-    } finally { service.stop(); }
-});
-
-test('a Settings request whose page was left and whose time ran out is dropped without a word', async t => {
-    const { service, second, limits, release } = await twoPresses(t);
-    try {
-        second.destroy();
-        t.mock.timers.tick(3600);
-        release();
-        await service.settle();
-        assert.deepEqual(limits, [2500]);
-        assert.deepEqual(service.journal(), [], 'nobody waits for it, so there is no failure to report');
-    } finally { service.stop(); }
-});
-
-for (const [correction, direction] of [[-2000, 'back'], [5000, 'forward']]) {
-    test('a car clock set ' + direction + ' while a Settings request waits its turn leaves it the time it had', async t => {
-        const { service, second, limits, release } = await twoPresses(t);
-        try {
-            t.mock.timers.tick(2400); // The first request ends after 2.4 s.
-            service.corrected += correction;
-            release();
-            await service.settle();
-            assert.deepEqual(limits, [2500, 1100], 'the second request gets what is left of its 3.5 s, as timers count them');
-            assert.equal(second.replies.at(-1).state.notice, 'No active IterioDev seat buttons');
-        } finally { service.stop(); }
-    });
-}
-
-test('a check that waited behind a Settings request for longer than its own limit still asks the other tool', async t => {
-    const [driver] = SEAT_KEYS;
-    const { service, limits, release } = await twoPresses(t);
     try {
         service.show(driver);
         await service.settle();
-        t.mock.timers.tick(1500);
-        release();
+        assert.equal(service.asked.length, 1, 'the request is with the other tool');
+        service.stop();
+        fail(new Error('IterioDev Overlays did not confirm seat setup'));
         await service.settle();
-        assert.deepEqual(service.asked, [SEAT_KEYS, SEAT_KEYS, [driver]]);
-        assert.equal(limits[2], 1000, 'a check has no time to answer by. It gets its full second.');
+        assert.deepEqual(service.journal(), []);
     } finally { service.stop(); }
 });
 

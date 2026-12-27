@@ -30,7 +30,7 @@ test('widget read test', options, async t => {
             assert.match(text, /Timing correction, 6 cyl +OK, cyl 1 -1\.5, cyl 2 0\.0, cyl 3 -3\.0, cyl 4 0\.5, cyl 5 0\.0, cyl 6 0\.0/);
             assert.match(text, /MHD values +OK, active ethanol 46%, CAN ethanol 46%, fuel 30 C, map 2/);
             assert.match(text, /Widget ethanol \+ map +OK, CAN ethanol 46%, map 2/);
-            assert.match(text, /Boost \+ retard +OK, boost, absolute 1300\.0 hPa, average retard -1\.5 deg/);
+            assert.match(text, /Boost, retard, air +OK, boost, absolute 1300\.0 hPa, average retard -1\.5 deg, air pressure 1010\.0 hPa/);
             assert.match(text, /PP HEAT group +OK, .*gearbox oil 78\.0 C, engine oil 96\.0 C/);
             assert.match(text, /PP BOOST group +OK, boost, absolute 1300\.0 hPa, boost target, absolute 1440\.0 hPa, wastegate 12\.5 %, average retard -1\.5 deg/);
             assert.match(text, /PP PULL fuel group +OK, rail 2900\.8 psi, rail target 3000\.8 psi, lambda x100 87\.5/);

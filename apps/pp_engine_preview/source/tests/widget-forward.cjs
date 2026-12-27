@@ -51,7 +51,7 @@ test('Selected widget requests share the app queue, and boost and retard decode 
     const {Features} = require('../package/data/features');
     const {Diagnostics} = require('../package/data/diagnostics');
     const {decodeCluster, BOOST_IDS} = require('../package/data/cluster-signals');
-    assert.deepEqual(BOOST_IDS,[0x4205,0x554c]);
+    assert.deepEqual(BOOST_IDS,[0x4205,0x554c,0x4201]);
     const diagnostics = new Diagnostics();
     const state = { page:'engine', diagnostics, uds(){} };
     const reads = () => Features.prototype.requests.call(state,Date.now());
@@ -61,14 +61,14 @@ test('Selected widget requests share the app queue, and boost and retard decode 
     assert(!reads().some(r => r.id === 0x4205));
     state.clusterTarget = 'ppdata';
     const grouped = reads().find(r => r.group);
-    diagnostics.link = { silent:()=>false, readMany:async()=>Buffer.from([98,66,5,100,0,85,76,254]) };
+    diagnostics.link = { silent:()=>false, readMany:async()=>Buffer.from([98,66,5,100,0,85,76,254,66,1,100,0]) };
     await diagnostics.poll(grouped,0,Date.now());
     const values = decodeCluster((service,id,age)=>diagnostics.reply({service,id,ecu:18},Date.now(),age));
     assert.equal(values.retard,-0.75);
     assert.equal(diagnostics.reply({service:34,id:0x4205,ecu:18},Date.now(),900).length,5);
     diagnostics.link.readMany=async()=>[127,34,49];
     await diagnostics.poll(grouped,0,Date.now());
-    assert.equal(reads().filter(r=>BOOST_IDS.includes(r.id) && !r.group).length,2);
+    assert.equal(reads().filter(r=>BOOST_IDS.includes(r.id) && !r.group).length,3);
     state.simulate=true;
     assert(!reads().some(r=>r.group || r.id === 0x4205));
 });

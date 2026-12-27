@@ -103,45 +103,44 @@ function background(t, options = {}) {
         await settle();
         return data;
     };
-    return { sample, advance, reply, calls, diag, event: data => receive(data) };
+    // Time passes without a tick of the owner.
+    const wait = async ms => { at += ms; await settle(); };
+    return { sample, advance, wait, reply, calls, diag, event: data => receive(data) };
 }
 
-// Boost and average retard answer in one reply. Retard is a single byte.
-const BOOST = [34,66,5,85,76];
+// Boost, average retard and air pressure answer in one reply. Retard is a single byte.
+const BOOST = [34,66,5,85,76,66,1];
 
 test('DME reads require fresh RPM and a live lease, match echoes and yield on app entry', async t => {
     const {sample, advance, reply, calls, diag} = background(t, {outside:20});
     sample(); diag.allow(11000); sample(0); await settle(); assert.equal(calls.length, 0);
     await advance(0);
     assert.deepEqual(calls[0], BOOST);
-    reply([98,66,5,100,0,85,76,2],24);
+    reply([98,66,5,100,0,85,76,2,66,1,100,0],24);
     reply([98,66,1,100,0]);
     reply([98,66,5,100,0]);
-    reply([98,66,5,100,0,85,76]);
-    reply([98,66,5,100,0,85,77,2]);
+    reply([98,66,5,100,0,85,76,2]);
+    reply([98,66,5,100,0,85,77,2,66,1,100,0]);
     await advance();
     assert.equal(calls.length,1);
-    reply([98,66,5,100,0,85,76,254]);
+    reply([98,66,5,100,0,85,76,254,66,1,100,0]);
     assert.equal(sample().retard,-0.75);
-    await advance();
-    assert.deepEqual(calls[1], [34,66,1]);
-    reply([98,66,1,100,0]);
     assert.equal(sample().preBoost,1);
+    await advance();
+    assert.deepEqual(calls[1], [1,15]);
+    reply([65,15,74]);
+    assert.equal(sample().intake,34);
+    assert.equal(sample().heat,14);
     await advance(110);
     assert.equal(calls.length,2);
     // The owner ticks every 125 ms. A tick that lands a little early must not wait for the next one.
     await advance(12);
     assert.deepEqual(calls[2], BOOST);
-    reply([98,66,5,100,0,85,76,254]);
-    await advance();
-    assert.deepEqual(calls[3], [1,15]);
-    reply([65,15,74]);
-    assert.equal(sample().intake,34);
-    assert.equal(sample().heat,14);
+    reply([98,66,5,100,0,85,76,254,66,1,100,0]);
     diag.allow(0);
     assert.equal(sample().heat,undefined);
     assert.equal((await advance(100)).preBoost,null);
-    assert.equal(calls.length,4);
+    assert.equal(calls.length,3);
 });
 
 test('Revoking lease before asynchronous proxy initialization finishes suppresses the request', async t => {
@@ -168,7 +167,7 @@ for (const grouped of [true,false]) test('DME boost, retard and fallback reading
         else if (ids.length > 2) {
             assert.deepEqual([34,...ids],BOOST);
             if (!grouped) { reply([127,34,49]); continue; }
-            reply([98,66,5,100,0,85,76,2]);
+            reply([98,66,5,100,0,85,76,2,66,1,100,0]);
         } else if (ids[0] === 85 && ids[1] === 13) reply([127,34,49]);
         else if (ids[0] === 85) reply([98,...ids,2]);
         else reply([98,...ids,100,0]);
@@ -178,7 +177,7 @@ for (const grouped of [true,false]) test('DME boost, retard and fallback reading
     assert.ok(seen.has('70') && seen.has('82'));
     assert.equal(sample().heat,14);
     assert.ok(sample().ethanol > 20);
-    for (const id of ['66,5','85,76']) assert.equal(seen.has(id), !grouped);
+    for (const id of ['66,5','85,76','66,1']) assert.equal(seen.has(id), !grouped);
 });
 
 test('Timed out requests release the queue and a late pressure response cannot replace another read', async t => {
@@ -208,7 +207,7 @@ test('selected boost is read four times a second while the other gauges share th
             const [service, ...ids] = calls.at(-1);
             if (service === 0x23) reply([0x7f, 0x23, 0x31]);
             else if (service === 1) reply([0x41, ids[0], 60]);
-            else if (ids.length > 2) reply([0x62, 0x42, 5, 100, 0, 0x55, 0x4c, 2]);
+            else if (ids.length > 2) reply([0x62, 0x42, 5, 100, 0, 0x55, 0x4c, 2, 0x42, 1, 100, 0]);
             else reply([0x62, ...ids, 60, ...(ids[0] === 0x55 ? [] : [0])]);
             if (ids[0] === 0x42 && ids[1] === 5) boost.push(tick);
         }
@@ -255,9 +254,9 @@ test('Fuel selection cancels engine replies, reads only fuel identifiers and kee
 test('A missed RPM tick pauses reads without erasing active data, a stopped engine clears it', async t => {
     const {advance, reply, calls, sample} = background(t);
     await advance(0);
-    reply([98,66,5,100,0,85,76,2]);
+    reply([98,66,5,100,0,85,76,2,66,1,100,0]);
     await advance();
-    reply([98,66,1,100,0]);
+    reply([65,15,74]);
     assert.equal((await advance(500,null)).preBoost,1);
     assert.equal(calls.length,2);
     assert.equal((await advance(250)).preBoost,1);
@@ -383,7 +382,7 @@ test('standalone reader qualifies missing CDS with OBD RPM and yields when nativ
     reply([65,12,13,72]);
     assert.equal((await advance(125,null)).rpm,850);
     assert.deepEqual(calls[1],BOOST);
-    reply([98,66,5,100,0,85,76,2]);
+    reply([98,66,5,100,0,85,76,2,66,1,100,0]);
     await advance(125,null);
     reply([98,66,1,100,0]);
     assert.equal((await advance(125,null)).preBoost,1);
@@ -446,12 +445,12 @@ test('standalone boost, retard and intake temperature stay populated between suc
             if (ids[0] === 15) intake++;
             reply([65,...ids,70]);
         } else if (ids.length > 2) {
-            reply([98,66,5,100,0,85,76,2]);
+            reply([98,66,5,100,0,85,76,2,66,1,100,0]);
             boost++;
         } else if (ids[0] === 66) reply([98,...ids,100,0]);
         else reply([98,...ids,1]);
     }
-    assert(boost >= 75 && intake >= 9, '20 second mock run: ' + boost + ' boost, ' + intake + ' intake');
+    assert(boost >= 75 && intake >= 5, '20 second mock run: ' + boost + ' boost, ' + intake + ' intake');
 });
 
 test('an unanswered CDS probe keeps retrying with backoff and never dispatches measurements', async t => {
@@ -1185,12 +1184,58 @@ async function viewRun(t, view, { program = 0x14, tail = [0x82, 5], values = {},
     return { data: sample(), calls };
 }
 const word = value => [value >> 8, value & 255];
+
+// Boost readings a second from a DME that takes as long to answer as the G87's did.
+async function boostRate(t, view, latency = 302, seconds = 60) {
+    const { sample, wait, reply, calls, diag } = background(t, { outside: 20 });
+    diag.setView(view);
+    let done = 0, sentAt = 0, boosts = 0, open = 0;
+    const gaps = [];
+    for (let now = 0; now < seconds * 1000; now += 5) {
+        if (now % 125 === 0) { diag.allow(10000 + now + 1000); sample(); }
+        await wait(5);
+        if (calls.length > done + open) {
+            assert.equal(open, 0, 'one request at a time');
+            open = 1;
+            if (sentAt) gaps.push(now - sentAt);
+            sentAt = now;
+        }
+        if (!open || now - sentAt < latency) continue;
+        const [service, ...data] = calls[done++];
+        open = 0;
+        if (service === 1) reply([65, data[0], 74]);
+        else if (service === 35) reply([99, ...Array(data[6]).fill(1)]);
+        else if (data[0] === 241) reply(software(0x14));
+        else {
+            const body = [98];
+            for (let j = 0; j < data.length; j += 2) {
+                const id = data[j] * 256 + data[j + 1];
+                if (id === 0x4205 && now >= 10000) boosts++;
+                body.push(data[j], data[j + 1], ...([0x554c, 0x5927, 0x4650, 0x550d].includes(id) ? [2] : [100, 0]));
+            }
+            reply(body);
+        }
+    }
+    assert.ok(Math.min(...gaps) >= 110, 'requests stay apart: ' + Math.min(...gaps));
+    return boosts / (seconds - 10);
+}
+
+test('boost refreshes at least two and a half times a second on PP DATA with the reply time of the G87', async t => {
+    const rate = await boostRate(t, 'ppdata');
+    assert.ok(rate >= 2.5, rate.toFixed(2) + ' boost readings a second');
+});
+
+test('a quick DME is still asked at most eight times a second', async t => {
+    const rate = await boostRate(t, 'ppdata', 20);
+    assert.ok(rate <= 8, rate.toFixed(2) + ' boost readings a second');
+});
+
 const has = (calls, ...ids) => calls.some(call => call.join() === [34, ...ids.flatMap(word)].join());
 
 test('PP BOOST reads target, wastegate, boost and retard in one request, or one by one', async t => {
     // 4AB0 is 0.0390625 hPa a step, so 0xD000 is 2080 hPa over 1000 of air.
     const values = { 0x4ab0: [0xd0, 0], 0x5927: [64] };
-    const group = [0x4205, 0x4ab0, 0x5927, 0x554c];
+    const group = [0x4205, 0x4ab0, 0x5927, 0x554c, 0x4201];
     for (const grouped of [true, false]) {
         const { data, calls } = await viewRun(t, 'ppboost', { values, refuse: call => !grouped && call.length > 3 });
         assert.deepEqual([data.preBoost, data.boostTarget, data.wastegate, data.retard, data.intake, data.heat],
@@ -1244,7 +1289,7 @@ test('PP PULL reads fuel beside boost, and each group falls back alone', async t
     const { data, calls } = await viewRun(t, 'pppull', { values, refuse });
     assert.deepEqual([data.preBoost, data.retard, data.intake, Math.round(data.rail), Math.round(data.railTarget), data.lambda.toFixed(2)],
         [1, 0.75, 34, 2901, 3001, '0.84']);
-    assert.ok(has(calls, 0x5658, 0x56c1, 0x5889) && has(calls, 0x5658) && has(calls, 0x4205, 0x554c));
+    assert.ok(has(calls, 0x5658, 0x56c1, 0x5889) && has(calls, 0x5658) && has(calls, 0x4205, 0x554c, 0x4201));
     assert.ok(!has(calls, 0x4205), 'the boost group is still one request');
 });
 

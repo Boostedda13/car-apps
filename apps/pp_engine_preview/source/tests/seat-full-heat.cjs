@@ -28,7 +28,7 @@ const stripPixel = Buffer.from([1, 4, 8]);
 const faces = [0, 32, 64, 96];
 
 for (const [side, origin] of [['driver', 864], ['passenger', 2486]]) {
-    test(side + ' first confirmed fourth and fifth frames show four separate LEDs and then no LED over a red line underneath', (t) => {
+    test(side + ' first confirmed full-heat and Off frames show four separate LEDs and then no LED over a red line underneath', (t) => {
         const key = side + '.heat';
         const worker = Object.assign(new EventEmitter(), { connected: true, kill() {} });
         const requests = [];
@@ -50,13 +50,13 @@ for (const [side, origin] of [['driver', 864], ['passenger', 2486]]) {
         confirm(0);
         assert.deepEqual(client.placement, { x: origin, y: 840, w: 120, h: 120, scale: 1 });
         const firstFrames = [];
-        for (const [index, level] of [1, 2, 3, 4, 0].entries()) {
+        for (const [index, level] of [4, 0].entries()) {
             client.emit('touch', 'down', 84, 55);
             client.emit('touch', 'up', 84, 55);
             assert.equal(requests.length, index + 1);
             const request = requests[index];
             assert.equal(request.key, key);
-            assert.deepEqual(request.expected, { level: index, max: 4 });
+            assert.deepEqual(request.expected, { level: index ? 4 : 0, max: 4 });
             assert.equal(request.revision, revision);
             const beforeConfirmation = client.frames.length;
             confirm(level, request.id);

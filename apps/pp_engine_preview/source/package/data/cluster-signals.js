@@ -1,8 +1,9 @@
 'use strict';
 
 // DME8FF_R measurements. Keep the read list identical on both sides of the socket.
-// Boost before the throttle and average knock retard, answered in one reply.
-const BOOST_IDS = [0x4205, 0x554c];
+// Boost before the throttle, average knock retard and air pressure, answered in one reply. The DME
+// takes about as long for one value as for five, so a separate request would only delay boost.
+const BOOST_IDS = [0x4205, 0x554c, 0x4201];
 const BYTE_IDS = [0x554c, 0x550d, 0x5927, 0x4650];
 const DME_SOFTWARE = 0xf101;
 // MHD's logger definitions place the CAN ethanol sensor (percent) at B00060D2 and the active
@@ -29,9 +30,9 @@ const TIMING_READS = {
 const mhdRequest = (id, interval) => Object.freeze({ ecu: 0x12, service: 0x23, id, interval, optional: true });
 const request = (id, interval) => ({ ecu: 0x12, service: id > 255 ? 0x22 : 1, id, interval, optional: true });
 const REQUESTS = [
-    request(0x4205, 250), request(0x4201, 15000), request(15, 2000), request(0x46, 10000),
+    request(0x4205, 250), request(0x4201, 15000), request(15, 4000), request(0x46, 10000),
     request(0x550d, 30000), request(0x554c, 750), request(0x52, 30000),
-    mhdRequest(MHD_ID, 1000), mhdRequest(MHD_MAP_ID, 1000),
+    mhdRequest(MHD_ID, 2000), mhdRequest(MHD_MAP_ID, 2000),
 ];
 
 /** One reply per identifier, or null unless every one repeats in order with its exact size. */
@@ -157,9 +158,9 @@ function decodeFuel(reply) {
         lowPsi: value(0x58f3, 0.0001 * PSI_PER_MPA), ethanol: alcoholPercent(reply) };
 }
 
-const TARGET_IDS = [0x4205, 0x4ab0, 0x5927, 0x554c];
+const TARGET_IDS = [0x4205, 0x4ab0, 0x5927, 0x554c, 0x4201];
 const TARGET_REQUESTS = [request(0x4205, 250), request(0x4ab0, 500), request(0x5927, 500), request(0x554c, 750),
-    request(0x4201, 15000), request(15, 2000), request(0x46, 10000)];
+    request(0x4201, 15000), request(15, 4000), request(0x46, 10000)];
 function decodeTarget(reply, outside) {
     return Object.assign({ preBoost: preThrottle(reply), retard: averageRetard(reply),
         boostTarget: gauge(reply, raw(reply, 0x4ab0, 2, 3000) * 0.0390625),
@@ -189,7 +190,7 @@ function decodeKnock(reply) {
 
 const PULL_WORDS = [0x5658, 0x56c1, 0x5889];
 const PULL_REQUESTS = [request(0x4205, 250), request(0x554c, 750)].concat(PULL_WORDS.map(id => request(id, 500)),
-    request(0x4201, 15000), request(15, 2000));
+    request(0x4201, 15000), request(15, 4000));
 function decodePull(reply) {
     const { rail, railTarget, lambda } = decodeFuel(reply);
     return { preBoost: preThrottle(reply), retard: averageRetard(reply), rail, railTarget, lambda,

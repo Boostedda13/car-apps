@@ -2,30 +2,26 @@
 
 A widget is one small set of requests, listed in `READS` in [cluster-signals.js](../package/data/cluster-signals.js). Only the widget on screen polls. Maps, any factory view or PP DASH off stops the reader. PP DATA open adds the requests of its current page to the same queue.
 
-The background reader sends at most 8 requests a second, one every 125 ms. Do not repeat what the factory dash shows: RPM, gear, road speed, outside temperature or fuel level. RPM is still read in the background to confirm that the engine is running.
+The background reader sends one request at a time, at least 125 ms apart, and sends the next as soon as the reply is in. On the G87 that means about 3 to 5 requests a second. The intervals below are targets. Do not repeat what the factory dash shows: RPM, gear, road speed, outside temperature or fuel level. RPM is still read in the background to confirm that the engine is running.
 
 ## Requests
 
 | Widget | Request | Values | Every |
 | --- | --- | --- | --- |
-| PP DATA | `22 4205 554C` | Boost, average timing pulled | 0.25 s |
-| | `23 B00060D2`, 44 bytes | MHD CAN ethanol (first byte), active map (last byte) | 1 s |
-| | `01 0F` | Intake temperature | 2 s |
-| | `22 4201` | Air pressure, subtracted from boost | 15 s |
+| PP DATA | `22 4205 554C 4201` | Boost, average timing pulled, air pressure (subtracted from boost) | 0.25 s |
+| | `23 B00060D2`, 44 bytes | MHD CAN ethanol (first byte), active map (last byte) | 2 s |
+| | `01 0F` | Intake temperature | 4 s |
 | PP FUEL | `22 5658 56C1 5889 5816 58F3` | HPFP and target, lambda and target, LPFP | 0.5 s |
 | | `23 B00060D2`, 44 bytes | MHD CAN ethanol | 5 s |
-| PP BOOST | `22 4205 4AB0 5927 554C` | Boost, target, wastegate, average timing pulled | 0.25 s |
-| | `01 0F` | Intake temperature | 2 s |
-| | `22 4201` | Air pressure | 15 s |
+| PP BOOST | `22 4205 4AB0 5927 554C 4201` | Boost, target, wastegate, average timing pulled, air pressure | 0.25 s |
+| | `01 0F` | Intake temperature | 4 s |
 | PP HEAT | `22 4436 4201 4650 4402 4300` | Oil pressure, air pressure, gearbox oil, engine oil, coolant | 1 s |
 | | `01 0F` | Intake temperature | 2 s |
 | PP KNOCK | `23` timing block, 12 bytes | Timing correction, 6 cylinders | 0.25 s |
-| | `22 4205 554C` | Boost, average timing pulled | 0.5 s |
-| | `22 4201` | Air pressure | 15 s |
-| PP PULL | `22 4205 554C` | Boost, average timing pulled | 0.25 s |
+| | `22 4205 554C 4201` | Boost, average timing pulled, air pressure | 0.5 s |
+| PP PULL | `22 4205 554C 4201` | Boost, average timing pulled, air pressure | 0.25 s |
 | | `22 5658 56C1 5889` | HPFP and target, lambda | 0.5 s |
-| | `01 0F` | Intake temperature | 2 s |
-| | `22 4201` | Air pressure | 15 s |
+| | `01 0F` | Intake temperature | 4 s |
 
 These are sent only when needed:
 
@@ -44,9 +40,25 @@ These are sent only when needed:
 - A refused timing block leaves the six cylinders of PP KNOCK empty. Boost and average timing go on.
 - A refused `4650` leaves a dash for the gearbox. `D9D0` on ECU `18` returns input speed, output speed and oil temperature in 7 bytes and could replace it.
 
-## Still to confirm on the car
+## Read test on the G87, 2026-12-26
 
-None of the grouped requests except PP FUEL's, and neither memory block, has been read on the car. Run [the read test](../tools/dev/widget-read-test.js) for all of them. Also confirm that the timing block moves with `554C`: MHD calls it `Cyl1 Timing Cor` to `Cyl6 Timing Cor`, which is not proof of knock.
+[The read test](../tools/dev/widget-read-test.js) ran on `00005C64148205`, parked and idling. Every new group, the 44-byte MHD block and the timing block answered in the expected layout. Ethanol read 46 % and the map read 1. Only `01 70` was refused (code 12), and no widget uses it.
+
+A reply took 176 to 181 ms in most reads and up to 279 ms. A request sent as soon as the previous reply landed took 302 ms (middle of 20 seconds, slowest 409 ms), so one request at a time gives about 3.5 replies a second, whatever its size. The 125 ms gap is not the limit. Every slow read therefore delays boost by about 0.3 s, and larger groups are the way to go faster. Sending a second request before the first reply is untested.
+
+Until 0.2.72 the reader sent only on its owner's 125 ms tick, so a 302 ms reply cost 375 ms. 0.2.73 sends right after the reply, reads air pressure with boost, and asks for ethanol, map and intake temperature half as often. A second run of the read test the same day accepted both groups that now include `4201` (180 and 176 ms). Boost alone then answered 4.5 times a second (middle 202 ms, slowest 305 ms), so the reply time varies between runs.
+
+Simulated boost readings a second:
+
+| Widget | Reply time | 0.2.72 | 0.2.73 |
+| --- | --- | --- | --- |
+| PP DATA | 202 ms | 2.4 | 3.2 |
+| PP DATA | 302 ms | 1.5 | 2.5 |
+| PP BOOST | 202 ms | 3.4 | 3.8 |
+
+The 0.2.73 reader itself has not run on the car yet. If the DME refuses a group, each value is read on its own as before.
+
+Still open: every cylinder read 0.0 at idle, so confirm under load that the timing block moves with `554C`. MHD calls it `Cyl1 Timing Cor` to `Cyl6 Timing Cor`, which is not proof of knock.
 
 ## Decoding notes
 

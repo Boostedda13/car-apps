@@ -188,8 +188,8 @@ async function main() {
             await show('CAN ethanol alone', memory(0xb00060d2, 1), reply => reply.length === 2 && reply[0] === 0x63 && [reply[1] + '%']);
         }
         const groups = [
-            ['Boost + retard', [D.boost, D.retard]],
-            ['PP BOOST group', [D.boost, D.target, D.wastegate, D.retard]],
+            ['Boost, retard, air', [D.boost, D.retard, D.air]],
+            ['PP BOOST group', [D.boost, D.target, D.wastegate, D.retard, D.air]],
             ['PP HEAT group', [D.oilPressure, D.air, D.gearbox, D.oil, D.coolant]],
             ['PP PULL fuel group', [D.rail, D.railTarget, D.lambda]],
         ];

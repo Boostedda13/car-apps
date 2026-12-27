@@ -903,6 +903,60 @@ if (['signal', 'burst', 'missing-database', 'cluster-read', 'provider-wake'].inc
         }
     });
 
+    test('the first M1 or M2 press after a wake that brought no panel report counts as a press', async (t) => {
+        t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
+        for (const button of [1, 2]) for (const panelFirst of [true, false]) for (const modeKnown of [true, false]) {
+            const r = await sp18(t, button);
+            const label = [button, panelFirst, modeKnown].join(' ');
+            try {
+                r.pulse(0); r.panel(0);
+                r.f.receive(POWER, VEHICLE, WAITING);
+                r.tick(3000);
+                r.f.receive(POWER, VEHICLE, STARTING);
+                if (modeKnown) r.f.receive(DRIVE, MODE, { other: 3, requestedMode: 'ROAD' });
+                r.tick(2500);
+                const selected = () => r.panel(button === 1 ? 5 : 7);
+                if (panelFirst) selected(); else r.pulse(1);
+                r.tick(10);
+                if (panelFirst) r.pulse(1); else selected();
+                r.tick(300);
+                await new Promise(setImmediate);
+                assert.equal(r.state.view().active, button, label);
+                assert.deepEqual(r.f.calls.map(({ payload }) => payload.selection), ['SPORT', 'NEUTRAL'], label);
+            } finally { await r.close(); }
+        }
+    });
+
+    test('an M1 left on from before the sleep never requests a mode', async (t) => {
+        t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
+        const cases = {
+            'reported on waking, then a press much later': r => { r.panel(5); r.tick(5000); r.pulse(1); },
+            'reported on waking together with a press': r => { r.panel(5); r.tick(10); r.pulse(1); },
+            'reported late without a press': r => { r.tick(2500); r.panel(5); },
+            'reported late, press outside the quarter second': r => { r.tick(2500); r.panel(5); r.tick(251); r.pulse(1); },
+            'press first, report outside the quarter second': r => { r.tick(2500); r.pulse(1); r.tick(251); r.panel(5); },
+            'reported with a mode change': r => {
+                r.f.receive(DRIVE, MODE, { other: 0, requestedMode: 'SPORT' }); r.tick(2500); r.panel(5); r.tick(10); r.pulse(1);
+            },
+            'reported by a renewed subscription': r => {
+                r.tick(5000);
+                const drive = r.f.proxies.get(DRIVE);
+                drive.availability(false); drive.availability(true);
+                r.panel(5); r.tick(10); r.pulse(1);
+            },
+            'switched off by the first press': r => { r.tick(2500); r.pulse(1); r.tick(10); r.panel(6); },
+        };
+        for (const [label, sequence] of Object.entries(cases)) {
+            const r = await sp18(t);
+            try {
+                sequence(r);
+                r.tick(600);
+                await new Promise(setImmediate);
+                assert.deepEqual(r.f.calls, [], label);
+            } finally { await r.close(); }
+        }
+    });
+
     test('a qualified high captured during subscription is held until a real release', async (t) => {
         t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
         const r = await sp18(t, 1, { initialPower: true, onSubscribe(name, field, receive) {
