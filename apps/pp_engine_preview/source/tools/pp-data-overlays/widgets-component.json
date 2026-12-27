@@ -1,7 +1,7 @@
 {
   "id": "pp-data-widgets",
   "kind": "tool",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "title": "PP DATA Widgets",
   "description": "Runs the six PP instrument cluster widgets independently of the foreground app.",
   "mguHmi": ["ID8"],

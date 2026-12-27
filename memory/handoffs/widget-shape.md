@@ -1,6 +1,6 @@
 # Widget shape, PP PULL and the first M1 press
 
-Updated 2026-12-27 by claude. Branch `claude/pensive-hawking-dtyolg`. Source: `apps/pp_engine_preview/source`.
+Updated 2026-12-27 by claude. Released as 0.2.76 with Overlays 0.1.46, Widgets 0.1.9 and Diagnostics 0.1.8 (unchanged). Source: `apps/pp_engine_preview/source`.
 
 **Goal.** Fit the cluster widgets to BMW's angled panel, make PP PULL keep its report, and switch the dash to SPORT on the first M1 press of a drive.
 
@@ -18,8 +18,8 @@ Updated 2026-12-27 by claude. Branch `claude/pensive-hawking-dtyolg`. Source: `a
 - Left: x = -21 + 0.587 * |y - 285|. Right divider: x = 861 - 0.587y.
 
 **Next**
-1. Ask the owner which cluster layouts they use, and what PP PULL showed when it failed.
-2. After the owner's yes: bump versions, build and publish by the workflow, then the car checks in the source handoff.
+1. After the owner installs 0.2.76: the car checks in the source handoff, starting with the first M1 press after a night's sleep, the slanted widgets and a PP PULL above 10 psi.
+2. Ask which cluster layouts the owner uses, and what PP PULL showed when it failed.
 
 **Decisions**
 - Digits keep their smaller lean. The bottom row shrinks its text for extreme readings only.

@@ -1,14 +1,14 @@
 {
   "id": "pp-data-overlays",
   "kind": "tool",
-  "version": "0.1.45",
+  "version": "0.1.46",
   "title": "PP DATA Overlays",
   "description": "iDrive 8 shortcuts, PP DASH button, heaters, shift lights and M Mode mappings.",
   "mguHmi": ["ID8"],
   "optional": true,
   "uninstallable": true,
   "requires": {
-    "pp-data-widgets": "0.1.8",
+    "pp-data-widgets": "0.1.9",
     "pp-data-diagnostics": "0.1.8",
     "cluster-render": "0.11.0",
     "mgu-deploy": "0.7.11",
