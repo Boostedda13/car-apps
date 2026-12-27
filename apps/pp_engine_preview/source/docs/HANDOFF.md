@@ -17,7 +17,8 @@ Standalone cluster data passed on the G87 on 2026-12-26 with 0.2.69. The PP DATA
 | Seat and wheel symbols, 0.2.74 | Red when on, white at Off, no bar under them. If a bar still shows, it is not ours: get a photo. |
 | Ethanol on an MHD flex fuel car | The widget should match the E content MHD shows on the cluster. |
 | First M1 press after a long sleep, 0.2.73 | SPORT should appear on the first press. Fixed for the leading suspect, which was never confirmed on the car. See below. |
-| Boost speed, 0.2.74 | PP DATA should refresh boost about 4 times a second (0.2.73: 3.2, 0.2.72: 2.4, all simulated at the 202 ms reply time of the G87) and draw it without waiting for a timer. The owner asked for best effort, not throttling. 0.2.73 ran cleanly on the car, 0.2.74 has not run there. A map change can take 2 seconds to show. |
+| Boost speed, 0.2.74 | PP DATA should refresh boost about 4 times a second (simulated at the 202 ms reply time of the G87) and draw it without waiting for a timer. The owner asked for best effort, not throttling. Installed on the G87 on 2026-12-26 with every file identical to the build and no errors. The reader's message traffic at idle fits about four readings a second. Still to judge under load. A map change can take 2 seconds to show. |
+| Widget switch, 0.2.75 | The reader now stays up when the cluster changes widgets, so data should follow in about half a second. Until 0.2.74 each switch started a new reader: 1.5 to 1.9 seconds to the first reading in the car's log. Leaving for Maps still ends the reader. |
 | Maps and back, leaving PP DATA, a ten-minute soak, sleep/wake, M Mode after sleep | Data returns without opening PP DATA. |
 
 **First M1 press.** The owner sees SPORT only on the second activation. The owner says it happens after a long sleep, not after a restart or fresh install. On 0.2.72 the first press after a restart was confirmed in the same second. Leading suspect, not proven on the car: waking clears the known button state, so when BMW sends nothing before the first press, that press is taken as the starting state. The journal then says `M1 was already selected, used as the starting state`. The controller did this offline until 0.2.73. Now a first report that comes at least 2 seconds after the wake or subscription counts as a press when BMW's physical button signal arrives within 250 ms of it. A report soon after the wake, or without that signal, is still a starting state and never requests a mode. In a capture every press worked, with both button signals 1 ms apart. `statusMConfigurationMDrive` never answers its getter on this car. Offline, a press delivered more than 250 ms late or a failed first command gives the same symptom. The service logs which one happened, at most 100 lines per start. Read them after the first press with `journalctl -u pp-data-overlays.service -b --no-pager | grep 'M Mode'`. Failed commands are deliberately not retried.
@@ -56,10 +57,10 @@ If readings are missing, the last reader line present shows how far startup got.
 
 | Published component | Responsibility |
 | --- | --- |
-| PP DATA `pp_engine_preview` 0.2.74 | Head-unit app, settings and foreground diagnostic queue |
-| `pp-data-overlays` 0.1.44 | Climate strip, widget registration and foreground relay |
-| `pp-data-widgets` 0.1.7 | Standalone rendering, switch state, shift preferences and reader supervision |
-| `pp-data-diagnostics` 0.1.7 | On-demand read-only child process for a selected widget |
+| PP DATA `pp_engine_preview` 0.2.75 | Head-unit app, settings and foreground diagnostic queue |
+| `pp-data-overlays` 0.1.45 | Climate strip, widget registration and foreground relay |
+| `pp-data-widgets` 0.1.8 | Standalone rendering, switch state, shift preferences and reader supervision |
+| `pp-data-diagnostics` 0.1.8 | On-demand read-only child process for a selected widget |
 
 Give the owner the full source URL **https://github.com/Boostedda13/PP-ID8-APPS/tree/main**. The Store installs all three tools with PP DATA. For the cluster check Robert’s cluster-render 0.11.0 or newer and follow any Store restart notice. Check actual installed versions after restart.
 
@@ -106,7 +107,7 @@ The original PP.Tuned Review Studio PNG lives in Boostedda13/pp_data_log_review_
 
 ## Verification
 
-Follow the [release checks](WORKFLOW.md#tests-and-local-screen-preview) on every runtime change. Exercise real local sockets, toggle persistence, disconnects, stale heartbeats, foreground handoff and both widgets. The 0.2.74 build passed 498 source JavaScript cases, 491 extracted-package cases and the Python checks on Linux with Node 24. The four packages also passed syntax, the socket test and a real reader start with a 3.5-second generator stall on Node 8.17. On Windows run the suite in a Linux container from an LF checkout, because it needs Unix sockets, file owners and modes. The [isolated package test](../tools/dev/verify-widget-package.cjs) uses a real local socket but supplies a fake worker, reader channel, intake and renderer. It invokes the reader loop directly. `tests/widget-live.cjs` forks the real reader against `tests/support/bmw-reader-fakes.cjs`. Neither can verify the installed child path, the BMW native proxy, actual RPM or ECU replies. Add regression coverage for the first observed failure and repeat the parked checks before closing the issue.
+Follow the [release checks](WORKFLOW.md#tests-and-local-screen-preview) on every runtime change. Exercise real local sockets, toggle persistence, disconnects, stale heartbeats, foreground handoff and both widgets. The 0.2.75 build passed 500 source JavaScript cases, 493 extracted-package cases and the Python checks on Linux with Node 24. The four packages also passed syntax, the socket test and a real reader start with a 3.5-second generator stall on Node 8.17. On Windows run the suite in a Linux container from an LF checkout, because it needs Unix sockets, file owners and modes. The [isolated package test](../tools/dev/verify-widget-package.cjs) uses a real local socket but supplies a fake worker, reader channel, intake and renderer. It invokes the reader loop directly. `tests/widget-live.cjs` forks the real reader against `tests/support/bmw-reader-fakes.cjs`. Neither can verify the installed child path, the BMW native proxy, actual RPM or ECU replies. Add regression coverage for the first observed failure and repeat the parked checks before closing the issue.
 
 ## Heated-seat release status
 

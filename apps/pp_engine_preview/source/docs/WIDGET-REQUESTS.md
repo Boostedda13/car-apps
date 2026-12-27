@@ -58,7 +58,7 @@ Simulated boost readings a second:
 
 PP KNOCK boost drops from 2.0 to 1.6 because its cylinder timing leads. 0.2.74 also passes a reading on and draws it when it lands. Before, it waited for the next 125 ms message to the reader and then the next 125 ms drawing tick. The picture layer may now show 30 frames a second instead of 8. Decoding one reply takes about 0.001 ms on a PC, so the DME's reply time is what limits the gauge.
 
-0.2.73 ran on the G87 on 2026-12-26: first measurement two seconds after the widget opened, no restarts. 0.2.74 has not run on the car yet. A third run of the read test gave 4.8 replies a second. If the DME refuses a group, each value is read on its own as before.
+0.2.73 ran on the G87 on 2026-12-26: first measurement two seconds after the widget opened, no restarts. 0.2.74 ran on the G87 the same day without errors. From 0.2.75 the reader stays up across a widget switch and asks for the new widget as soon as the old reply is in, or half a second after the old request. A third run of the read test gave 4.8 replies a second. If the DME refuses a group, each value is read on its own as before.
 
 Still open: every cylinder read 0.0 at idle, so confirm under load that the timing block moves with `554C`. MHD calls it `Cyl1 Timing Cor` to `Cyl6 Timing Cor`, which is not proof of knock.
 

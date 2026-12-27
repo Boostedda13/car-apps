@@ -747,7 +747,7 @@ test('a firmware without any TASU schema gets one steady explanation, not a rest
     assert.equal(starts, 1);
 });
 
-test('real helper processes restart after switching widgets and after returning from Maps', async t => {
+test('real helper processes survive a widget switch and restart after the app and after Maps', async t => {
     const { fork } = require('node:child_process');
     const { setTimeout: delay } = require('node:timers/promises');
     const helper = list => () => {
@@ -761,16 +761,16 @@ test('real helper processes restart after switching widgets and after returning 
     const widget = startWidget({ open: () => client, read: async () => ({}),
         spawn: helper(workers), spawnReader: helper(readers) });
     t.after(() => widget.close());
-    async function live(list, count, reason) {
+    async function live(list, count, reason, view) {
         let answered = false;
         for (let i = 0; i < 120 && !answered; i++) {
             await delay(25);
             const child = list[count - 1];
             if (child && !child.watched) {
                 child.watched = true;
-                child.on('message', m => { if (m.at) child.answered = true; });
+                child.on('message', m => { if (m.at) child.answered = m.view || true; });
             }
-            answered = !!(child && child.answered);
+            answered = !!(child && child.answered && (!view || child.answered === view));
         }
         assert.ok(answered, reason + ': ' + list.length + ' started');
         assert.equal(list.filter(child => child.connected).length, 1, reason);
@@ -781,16 +781,17 @@ test('real helper processes restart after switching widgets and after returning 
     // The order the G87 cluster renderer reports.
     client.emit('target', 'ppfuel', 'shown');
     client.emit('target', 'ppdata', 'parked');
-    await live(readers, 2, 'reader after PP DATA to PP FUEL');
+    await live(readers, 1, 'the same reader after PP DATA to PP FUEL', 'ppfuel');
+    assert.equal(readers.length, 1);
     const app = {};
     widget.receive(app, { at: Date.now(), data: false });
     await delay(300);
     widget.leave(app);
-    await live(readers, 3, 'reader after leaving PP DATA');
+    await live(readers, 2, 'reader after leaving PP DATA');
     client.emit('target', 'ppfuel', 'parked');
     await delay(300);
     client.emit('target', 'ppfuel', 'shown');
-    await live(readers, 4, 'reader after Maps');
+    await live(readers, 3, 'reader after Maps');
     await live(workers, 2, 'worker after Maps');
 });
 
@@ -1285,6 +1286,44 @@ test('a new reading is drawn at once, an ordinary answer waits for the next tick
     await real();
     answer(1, { fresh: true });
     assert.equal(frames, before, 'the same picture is not drawn twice');
+});
+
+test('switching widgets keeps the reader and asks it for the new widget at once', async t => {
+    t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: 10000 });
+    const readers = [], workers = [];
+    const client = Object.assign(new EventEmitter(), { backend: 'id8', targets: 'ppdata:2240x896,ppfuel:2240x896',
+        connect() { this.emit('ready'); }, close() {}, drop() {}, image() { return 1; }, pixels() { return true; } });
+    const make = list => () => { const c = mockReader(); list.push(c); return c; };
+    const widget = startWidget({ open: () => client, read: async () => ({}), spawn: make(workers), spawnReader: make(readers) });
+    t.after(() => widget.close());
+    widget.offer();
+    client.emit('target', 'ppdata', 'shown');
+    await settle();
+    t.mock.timers.tick(125);
+    workers[0].emit('message', { view: 'ppdata', at: Date.now(), rpm: 2000, rpmAt: Date.now() });
+    t.mock.timers.tick(20);
+    client.emit('target', 'ppfuel', 'shown');
+    client.emit('target', 'ppdata', 'parked');
+    const [reader] = readers;
+    assert.deepEqual([readers.length, reader.connected], [1, true]);
+    assert.deepEqual([reader.last.view, reader.last.rpm], ['ppfuel', 2000], 'no wait for a tick or for a new RPM reading');
+    t.mock.timers.tick(125);
+    assert.equal(readers.length, 1);
+});
+
+test('the reply to the old widget frees the reader at once and never reaches the new one', async t => {
+    const { advance, wait, reply, calls, diag, sample } = background(t);
+    await advance(0);
+    await wait(100);
+    diag.setView('ppfuel');
+    sample();
+    await wait(80);
+    assert.equal(calls.length, 1, 'the old request is still open');
+    reply([98, 66, 5, 100, 0, 85, 76, 2, 66, 1, 100, 0]);
+    await wait(0);
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[1].slice(0, 3), [34, 86, 88]);
+    assert.equal(sample().preBoost, undefined);
 });
 
 test('a quick DME is read at its own speed, one request at a time', async t => {

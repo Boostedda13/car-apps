@@ -98,7 +98,8 @@ function diagnosticClient(spawn, clock, onReading) {
         }
         const s = active;
         if (!s || s.closing) return;
-        if (s.view !== view) { stop(); return; }
+        // The running reader changes widgets by itself. Answers for the old one are dropped.
+        if (s.view !== view) { s.view = view; latest = null; }
         if (now < s.heard || now - s.heard > s.limit) {
             console.warn('PP DATA Diagnostics stopped answering');
             retry.failed();
@@ -255,15 +256,19 @@ function startWidget({ enabled, spawn = spawnWorker, spawnReader = spawnDiagnost
         child.on('close', ended); // Covers a failed spawn.
     }
     function visibility(active, target) {
-        if (target && view !== target) {
+        const switched = !!target && view !== target;
+        if (switched) {
             view = target;
-            reader.stop();
-            sample = engine = null;
+            engine = null;
             continuity.clear();
             pull.clear();
             if (current) current.next = 0;
         }
-        if (closed || selected === active) return;
+        if (closed) return;
+        if (selected === active) {
+            if (active && switched) tick(); // Ask for the new widget now.
+            return;
+        }
         missingSince = undefined;
         selected = active;
         refreshPreferences();
@@ -317,7 +322,7 @@ function startWidget({ enabled, spawn = spawnWorker, spawnReader = spawnDiagnost
         // PP Widgets owns the persisted opt-in. The app profile supplies display
         // preferences only and must never grant or veto the reader lease.
         const background = enabled !== false && !foreground;
-        const passiveData = sample && sample.view === view && now >= sample.at && now - sample.at < 1000 ? sample : {};
+        const passiveData = sample && now >= sample.at && now - sample.at < 1000 ? sample : {};
         const until = background ? now + 1000 : 0;
         const diagnostic = reader.sample(view, until, passiveData);
         const live = diagnostic ? Object.assign({}, passiveData, diagnostic) : passiveData;

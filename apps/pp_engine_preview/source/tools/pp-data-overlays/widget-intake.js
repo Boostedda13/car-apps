@@ -57,7 +57,7 @@ function createIntake(config, native, clock = Date.now, invoke = fn => fn()) {
         warned.add(reason);
         console.warn('PP DATA widget TASU: ' + reason);
     }
-    let waiting, cursor, leadTurn, generation = 0;
+    let waiting, abandoned, cursor, leadTurn, generation = 0;
     select('ppdata');
     function leased(now) {
         return !stopped && allowed > now && allowed - now <= 1000;
@@ -122,10 +122,29 @@ function createIntake(config, native, clock = Date.now, invoke = fn => fn()) {
         if (entry.failures >= 3 && entry.id === DME_SOFTWARE) mhd = timing = false;
         if (entry.failures >= 3 && entry.service === 0x23) reduceMemory(entry);
     }
+    function frameBytes(event, limit) {
+        const frame = event.udsResponse || event;
+        let bytes = frame.data || frame;
+        if (bytes && bytes.data) bytes = bytes.data;
+        if (bytes && typeof bytes === 'object' && Number.isInteger(bytes.length) && bytes.length <= limit &&
+            bytes.length >= 5 && !Array.isArray(bytes) && !(bytes instanceof Uint8Array)) {
+            bytes = Array.prototype.slice.call(bytes);
+        }
+        return (bytes instanceof Uint8Array || Array.isArray(bytes)) && bytes.length <= limit ? bytes : null;
+    }
     function receive(event) {
         const now = clock(), request = waiting;
         const probe = request && request.items[0] === speed;
         if (event && event.value && event.udsResponse === undefined && event.value.udsResponse) event = event.value;
+        if (!request && abandoned && event) {
+            // The reply meant for the widget just left. Nothing else is open, so ask for the new one.
+            const bytes = frameBytes(event, 1024);
+            if (!bytes || bytes[6] !== 0x12 || bytes[9] !== abandoned.service + 0x40) return;
+            next = Math.min(next, abandoned.next);
+            abandoned = null;
+            setImmediate(proceed);
+            return;
+        }
         if (!request || !(probe ? leased(now) : active(now)) || now < request.at || now - request.at >= TIMEOUT || !event) return;
         function refused() {
             report('gateway refused request');
@@ -135,14 +154,8 @@ function createIntake(config, native, clock = Date.now, invoke = fn => fn()) {
         }
         if (![undefined, 0, '0', 'NO_ERROR'].includes(event.errorCode)) return refused();
         const listing = request.items[0].id === DME_SOFTWARE, limit = listing ? 1024 : 64;
-        const frame = event.udsResponse || event;
-        let bytes = frame.data || frame;
-        if (bytes && bytes.data) bytes = bytes.data;
-        if (bytes && typeof bytes === 'object' && Number.isInteger(bytes.length) && bytes.length <= limit &&
-            bytes.length >= 5 && !Array.isArray(bytes) && !(bytes instanceof Uint8Array)) {
-            bytes = Array.prototype.slice.call(bytes);
-        }
-        if (!(bytes instanceof Uint8Array || Array.isArray(bytes)) || bytes.length > limit) return;
+        const bytes = frameBytes(event, limit);
+        if (!bytes) return;
         if (bytes.length >= 5 && bytes[2] === 0x7f) return refused();
         const first = request.items[0], memory = first.service === 0x23;
         if (bytes.length < (memory ? 11 : 12) || bytes[6] !== 0x12) return;
@@ -297,6 +310,7 @@ function createIntake(config, native, clock = Date.now, invoke = fn => fn()) {
                     !(entry === speed ? leased(now) && !freshRpm : mayRequest(now))) return;
                 if (entry !== speed) leadTurn = entry !== entries[0];
                 next = now + GAP;
+                abandoned = null;
                 request = waiting = { at: now, items };
                 return link.proxy.callMethod('sendTasuRequest', { sourceAddress: 0xf2, targetAddress: 0x12,
                     serviceID: entry.service, subroutineID: 0, udsDataLength: payload.length,
@@ -323,7 +337,11 @@ function createIntake(config, native, clock = Date.now, invoke = fn => fn()) {
     const reader = {
         setView(name) {
             if (stopped || view === name || !Object.prototype.hasOwnProperty.call(READS, name)) return;
-            if (waiting) next = Math.max(next, waiting.at + 500);
+            // Leave a late reply half a second, so it cannot pass for an answer to the new widget.
+            if (waiting) {
+                abandoned = { service: waiting.items[0].service, next };
+                next = Math.max(next, waiting.at + 500);
+            }
             reset();
             select(name);
         },
