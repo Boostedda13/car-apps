@@ -1,8 +1,9 @@
 'use strict';
 
-const { Recorder } = require('../../package/renderer/kit/record');
-const { COLOR, FONT, METRIC_COLORS, OVERLAY_COLORS } = require('../../package/renderer/theme');
+const { Recorder, makeImage } = require('../../package/renderer/kit/record');
+const { COLOR, FONT, OVERLAY_COLORS } = require('../../package/renderer/theme');
 const { positions } = require('../../package/data/shortcut-layout');
+const { mark } = require('../../package/renderer/wordmark');
 const { drawShortcutIcon } = require('../../package/renderer/shortcut-icons');
 const { SIZE: OEM_SIZE } = require('./oe-icons');
 
@@ -16,6 +17,9 @@ const PRESS_MS = 950;
 const HANDSHAKE_MS = 6000;
 const FRAME_ACK_MS = 4000;
 const HEAT_SPOTS = { 'driver.wheel': 20, 'driver.heat': 864, 'passenger.heat': 2486 };
+// PP DASH fills the gap between the wheel button and x 222, where BMW puts seat ventilation on
+// cars that have it. Its whole surface takes the touch, from the top of the bar to the bottom.
+const DASH = { x: 141, y: 0, w: 80, h: HEIGHT };
 const SEAT_LED_Y = 99;
 const SEAT_LED_WIDTH = 24;
 const SEAT_LED_HEIGHT = 8;
@@ -35,7 +39,7 @@ function hitAreas(count, climate = {}) {
             else areas.push({ key, x, y: 0, w: 120, h: HEIGHT, touch: { x: 0, y: 13, w: 120, h: HEIGHT - 26 } });
         }
     }
-    if (typeof climate.widget === 'boolean') areas.push({key:'widget', x:2620, y:13, w:120, h:94});
+    if (typeof climate.widget === 'boolean') areas.push(Object.assign({ key: 'widget' }, DASH));
     return areas;
 }
 
@@ -55,14 +59,24 @@ function isSeat(key) {
     return key === 'driver.heat' || key === 'passenger.heat';
 }
 
+let ppMark;
+/** The PP logo over DASH. The word is green while the dash widgets run and red while they are off. */
+function drawDash(record, { x, y, w }, on, pressed) {
+    if (!ppMark) {
+        const { w: width, h, data } = mark();
+        ppMark = makeImage(width, h, data);
+    }
+    const width = pressed ? 66 : 74, height = width * ppMark.h / ppMark.w;
+    const style = { align: 'center', font: FONT.value };
+    const size = 28 * width / record.textWidth('DASH', 28, style);
+    record.image(ppMark, x + (w - width) / 2, y + 40 - height / 2, width, height);
+    record.text('DASH', x + w / 2, y + 95, size, OVERLAY_COLORS.strip[on ? 'dashOn' : 'dashOff'], style);
+}
+
 function drawControl(record, box, slot, heat, pictures, picture, pressed, covered) {
     const { x, y, w } = box;
     if (box.key === 'widget') {
-        // A separate transparent layer. Only the track, thumb and PP mark draw pixels.
-        const color = heat ? METRIC_COLORS.coolant : METRIC_COLORS.oil;
-        record.text('PP', x + 60, y + 40, pressed ? 34 : 38, COLOR.text, {align:'center', font:FONT.value});
-        record.strokeRoundRect(x + 23, y + 50, 74, 32, 16, 3, color);
-        record.roundRect(x + (heat ? 68 : 30), y + 55, 22, 22, 11, color);
+        drawDash(record, box, heat, pressed);
         return;
     }
     if (typeof box.key === 'string') {

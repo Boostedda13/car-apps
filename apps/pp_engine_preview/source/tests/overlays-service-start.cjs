@@ -1096,16 +1096,18 @@ test('Settings shows the renderer status the strip reports', async () => {
     } finally { service.stop(); }
 });
 
-test('Store activation needs both PP DATA and PP FUEL registration confirmations', () => {
+test('Store activation needs every cluster widget registered', () => {
     const { activation } = require('../tools/pp-data-overlays/activate');
-    const prefix = 'drop-in loaded /var/opt/pp-data-overlays/current/cluster-render.d/';
-    const data = prefix + 'ppdata.conf';
-    const fuel = prefix + 'ppfuel.conf';
-    assert.deepEqual(activation(() => ['header', data, fuel, 'other'].join('\n')), {});
-    assert.deepEqual(activation(() => [fuel, data].join('\r\n')), {});
-    for (const read of [() => '', () => { throw new Error('missing status'); },
-        () => data, () => fuel, () => data + '\n' + fuel.replace('loaded', 'skipped'),
-        () => fuel + '\n' + data + '.old', () => data + '\n' + fuel.replace('pp-data-overlays', 'another-tool')]) {
-        assert.match(activation(read).reboot, /Restart the head unit.*PP DATA.*PP FUEL/);
-    }
+    const { WIDGET_VIEWS } = require('../package/data/widget-views');
+    const lines = WIDGET_VIEWS.map((name) =>
+        'drop-in loaded /var/opt/pp-data-overlays/current/cluster-render.d/' + name + '.conf');
+    assert.equal(lines.length, 6);
+    assert.deepEqual(activation(() => ['header', ...lines, 'other'].join('\n')), {});
+    assert.deepEqual(activation(() => lines.slice().reverse().join('\r\n')), {});
+    const broken = [() => '', () => { throw new Error('missing status'); }];
+    lines.forEach((line, i) => {
+        for (const other of [undefined, line.replace('loaded', 'skipped'), line + '.old', line.replace('pp-data-overlays', 'another-tool')])
+            broken.push(() => lines.map((value, k) => k === i ? other : value).join('\n'));
+    });
+    for (const read of broken) assert.match(activation(read).reboot, /Restart the head unit.*cluster widgets/);
 });

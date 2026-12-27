@@ -5,12 +5,8 @@ const test = require('node:test');
 const { createNativeInvoker } = require('../tools/pp-data-overlays/native-invoke');
 const { createWidgetWorker } = require('../tools/pp-data-overlays/widget-worker');
 
-const VEHICLE = 'de.bmw.infotainment.vehicle.Vehicle';
-const FES = 'de.bmw.infotainment.drivingexcitement.FES';
 const CDS = 'de.bmw.infotainment.vehicle.CDS';
 const ENV = 'de.bmw.infrastructure.EnvironmentalInformation';
-const UNIT = 'statusNewCurrentUnitsStatusExt';
-const BOOST = 'statusSwitchDriveDynamicSport2';
 const RPM = 'statusEngineSpeed2';
 const OUTSIDE = 'ExteriorTemperature';
 const settle = () => new Promise(setImmediate);
@@ -18,8 +14,6 @@ const settle = () => new Promise(setImmediate);
 function fixture(t, corrupt) {
     t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 10000 });
     const fields = {
-        [VEHICLE]: [0xb510, { [UNIT]: [31, 'getter', 'Enum', 'unitOfMeasurementAirPressure'] }],
-        [FES]: [0xb518, { [BOOST]: [57, 'getter', 'UInt8', 'displayBoostPressure'] }],
         [CDS]: [0xb513, { [RPM]: [25, 'getter', 'UInt16', 'actualValueRPMEngineCrankshaft'] }],
         [ENV]: [0x1102, { [OUTSIDE]: [0x8009, 'event', 'UInt8', 'temperatureExterior'] }],
     };
@@ -39,8 +33,6 @@ function fixture(t, corrupt) {
     }
     if (corrupt) corrupt(configs, database);
     const values = {
-        [UNIT]: { unitOfMeasurementAirPressure: 'PSI' },
-        [BOOST]: { displayBoostPressure: 180 },
         [RPM]: { actualValueRPMEngineCrankshaft: 8400 },
         [OUTSIDE]: { temperatureExterior: 144 },
     };
@@ -83,11 +75,10 @@ test('only existing read-only signals supply canonical and timestamped values', 
     const f = fixture(t);
     await f.worker.start();
     await f.advance(1000);
-    const { boost, at, rpmAt, ...signals } = f.events.at(-1);
-    assert(Math.abs(boost - 1.241056) < 0.0001);
+    const { at, rpmAt, ...signals } = f.events.at(-1);
     assert.deepEqual(signals, { outside: 32, rpm: 2100 });
     assert.equal(at, Date.now());
-    assert.equal(f.rules.length, 4);
+    assert.equal(f.rules.length, 2);
     const combined = Object.assign({}, ...f.rules);
     for (const rule of Object.values(combined)) {
         assert.deepEqual(rule.methods, []);
@@ -96,34 +87,29 @@ test('only existing read-only signals supply canonical and timestamped values', 
     assert.deepEqual(combined[CDS].attributes, { [RPM]: 'r' });
     assert.equal(f.proxies.filter((proxy) => proxy.service === CDS).length, 1);
     assert(!f.reads.includes(OUTSIDE));
-
-    f.values[UNIT] = { unitOfMeasurementAirPressure: 2 };
-    f.values[BOOST] = { displayBoostPressure: 97 };
-    await f.advance(2250);
-    assert.equal(f.events.at(-1).boost, 0.97);
 });
 
 test('pending replies cannot cross offer generations and an old subscription stays retired', async (t) => {
     const f = fixture(t);
     const pending = [];
-    f.values[BOOST] = () => new Promise((resolve) => pending.push(resolve));
+    f.values[RPM] = () => new Promise((resolve) => pending.push(resolve));
     await f.worker.start();
     await f.advance(1000);
     assert.equal(pending.length, 1);
     const oldEnvironment = f.proxy(ENV);
-    f.proxy(FES).offer(false);
-    f.proxy(FES).offer(true);
+    f.proxy(CDS).offer(false);
+    f.proxy(CDS).offer(true);
     oldEnvironment.offer(false);
     oldEnvironment.receive({ temperatureExterior: 200 });
-    pending[0]({ displayBoostPressure: 180 });
+    pending[0]({ actualValueRPMEngineCrankshaft: 32000 });
     await f.advance(500, 125);
-    assert.equal(f.events.at(-1).boost, null);
+    assert.equal(f.events.at(-1).rpm, null);
     assert.equal(f.events.at(-1).outside, null);
     assert.equal(pending.length, 2);
-    f.values[BOOST] = { displayBoostPressure: 90 };
-    pending[1](f.values[BOOST]);
-    await f.advance(500);
-    assert(Math.abs(f.events.at(-1).boost - 0.620528) < 0.0001);
+    f.values[RPM] = { actualValueRPMEngineCrankshaft: 9600 };
+    pending[1](f.values[RPM]);
+    await f.advance(500, 125);
+    assert.equal(f.events.at(-1).rpm, 2400);
     await f.advance(4500);
     assert.notEqual(f.proxy(ENV), oldEnvironment);
     assert.equal(oldEnvironment.closed, 1);
@@ -140,19 +126,25 @@ test('pending replies cannot cross offer generations and an old subscription sta
     assert(f.proxies.every((proxy) => proxy.closed === 1));
 });
 
-test('timed-out samples expire and incompatible generated fields never poll', async (t) => {
+test('incompatible generated fields never poll', async (t) => {
     const f = fixture(t, (configs) => { configs[CDS].fields[RPM].getter.id = 26; });
     await f.worker.start();
     await f.advance(1000);
     assert(!f.reads.includes(RPM));
     assert.equal(f.events.at(-1).rpm, null);
-    f.values[BOOST] = () => Promise.reject(new Error('timed out'));
-    await f.advance(1500);
-    assert.equal(f.events.at(-1).boost, null);
-
 });
 
-test('shift mode accelerates RPM, expires its samples promptly and continues reading boost', async (t) => {
+test('timed-out samples expire', async (t) => {
+    const f = fixture(t);
+    await f.worker.start();
+    await f.advance(1000);
+    assert.equal(f.events.at(-1).rpm, 2100);
+    f.values[RPM] = () => Promise.reject(new Error('timed out'));
+    await f.advance(1500);
+    assert.equal(f.events.at(-1).rpm, null);
+});
+
+test('shift mode accelerates RPM and expires its samples promptly', async (t) => {
     const f = fixture(t);
     await f.worker.start();
     await f.advance(1000, 125);
@@ -161,7 +153,6 @@ test('shift mode accelerates RPM, expires its samples promptly and continues rea
     f.worker.setShift(true);
     await f.advance(1000, 125);
     assert(f.reads.slice(offset).filter((field) => field === RPM).length >= 6);
-    assert(f.reads.slice(offset).includes(BOOST));
     assert.equal(f.events.at(-1).rpm, 2100);
     const pending = [];
     f.values[RPM] = () => new Promise((resolve) => pending.push(resolve));
@@ -176,14 +167,11 @@ test('shift mode accelerates RPM, expires its samples promptly and continues rea
     assert.equal(f.events.at(-1).rpm, 2400);
 });
 
-test('standalone readings survive absent aliases, inherited fields and unavailable outside service', async t => {
+for (const alias of [undefined, 7]) test('standalone RPM survives inherited fields, no outside service and alias ' + alias, async t => {
     const f = fixture(t, (configs, db) => {
-        for (const name of [CDS, FES, VEHICLE]) {
-            delete db.instanceIDs[name];
-            configs[name].instances = { '1': 1 };
-        }
-        db.instanceIDs[VEHICLE] = { '1': 7 };
-        configs[VEHICLE].instances['1'] = 7;
+        if (alias) db.instanceIDs[CDS] = { '1': alias };
+        else delete db.instanceIDs[CDS];
+        configs[CDS].instances = { '1': alias || 1 };
         db.interfaces.base = {fields: db.interfaces[CDS].fields};
         db.interfaces[CDS] = {serviceId: 0xb513, extends: 'base'};
         delete configs[ENV];
@@ -192,29 +180,27 @@ test('standalone readings survive absent aliases, inherited fields and unavailab
     await f.advance(2000, 125);
     const live = f.events.at(-1);
     assert.equal(live.rpm,2100);
-    assert(live.boost > 1.24);
     assert.equal(live.outside,null);
 });
 
-test('fuel widget keeps RPM gating and suspends unused pressure polling',async t=>{
+test('fuel widget keeps RPM gating and leaves the unused outside signal alone',async t=>{
     const f=fixture(t);
-    f.worker.setFuel(true);
+    f.worker.setView('ppfuel');
     await f.worker.start();
     await f.advance(1000,125);
     assert(f.reads.includes(RPM));
-    assert(!f.reads.includes(BOOST));
-    f.worker.setFuel(false);
+    assert.equal(f.proxy(ENV), undefined);
+    f.worker.setView('ppheat');
     await f.advance(1000,125);
-    assert(f.reads.includes(BOOST));
+    assert.equal(f.events.at(-1).outside, 32);
 });
 
-test('native value wrappers preserve crankshaft RPM and boost without a foreground app', async t => {
+test('native value wrappers preserve crankshaft RPM without a foreground app', async t => {
     const f = fixture(t);
     for (const key of Object.keys(f.values)) f.values[key] = { value: f.values[key] };
     await f.worker.start();
     await f.advance(1000,125);
     assert.equal(f.events.at(-1).rpm,2100);
-    assert(f.events.at(-1).boost > 1);
 });
 
 test('native setup and TASU take fresh turns and passive getter waits do not delay the next request', async () => {

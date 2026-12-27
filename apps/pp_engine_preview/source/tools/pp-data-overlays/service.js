@@ -382,7 +382,7 @@ async function run() {
         await save(SETTINGS, next);
     }, installedApps, hmi, (view, sources, destinations) => {
         if (stopping) return;
-        const controls = Object.assign({}, view.climate, {widget:widgetEnabled});
+        const controls = Object.assign({}, view.climate, { widget: widgetEnabled });
         const key = JSON.stringify([view.count, view.slots, controls, sources, destinations]);
         if (strip && key !== geometry) {
             geometry = key;

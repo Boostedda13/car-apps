@@ -1,5 +1,6 @@
 'use strict';
 
+const { VIEWS, WIDGET_VIEWS } = require('../../package/data/widget-views');
 const { createNativeInvoker, guarded } = require('./native-invoke');
 const { generateConfigs, loadDatabase } = require('./navigation-worker');
 
@@ -7,14 +8,7 @@ const SHIFT_TICK_MS = 125;
 const WIDGET_TICK_MS = 250;
 const REQUEST_MS = 1000;
 const RETRY_MS = 5000;
-const PSI_PER_BAR = 14.5037738;
 const ROUTES = [
-    { name: 'de.bmw.infotainment.vehicle.Vehicle', fields: [
-        { key: 'unit', field: 'statusNewCurrentUnitsStatusExt', members: ['unitOfMeasurementAirPressure'], mode: 'r', poll: 2000, fresh: 5000 },
-    ] },
-    { name: 'de.bmw.infotainment.drivingexcitement.FES', fields: [
-        { key: 'boost', field: 'statusSwitchDriveDynamicSport2', members: ['displayBoostPressure'], mode: 'r', poll: WIDGET_TICK_MS, fresh: 1000 },
-    ] },
     { name: 'de.bmw.infotainment.vehicle.CDS', id: 0xb513, fields: [
         { key: 'rpm', field: 'statusEngineSpeed2', members: ['actualValueRPMEngineCrankshaft'], id: 25, mode: 'r', poll: 250, fresh: 1500 },
     ] },
@@ -77,11 +71,6 @@ function byte(value) {
     return Number.isInteger(value) && value >= 0 && value < 255 ? value : null;
 }
 
-function pressureUnit(value) {
-    if (value === 'BAR' || value === 'KPA' || value === 'PSI') return value;
-    return Number.isInteger(value) && value >= 1 && value <= 3 ? ['BAR', 'KPA', 'PSI'][value - 1] : null;
-}
-
 function createWidgetWorker(database, native, send, generate = generateConfigs, invoke = (fn) => fn(), clock = Date.now) {
     const links = ROUTES.map((route) => rule(database, route)).filter(Boolean);
     const samples = Object.create(null);
@@ -94,24 +83,16 @@ function createWidgetWorker(database, native, send, generate = generateConfigs, 
     let interval;
     let started = false;
     let stopped = false;
-    let fuelOnly = false;
+    let outsideUsed = true;
     let shifting = false;
     let nextPublish = 0;
-    let pressureRevision = 0;
     let shiftRevision = 0;
 
     function update(route, result, at) {
         const raw = result && typeof result === 'object' ? result : {};
         const value = raw.value && typeof raw.value === 'object' && raw[route.members[0]] === undefined ?
             raw.value : raw;
-        if (route.key === 'unit') {
-            const unit = pressureUnit(value[route.members[0]]);
-            if (unit !== (samples.unit ? samples.unit.value : null)) {
-                pressureRevision++;
-                delete samples.boost;
-            }
-            samples.unit = { value: unit, at, fresh: route.fresh };
-        } else samples[route.key] = { value, at, fresh: route.fresh };
+        samples[route.key] = { value, at, fresh: route.fresh };
     }
 
     function publish() {
@@ -122,13 +103,10 @@ function createWidgetWorker(database, native, send, generate = generateConfigs, 
             const maxAge = key === 'rpm' ? 500 : sample.fresh;
             return at - sample.at < maxAge ? sample.value : null;
         }
-        const unit = current('unit');
-        const rawBoost = byte((current('boost') || {}).displayBoostPressure);
-        const boost = rawBoost === null || (!unit && rawBoost !== 0) ? null : unit === 'PSI' ? rawBoost / 10 / PSI_PER_BAR : rawBoost / 100;
         const outside = byte((current('outside') || {}).temperatureExterior);
         const rpm = (current('rpm') || {}).actualValueRPMEngineCrankshaft;
         // This process publishes passive signals only.
-        send({ boost, rpmAt: rpm == null ? null : samples.rpm.at,
+        send({ rpmAt: rpm == null ? null : samples.rpm.at,
             outside: outside === null ? null : outside / 2 - 40, rpm: Number.isInteger(rpm) && rpm >= 0 && rpm < 65535 ? rpm / 4 : null,
             at });
     }
@@ -136,10 +114,7 @@ function createWidgetWorker(database, native, send, generate = generateConfigs, 
     function invalidate(link) {
         link.available = false;
         link.generation++;
-        for (const request of link.fields) {
-            if (request.key === 'unit') update(request, null, clock());
-            else delete samples[request.key];
-        }
+        for (const request of link.fields) delete samples[request.key];
     }
 
     async function detach(link, proxy) {
@@ -193,7 +168,6 @@ function createWidgetWorker(database, native, send, generate = generateConfigs, 
 
     async function takeSample(link, request, now) {
         const { proxy, generation } = link;
-        const pressure = pressureRevision;
         const shift = shiftRevision;
         const current = () => !stopped && link.proxy === proxy && link.generation === generation && link.available;
         link.pending = true;
@@ -215,12 +189,9 @@ function createWidgetWorker(database, native, send, generate = generateConfigs, 
                 }
             } else {
                 const get = invoke.getter || invoke;
-                const result = await get(() => current() && (!fuelOnly || request.key === 'rpm') &&
-                    (request.key !== 'boost' || pressure === pressureRevision) &&
-                    (request.key !== 'rpm' || shift === shiftRevision) ?
+                const result = await get(() => current() && shift === shiftRevision ?
                     proxy.getValue(request.field, REQUEST_MS) : undefined);
-                if (current() && clock() >= now && clock() - now < REQUEST_MS &&
-                    (request.key !== 'boost' || pressure === pressureRevision) && (request.key !== 'rpm' || shift === shiftRevision)) {
+                if (current() && clock() >= now && clock() - now < REQUEST_MS && shift === shiftRevision) {
                     update(request, result, now);
                 }
             }
@@ -241,7 +212,7 @@ function createWidgetWorker(database, native, send, generate = generateConfigs, 
             publish();
         }
         for (const link of links) {
-            if (fuelOnly && !link.fields.some(field => field.key === 'rpm')) continue;
+            if (!outsideUsed && !link.fields.some(field => field.key === 'rpm')) continue;
             if (!link.config || link.pending || link.retiring || now < link.retryAt) continue;
             if (!link.proxy) attach(link);
             else if (link.available) {
@@ -278,11 +249,9 @@ function createWidgetWorker(database, native, send, generate = generateConfigs, 
             tick();
             interval = setInterval(tick, SHIFT_TICK_MS);
         },
-        setFuel(enable) {
-            if (fuelOnly === enable) return;
-            fuelOnly = enable;
-            delete samples.boost;
-            pressureRevision++;
+        /** The outside temperature is only read for views that show heat above it. */
+        setView(view) {
+            outsideUsed = VIEWS[view].fields.includes('heat');
         },
         setShift(enable) {
             if (stopped || typeof enable !== 'boolean' || enable === shifting) return;
@@ -310,7 +279,7 @@ if (require.main === module) {
     let sending = false;
     let waiting;
     let shifting = false;
-    let fuel = false;
+    let view = 'ppdata';
     const invoke = createNativeInvoker();
     function transmit(sample) {
         if (closing || !process.connected) return;
@@ -334,20 +303,20 @@ if (require.main === module) {
     process.once('disconnect', close);
     process.once('SIGTERM', close);
     process.on('message', (message) => {
-        if (!message || typeof message.shift !== 'boolean') return;
-        fuel = !!message.fuel;
+        if (!message || typeof message.shift !== 'boolean' || !WIDGET_VIEWS.includes(message.view)) return;
+        view = message.view;
         shifting = message.shift;
-        if (worker) { worker.setFuel(fuel); worker.setShift(shifting); }
+        if (worker) { worker.setView(view); worker.setShift(shifting); }
     });
     guarded(async () => {
         const database = await loadDatabase();
         if (closing) return;
         const native = require('/usr/lib/someip.node');
         worker = createWidgetWorker(database, native, sample => {
-            sample.fuel = fuel;
+            sample.view = view;
             transmit(sample);
         }, generateConfigs, invoke);
-        worker.setFuel(fuel);
+        worker.setView(view);
         worker.setShift(shifting);
         await worker.start();
     }, 15000).catch((error) => {

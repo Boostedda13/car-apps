@@ -3,8 +3,8 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { Canvas, rgba } = require('../package/renderer/kit/canvas');
-const { COLOR, FONT, METRIC_COLORS } = require('../package/renderer/theme');
-const { WIDGET_WIDTH, WIDGET_HEIGHT, drawWidget } = require('../package/renderer/performance-widget');
+const { translator } = require('../package/data/language');
+const { WIDGET_WIDTH, WIDGET_HEIGHT, drawWidget, widgetSignature } = require('../package/renderer/performance-widget');
 
 function pixel(frame, x, y) {
     const offset = (y * WIDGET_WIDTH + x) * 4;
@@ -25,117 +25,374 @@ function observeText(t, sample) {
     return calls;
 }
 
-test('turbo stays clear of pressure and the ignition divider', () => {
-    for (const boost of [undefined, 0, 1.8, 4, 10]) {
-        const frame = drawWidget({boost});
-        assert.equal(frame.length, WIDGET_WIDTH * WIDGET_HEIGHT * 4);
-        assert(pixel(frame,184,116)[3] > 0);
-        for (let y = 70; y < 158; y++) {
-            const start = (y * WIDGET_WIDTH + 256) * 4;
-            assert(frame.subarray(start, start + 9 * 4).every(v => v === 0));
-        }
-        for (let x = 36; x < 564; x++) assert(pixel(frame,x,166)[3] > 0);
+const rows = (frame, color, y0, y1) => {
+    const wanted = rgba(color).slice(0, 3).join();
+    let count = 0;
+    for (let y = y0; y < y1; y++) for (let x = 0; x < WIDGET_WIDTH; x++) if (pixel(frame, x, y).slice(0, 3).join() === wanted) count++;
+    return count;
+};
+const SCALE = ['0', '10', '20', '30', '40'];
+const PULLING = { map: 3, preBoost: 1.8064, peak: 1.8685, retard: -0.75, ethanol: 46, intake: 36.7, heat: 13.3 };
+
+test('PP DATA shows boost to a tenth, peak, map, ethanol, retard and intake temperature in SAE', t => {
+    for (const units of ['metric', 'sae']) {
+        const calls = observeText(t, { ...PULLING, units });
+        t.mock.restoreAll();
+        assert.deepEqual(calls.map(c => c.text).sort(),
+            [...SCALE, '26.2', 'psi', 'peak 27.1', 'Map 3', 'E46', '-0.8°', '98°', '+24'].sort());
     }
 });
 
-test('logo, pre-throttle pressure and six signed cylinder angles fit in Spanish', (t) => {
-    const sample = { units: 'metric', language: 'es', preBoost: 1.08, boost: 0.02, retard: -2.4, ethanol: 78,
-        heat: -65, angles: [12.5, -20.5, 40, 0, null, -1.5] };
-    const calls = observeText(t, sample);
-    const [pressure, unit, ignition] = calls;
-    assert.deepEqual(calls.map(c => c.text), [
-        '16', 'psi', 'Encendido °', '+12.5', '-20.5', '+40.0', '0.0', '—', '-1.5',
-        'Retardo', '-2.4°', 'Etanol', '78%', 'Dif. IAT', '-117°F',
-    ]);
-    const logo = drawWidget({}).subarray(16 * 2400, 65 * 2400);
-    assert(logo.includes(Buffer.from([117, 50, 229, 255])));
-    assert(logo.includes(Buffer.from([255, 255, 255, 255])));
-    assert.equal(pressure.font, FONT.number);
-    assert.equal(pressure.color, COLOR.text);
-    assert.equal((pressure.left + pressure.right) / 2, 357);
-    assert(unit.left > pressure.right && unit.right < 564 && unit.size < pressure.size / 2);
-    assert(pressure.size >= 85);
-    assert(ignition.left > 205 && ignition.right < 395);
-    for (const [index, angle] of calls.slice(3, 9).entries()) {
-        assert(angle.left > 36 + index * 88 && angle.right < 36 + (index + 1) * 88);
-    }
-    for (const [index, bounds] of [[36, 185], [185, 336], [336, 564]].entries()) {
-        const [caption, value] = calls.slice(9 + index * 2);
-        assert(caption.left > bounds[0] && caption.right < bounds[1]);
-        assert(value.left > bounds[0] && value.right < bounds[1]);
-        assert.equal(caption.font, FONT.label);
-        assert.equal(value.font, FONT.value);
-        assert.equal(value.color, COLOR.text);
+test('every reading stays inside its own space at its widest, in both languages', t => {
+    for (const language of ['en', 'es']) {
+        const calls = observeText(t, { language, map: 4, preBoost: 2.4, peak: 2.41, retard: -48, ethanol: 100, intake: 120, heat: 100 });
+        t.mock.restoreAll();
+        const at = text => calls.find(c => c.text === text);
+        const lean = c => c.right + c.size * 0.16;
+        const row = [at('E100'), at('-48.0°'), at('248°'), at('+180')];
+        assert.ok(row.every(Boolean), calls.map(c => c.text).join());
+        assert.ok(row[0].left >= 78 && lean(row[0]) <= 196);
+        assert.ok(row[1].left >= 252 && lean(row[1]) <= 390);
+        assert.ok(row[2].left >= 440 && lean(row[2]) <= row[3].left + 4);
+        assert.ok(row[3].right <= 596);
+        assert.ok(row[3].size < row[2].size * 0.75);
+        const map = at(language === 'es' ? 'Mapa 4' : 'Map 4');
+        assert.ok(map.left >= 440 && map.right <= 574);
     }
 });
 
-test('six bars stay clear of signed numbers and the bottom row at maximum height', () => {
-    for (const language of ['en','es']) {
-        const frame = drawWidget({language, angles:[30,-30,80,-80,90,-90],heat:100,ethanol:100,retard:-48});
-        for (let i=0; i<6; i++) {
-            const color=rgba(i%2 ? METRIC_COLORS.oil : METRIC_COLORS.speed);
-            const x=80+i*88;
-            for (const y of [218,247,272]) assert.deepEqual(pixel(frame,x,y),color);
-            assert.equal(pixel(frame,x+30,257)[3],0);
-        }
-        for (const [start,end] of [[158,166],[168,179],[209,215],[275,285],[318,329],[332,340]]) {
-            assert(frame.subarray(start*2400,end*2400).every(v=>v===0), 'clearance at '+start);
-        }
-    }
-});
-
-test('startup distinguishes missing sensors and real zero without unrelated fallback metrics', (t) => {
-    const calls = observeText(t, { preBoost: 0, boost: 1, torque: 500, rpm: 6000, angles: [0, NaN, Infinity, '2'],
-        retard: 0, ethanol: 0, heat: null, outside: 10, intake: 50 });
-    assert.deepEqual(calls.map(call => call.text), [
-        '0', 'psi', 'Ignition °', '0.0', '—', '—', '—', '—', '—',
-        'Avg pull', '0.0°', 'Ethanol', '0%', 'IAT diff', '—',
-    ]);
+test('missing readings show a dash, real zeros stay zero and an unknown map draws no tag', t => {
+    const texts = values => { const out = observeText(t, values).map(c => c.text); t.mock.restoreAll(); return out; };
+    assert.deepEqual(texts({}).sort(), [...SCALE, '—', 'peak —', '—', '—', '—'].sort());
+    const zero = texts({ preBoost: 0, peak: 0, ethanol: 0, retard: 0, intake: 0, heat: 0, angles: [1, 2, 3], rpm: 6000, torque: 500 });
+    assert.deepEqual(zero.sort(), [...SCALE, '0.0', 'psi', 'peak 0.0', 'E0', '0.0°', '32°', '+0'].sort());
+    assert.ok(!texts({ map: NaN }).some(text => /map/i.test(text)));
+    assert.ok(texts({ intake: 20, heat: null }).includes('68°'));
+    assert.deepEqual(texts({ preBoost: null, boost: 1 }), texts({}), 'boost after the throttle never stands in');
     assert(drawWidget(null).equals(drawWidget({})));
 });
 
-test('fallback boost and temperature difference always use SAE', (t) => {
-    for (const language of ['en', 'es']) {
-        const sample = { language, preBoost: NaN, boost: 1, heat: 10 };
-        const calls = observeText(t, { ...sample, units: 'metric' }).map(call => call.text);
-        t.mock.restoreAll();
-        assert.equal(calls[0], '15');
-        assert.equal(calls.at(-1), '18°F');
-        const expected = drawWidget({ ...sample, units: 'sae' });
-        assert(expected.equals(drawWidget({ ...sample, units: 'metric' })));
-        assert(expected.equals(drawWidget(sample)));
+const PSI = 14.5037738;
+const slats = (boost, peak) => {
+    const frame = drawWidget({ preBoost: boost / PSI, peak: peak == null ? null : peak / PSI });
+    return Array.from({ length: 20 }, (_, i) => {
+        const y = 311, x = Math.round(30 + 27.2 * i + 10.6 + (322 - y) * 0.126);
+        return { '#8c00ff': 'V', '#ffffff': 'W', '#2a0057': '.' }['#' + Buffer.from(pixel(frame, x, y).slice(0, 3)).toString('hex')] || '?';
+    }).join('');
+};
+
+test('each slat is 2 psi of a fixed 40 psi scale', () => {
+    assert.equal(slats(0), '.'.repeat(20));
+    assert.equal(slats(26), 'V'.repeat(13) + '.'.repeat(7));
+    assert.equal(slats(27.8), 'V'.repeat(14) + '.'.repeat(6), 'a slat fills from the left');
+    assert.equal(slats(26.4), 'V'.repeat(13) + '.'.repeat(7));
+    assert.equal(slats(47), 'V'.repeat(20));
+    assert.equal(slats(NaN), '.'.repeat(20));
+    assert.equal(slats(-0.4), '.'.repeat(20));
+});
+
+test('the peak slat is white once boost falls below it', () => {
+    assert.equal(slats(2, 29.6), 'V' + '.'.repeat(13) + 'W' + '.'.repeat(5));
+    assert.equal(slats(29.6, 29.6).includes('W'), false);
+    assert.equal(slats(28.6, 29.6).includes('W'), false, 'same slat');
+    assert.equal(slats(10, 30), 'V'.repeat(5) + '.'.repeat(9) + 'W' + '.'.repeat(5), 'a whole step belongs to the slat it filled');
+    assert.equal(slats(30, 46), 'V'.repeat(15) + '....W');
+});
+
+test('slats stay between the header and the bottom row', () => {
+    const frame = drawWidget({ preBoost: 45 / PSI });
+    const violet = rgba('#8c00ff').slice(0, 3).join();
+    let top = 440, bottom = 0;
+    for (let y = 70; y < 356; y++) for (let x = 0; x < WIDGET_WIDTH; x++) {
+        if (pixel(frame, x, y).slice(0, 3).join() === violet) { top = Math.min(top, y); bottom = y; }
+    }
+    assert.ok(top > 95 && bottom < 325, top + '-' + bottom);
+});
+
+test('the scale marks every fifth slat and a line separates the bottom row', t => {
+    const calls = observeText(t, { preBoost: 1 });
+    t.mock.restoreAll();
+    SCALE.forEach((text, i) => {
+        const mark = calls.find(c => c.text === text);
+        assert.ok(Math.abs((mark.left + mark.right) / 2 - (30 + 136 * i - 3)) < 2, text);
+        assert.ok(mark.right < WIDGET_WIDTH);
+    });
+    for (const values of [{ preBoost: 1 }, { map: 2, mapChanged: true }]) {
+        const frame = drawWidget(values);
+        for (const x of [40, 300, 560]) assert.ok(pixel(frame, x, 357)[3] > 100, 'line at ' + x);
     }
 });
 
-test('PP FUEL compares actual and target on one row each, with fixed psi and precision', t => {
-    const sample = { fuel: true, units: 'metric', rail: 4961.2, railTarget: 4999.7, lambda: 0.819,
-        lambdaTarget: 0.84, lowPsi: 72.6, ethanol: 67.2, boost: 1.3, heat: 23 };
-    const calls = observeText(t, sample);
-    assert.deepEqual(calls.map(c => c.text), ['Target',
-        'HPFP', '4961', '5000', 'LPFP', '73',
-        'Lambda', '0.82', '0.84', 'Ethanol', '67%']);
-    assert.equal(calls[2].baseline, calls[7].baseline);
-    assert.equal(calls[3].baseline, calls[8].baseline);
-    assert(calls[3].right < calls[0].left && calls[0].right < calls[8].left);
-    assert(calls[0].baseline > calls[3].baseline - calls[3].size / 2);
-    assert(calls[0].baseline < calls[3].baseline);
-    assert(calls[2].size > calls[3].size);
+test('the spark plug turns red from three degrees of average retard', () => {
+    const red = '#ff0020', amber = '#ff9900';
+    for (const [retard, color, other] of [[-2.625, amber, red], [-3, red, amber], [null, amber, red]]) {
+        const frame = drawWidget({ retard });
+        assert.ok(rows(frame, color, 366, 424) > 100, retard + ' ' + color);
+        assert.equal(rows(frame, other, 366, 424), 0);
+    }
+});
+
+test('a map switch replaces boost with the new map and keeps the bottom row', t => {
+    const texts = observeText(t, { ...PULLING, mapChanged: true }).map(c => c.text);
+    assert.deepEqual(texts.sort(), ['Map', '3', 'E46', '-0.8°', '98°', '+24'].sort());
+});
+
+test('a status caption replaces the logo and the map tag', t => {
+    const texts = observeText(t, { map: 2, mapChanged: true, status: 'Reader offline' }).map(c => c.text);
+    assert.ok(texts.includes('Reader offline') && !texts.some(text => /^Map/.test(text)));
+});
+
+const FUEL = { view: 'ppfuel', units: 'metric', rail: 4961.2, railTarget: 4999.7, lambda: 0.819,
+    lambdaTarget: 0.84, lowPsi: 72.6, ethanol: 67.2, boost: 1.3, heat: 23 };
+
+test('PP FUEL prints actual, target, low-side pressure and ethanol with fixed precision and no words but psi', t => {
+    const calls = observeText(t, FUEL);
+    t.mock.restoreAll();
+    assert.deepEqual(calls.map(c => c.text).sort(), ['Fuel', '4961', '5000', '0.82', '0.84', '73', 'psi', 'E67'].sort());
+    const at = text => calls.find(c => c.text === text);
+    assert.ok(at('4961').size > at('5000').size && at('0.82').size > at('0.84').size);
     const canvas = new Canvas(WIDGET_WIDTH, WIDGET_HEIGHT);
-    drawWidget({ boost: 1.2, angles: [1, 2, 3, 4, 5, 6] }, canvas);
-    assert(drawWidget(sample, canvas).equals(drawWidget(sample)));
+    drawWidget(PULLING, canvas);
+    assert(drawWidget(FUEL, canvas).equals(drawWidget(FUEL)));
     assert(drawWidget({}, canvas).equals(drawWidget({})));
 });
 
-test('PP FUEL keeps missing channels separate from zero and fits Spanish headings', t => {
-    const calls = observeText(t, { fuel: true, language: 'es', rail: 0, railTarget: null, lambda: Infinity,
-        lambdaTarget: 1, lowPsi: '60', ethanol: 0 });
-    assert.deepEqual(calls.slice(2, 4).map(c => c.text), ['0', '—']);
-    assert.deepEqual(calls.slice(7, 9).map(c => c.text), ['—', '1.00']);
-    assert.equal(calls[5].text, '—');
-    assert.equal(calls[10].text, '0%');
-    assert.equal(calls[0].text, 'Objetivo');
-    assert.equal(calls[9].text, 'Etanol');
-    for (const label of calls.slice(0, 1)) assert(label.left > 223 && label.right < 377);
-    for (const left of calls.slice(1, 6)) assert(left.left > 36 && left.right < 300);
-    for (const right of calls.slice(6)) assert(right.left > 300 && right.right < 564);
+test('PP FUEL keeps missing channels separate from zero', t => {
+    const texts = observeText(t, { view: 'ppfuel', language: 'es', rail: 0, railTarget: null, lambda: Infinity,
+        lambdaTarget: 1, lowPsi: '60', ethanol: 0 }).map(c => c.text);
+    assert.deepEqual(texts.sort(), ['Combustible', '0', '—', '—', '1.00', '—', 'E0'].sort());
+});
+
+test('PP FUEL values stay clear of the gauges and of each other at their widest', t => {
+    const calls = observeText(t, { view: 'ppfuel', language: 'es', rail: 5076, railTarget: 5080, lambda: 16.23, lambdaTarget: 1.27, lowPsi: 145, ethanol: 100 });
+    t.mock.restoreAll();
+    const at = text => calls.find(c => c.text === text);
+    const lean = c => c.right + c.size * 0.16;
+    assert.ok(lean(at('5076')) <= 356 && lean(at('16.23')) <= 356);
+    assert.ok(lean(at('5080')) <= 588 && lean(at('1.27')) <= 588);
+    assert.ok(lean(at('145')) <= at('psi').left + 4 && at('psi').right <= 330);
+    assert.ok(lean(at('E100')) <= 588);
+    assert.ok(at('Combustible').left >= 380 && at('Combustible').right <= 574);
+});
+
+const fuelBar = (values, y) => {
+    const frame = drawWidget({ view: 'ppfuel', ...values });
+    return Array.from({ length: 12 }, (_, i) => {
+        const hex = Buffer.from(pixel(frame, Math.round(356 + i * 18.8 + 6.9 + 23 * 0.21), y).slice(0, 3)).toString('hex');
+        return { ff0080: 'R', ffd500: 'L', ffffff: 'W', '2a0057': '.' }[hex] || '?';
+    }).join('');
+};
+
+test('PP FUEL gauges show actual against a white target slat', () => {
+    const rail = (rail, railTarget) => fuelBar({ rail, railTarget }, 133);
+    assert.equal(rail(3000, null), 'RRRRRR......', '500 psi a slat');
+    assert.equal(rail(2500, 3000), 'RRRRRW......');
+    assert.equal(rail(3500, 3000), 'RRRRRWR.....', 'the target shows through a higher actual');
+    assert.equal(rail(null, 3000), '.....W......');
+    assert.equal(rail(9000, null), 'RRRRRRRRRRRR');
+    const lambda = (lambda, lambdaTarget) => fuelBar({ lambda, lambdaTarget }, 263);
+    assert.equal(lambda(0.85, null), 'LLLLL.......', '0.05 a slat from 0.60');
+    assert.equal(lambda(1, 0.85), 'LLLLWLLL....');
+    assert.equal(lambda(0.5, null), '............');
+    assert.equal(lambda(16, 1), 'LLLLLLLWLLLL');
+});
+
+test('PP FUEL draws its own icons and hides its tag behind a status', t => {
+    const frame = drawWidget(FUEL);
+    for (const [color, x0, y0] of [['#ff0080', 24, 103], ['#ffd500', 24, 233], ['#ffffff', 360, 160], ['#ffffff', 360, 290], ['#0a7bff', 22, 368], ['#00f050', 330, 368]]) {
+        let n = 0;
+        for (let y = y0; y < y0 + 56; y++) for (let x = x0; x < x0 + 50; x++) if (pixel(frame, x, y).slice(0, 3).join() === rgba(color).slice(0, 3).join()) n++;
+        assert.ok(n > 150, color + ' at ' + x0 + ',' + y0 + ': ' + n);
+    }
+    const texts = observeText(t, { ...FUEL, status: 'Reader offline' }).map(c => c.text);
+    assert.ok(texts.includes('Reader offline') && !texts.includes('Fuel'));
+});
+
+const texts = (t, values) => {
+    const out = observeText(t, values).map(c => c.text);
+    t.mock.restoreAll();
+    return out.sort();
+};
+const lean = c => c.right + c.size * 0.16;
+const color = (frame, x, y) => '#' + Buffer.from(pixel(frame, Math.round(x), y).slice(0, 3)).toString('hex');
+const inked = (frame, wanted, x0, y0) => {
+    let n = 0;
+    for (let y = y0; y < y0 + 56; y++) for (let x = x0; x < x0 + 56; x++) if (color(frame, x, y) === wanted) n++;
+    return n;
+};
+
+const BOOST = { view: 'ppboost', preBoost: 22.8 / PSI, boostTarget: 26 / PSI, wastegate: 12.4, retard: 0, intake: 47.8, heat: 22.2 };
+
+test('PP BOOST prints boost, target, wastegate, retard and intake temperature', t => {
+    assert.deepEqual(texts(t, BOOST), [...SCALE, 'Boost', '22.8', 'psi', '26.0', '12%', '0.0°', '118°', '+40'].sort());
+    assert.deepEqual(texts(t, { view: 'ppboost', wastegate: 0, boostTarget: 0 }),
+        [...SCALE, 'Boost', '—', '0.0', '0%', '—', '—'].sort());
+    const frame = drawWidget(BOOST);
+    assert.ok(inked(frame, '#ffffff', 30, 190) > 150, 'crosshair');
+    assert.ok(inked(frame, '#0a7bff', 22, 368) > 500, 'wastegate');
+    assert.ok(!texts(t, { ...BOOST, status: 'Reader offline' }).includes('Boost'));
+});
+
+test('PP BOOST marks the target in white above or below actual boost', () => {
+    const bars = (boost, target) => {
+        const frame = drawWidget({ view: 'ppboost', preBoost: boost / PSI, boostTarget: target / PSI });
+        return Array.from({ length: 20 }, (_, i) => ({ '#8c00ff': 'V', '#ffffff': 'W', '#2a0057': '.' })[
+            color(frame, 30 + 27.2 * i + 10.6 + 11 * 0.126, 311)] || '?').join('');
+    };
+    assert.equal(bars(20, 26), 'V'.repeat(10) + '..W' + '.'.repeat(7));
+    assert.equal(bars(26, 20), 'V'.repeat(9) + 'WVVV' + '.'.repeat(7));
+    assert.equal(bars(20, NaN), 'V'.repeat(10) + '.'.repeat(10));
+});
+
+const HEAT = { view: 'ppheat', oil: 103, coolant: 94, gearbox: 80, oilPressure: 4.9, intake: 47.8, heat: 22.2 };
+
+test('PP HEAT prints three temperatures, oil pressure and intake temperature', t => {
+    assert.deepEqual(texts(t, HEAT), ['Heat', '217', '°', '201', '°', '176', '°', '71', 'psi', '118°', '+40'].sort());
+    assert.deepEqual(texts(t, { view: 'ppheat', oil: 0, oilPressure: 0 }), ['Heat', '32', '°', '—', '—', '0', 'psi', '—'].sort());
+});
+
+test('PP HEAT rows are blue while cold, green when ready and red when hot', () => {
+    const [cold, ready, hot, unknown] = ['#0a7bff', '#00f050', '#ff0020', '#8c00ff'];
+    const cases = { oil: [0, [69.9, cold], [70, ready], [124.9, ready], [125, hot]],
+        coolant: [1, [69.9, cold], [70, ready], [114.9, ready], [115, hot]],
+        gearbox: [2, [49.9, cold], [50, ready], [114.9, ready], [115, hot]] };
+    for (const key of Object.keys(cases)) {
+        const [row, ...steps] = cases[key];
+        for (const [value, wanted] of steps.concat([[null, unknown]])) {
+            const frame = drawWidget({ view: 'ppheat', [key]: value });
+            assert.ok(inked(frame, wanted, 24, 88 + row * 89) > 150, key + ' ' + value);
+            assert.equal(color(frame, 300 + 7 + 23 * 0.21, 119 + row * 89), value === null ? '#2a0057' : wanted, key + ' ' + value);
+        }
+    }
+});
+
+test('PP HEAT gauges fill 15 degrees Fahrenheit a slat from 60', () => {
+    const lit = value => {
+        const frame = drawWidget({ view: 'ppheat', oil: (value - 32) / 1.8 });
+        return Array.from({ length: 14 }, (_, i) => color(frame, 300 + 20.1 * i + 7.5 + 23 * 0.21, 119) === '#2a0057' ? '.' : 'X').join('');
+    };
+    assert.equal(lit(60), '.'.repeat(14));
+    assert.equal(lit(210), 'X'.repeat(10) + '....');
+    assert.equal(lit(300), 'X'.repeat(14));
+});
+
+const KNOCK = { view: 'ppknock', cylinders: [0, -0.4, -3, 0, -0.8, 0.5], worst: -3.4, worstCylinder: 3, preBoost: 26.2 / PSI, retard: -0.75 };
+
+test('PP KNOCK prints each cylinder, boost, average retard and the worst cylinder', t => {
+    assert.deepEqual(texts(t, KNOCK), ['Knock', '1', '2', '3', '4', '5', '6', '0.0', '-0.4', '-3.0', '0.0', '-0.8', '+0.5',
+        '26.2', '-0.8°', '-3.4°', '#3'].sort());
+    const none = ['Knock', '1', '2', '3', '4', '5', '6'];
+    assert.deepEqual(texts(t, { view: 'ppknock' }), [...none, ...Array(9).fill('—')].sort());
+    assert.deepEqual(texts(t, { view: 'ppknock', cylinders: [0, null, 0, 0, 0, 0], preBoost: 0, retard: 0, worst: 0, worstCylinder: null }),
+        [...none, ...Array(5).fill('0.0'), '—', '0.0', '0.0°', '0.0°'].sort());
+});
+
+test('PP KNOCK bars hang from the top to five degrees and turn red from three', () => {
+    const depth = angle => {
+        const frame = drawWidget({ view: 'ppknock', cylinders: [0, angle, 0, 0, 0, 0] });
+        const seen = {};
+        for (let y = 148; y < 252; y++) {
+            const c = color(frame, 30 + 93 + 35 + (254 - y) * 0.12, y);
+            seen[c] = (seen[c] || 0) + 1;
+        }
+        return seen;
+    };
+    assert.deepEqual(depth(0), { '#2a0057': 104 });
+    assert.deepEqual(depth(2), { '#2a0057': 104 });
+    assert.deepEqual(depth(null), { '#2a0057': 104 });
+    assert.ok(Math.abs(depth(-2.5)['#8c00ff'] - 52) <= 2);
+    assert.ok(Math.abs(depth(-3)['#ff0020'] - 63) <= 2);
+    assert.equal(depth(-12)['#ff0020'], 104);
+    const frame = drawWidget({ view: 'ppknock', cylinders: [-3, 0, 0, 0, 0, 0], worst: -3 });
+    assert.ok(inked(frame, '#ff0020', 50, 82) > 300 && inked(frame, '#ff0020', 374, 368) > 300);
+    assert.equal(inked(drawWidget({ view: 'ppknock', worst: -2.9 }), '#ff0020', 374, 368), 0);
+});
+
+const PULL = { view: 'pppull', pull: { peak: 26.8 / PSI, from: 3104, to: 6951, retard: -1.5, railDrop: -140.4, lambda: 0.841, intakeRise: 12.2 } };
+
+test('PP PULL sums up the last pull', t => {
+    assert.deepEqual(texts(t, PULL), ['Last pull', '26.8', 'psi', 'peak', '3100 to 6950 rpm', 'avg', '-1.5°', 'psi', '-140',
+        'lean', '0.84', 'IAT', '+22°'].sort());
+    assert.deepEqual(texts(t, { view: 'pppull', pull: { peak: 1, from: null, to: 5000, retard: null, railDrop: 0, lambda: null, intakeRise: 0 } }),
+        ['Last pull', '14.5', 'psi', 'peak', '—', 'avg', '—', 'psi', '0', 'lean', '—', 'IAT', '+0°'].sort());
+    assert.ok(inked(drawWidget({ view: 'pppull', pull: { retard: -3 } }), '#ff0020', 24, 314) > 100);
+});
+
+test('PP PULL says when there has been no pull instead of showing dashes', t => {
+    for (const pull of [null, undefined]) {
+        assert.deepEqual(texts(t, { view: 'pppull', pull }), ['Last pull', 'No pull yet', 'Starts above 5 psi'].sort());
+    }
+    assert.deepEqual(texts(t, { view: 'pppull', pull: null, language: 'es' }),
+        ['Última pasada', 'Aún sin pasadas', 'Empieza a más de 5 psi'].sort());
+});
+
+const WIDEST = {
+    ppboost: { preBoost: 2.8, boostTarget: 2.7, wastegate: 100, retard: -48, intake: 120, heat: 100 },
+    ppheat: { oil: 150, coolant: 140, gearbox: -40, oilPressure: 10, intake: 120, heat: 100 },
+    ppknock: { cylinders: [-12.8, -48.5, -10.1, -22.2, -33.3, -44.4], worst: -48.5, worstCylinder: 6, preBoost: 2.8, retard: -48 },
+    pppull: { pull: { peak: 2.8, from: 2850, to: 7200, retard: -48, railDrop: -5080, lambda: 1.27, intakeRise: 88 } },
+};
+
+// Texts that share a line, left to right. A number is the space the next one's icon needs.
+const LINES = {
+    ppboost: [['40.6', 0, 'psi'], ['100%', 50, '-48.0°', 50, '248°', 0, '+180']],
+    ppheat: [['145', 0, 'psi', 50, '248°', 0, '+180']],
+    ppknock: [['-12.8', 0, '-48.5', 0, '-10.1', 0, '-22.2', 0, '-33.3', 0, '-44.4'], ['40.6', 50, '-48.0°', 50, '-48.5°', 0, '#6']],
+    pppull: [['40.6', 0, 'psi'], ['-48.0°', 0, '-5080', 0, '1.27', 0, '+158°'], ['avg', 50, 'psi', 50, 'lean', 50, 'IAT']],
+};
+
+test('the four newer widgets keep every text apart at its widest, in both languages', t => {
+    for (const language of ['en', 'es']) for (const view of Object.keys(WIDEST)) {
+        const calls = observeText(t, { view, language, ...WIDEST[view] });
+        t.mock.restoreAll();
+        for (const c of calls) {
+            assert.ok(c.left >= 14 && c.right <= 592, language + ' ' + view + ' ' + c.text + ' ' + c.left + '-' + c.right);
+            assert.ok(c.size >= 18, language + ' ' + view + ' ' + c.text + ' size ' + c.size);
+        }
+        for (const line of LINES[view]) for (let i = 0; i + 2 < line.length; i += 2) {
+            // The large pressure has a larger psi than the captions.
+            const find = (text, after, size) => calls.filter(c => c.left > after && c.size > size && c.text === translator(language)(text))
+                .sort((c, d) => c.left - d.left)[0];
+            const a = find(line[i], 0, 0), b = find(line[i + 2], a.left, a.size > 100 ? 25 : 0);
+            assert.ok(lean(a) <= b.left - line[i + 1] + 5, [language, view, a.text, lean(a), b.text, b.left].join(' '));
+        }
+        const line = view === 'pppull' ? 301 : 357;
+        for (const x of [40, 300, 560]) assert.equal(color(drawWidget({ view, ...WIDEST[view] }), x, line), '#8c00ff');
+    }
+    const heat = observeText(t, { view: 'ppheat', ...WIDEST.ppheat }).filter(c => ['302', '284', '-40', '°'].includes(c.text));
+    assert.ok(heat.length === 6 && heat.every(c => lean(c) <= 300), 'temperatures stay left of their gauges');
+});
+
+test('every widget repaints for what it shows and for nothing else', () => {
+    const base = { ppdata: PULLING, ppfuel: FUEL, ppboost: BOOST, ppheat: HEAT, ppknock: KNOCK, pppull: PULL };
+    const changes = {
+        ppboost: { preBoost: 1, boostTarget: 1, wastegate: 50, retard: -1, intake: 10, heat: 1 },
+        ppheat: { oil: 60, coolant: 60, gearbox: 20, oilPressure: 1, intake: 10, heat: 1 },
+        ppknock: { cylinders: [0, 0, 0, 0, 0, 0], worst: -9, worstCylinder: 5, preBoost: 1, retard: -2 },
+        pppull: { pull: null },
+    };
+    for (const view of Object.keys(base)) {
+        const values = { ...base[view], view }, same = widgetSignature(values);
+        for (const other of Object.keys(base)) if (other !== view) assert.notEqual(widgetSignature({ ...values, view: other }), same);
+        assert.equal(widgetSignature({ ...values, rpm: 900, at: 5, outside: 4 }), same);
+        assert.notEqual(widgetSignature({ ...values, language: 'es' }), same);
+        assert.notEqual(widgetSignature({ ...values, status: 'Reader offline' }), same);
+        for (const key of Object.keys(changes[view] || {})) {
+            const changed = { ...values, [key]: changes[view][key] };
+            assert.notEqual(widgetSignature(changed), same, view + ' ' + key);
+            assert.ok(!drawWidget(changed).equals(drawWidget(values)), view + ' ' + key);
+        }
+    }
+    assert.equal(widgetSignature({ ...HEAT, oil: 103.05 }), widgetSignature(HEAT));
+    for (const key of Object.keys(PULL.pull)) {
+        assert.notEqual(widgetSignature({ view: 'pppull', pull: { ...PULL.pull, [key]: null } }), widgetSignature(PULL), key);
+    }
+    // A reading that prints the same but crosses a color step must repaint.
+    assert.notEqual(widgetSignature({ ...HEAT, oil: 69.95 }), widgetSignature({ ...HEAT, oil: 70 }));
+});
+
+test('an unknown or missing view draws PP DATA', () => {
+    for (const view of [undefined, null, 'constructor', 'other']) {
+        assert(drawWidget({ ...PULLING, view }).equals(drawWidget({ ...PULLING, view: 'ppdata' })));
+    }
 });

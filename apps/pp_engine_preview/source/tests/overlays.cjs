@@ -582,7 +582,10 @@ test('renderer confines surfaces and touch claims to individual controls and clo
     assert.ok(clients.every((client) => client.closed && !client.visible && !client.claims.length));
 });
 
-test('PP switch sits beside passenger heat with no shortcuts and independent touch and paint', async t => {
+test('PP DASH sits beside the heated wheel, clear of the BMW controls, with no shortcuts and independent touch and paint', async t => {
+    // Pictures belong to the recorder that made them. The packaged tool carries its own copy.
+    const tool = require('node:fs').realpathSync(require.resolve('../tools/pp-data-overlays/strip'));
+    const { play } = require('node:module').createRequire(tool)('../../package/renderer/kit/record');
     const clients = [], taps = [];
     let now = 10000;
     const strip = startStrip(() => {
@@ -599,26 +602,41 @@ test('PP switch sits beside passenger heat with no shortcuts and independent tou
         const areas=hitAreas(n,{...heaters,widget:true});
         const pp=areas.pop();
         assert.equal(pp.key,'widget');
-        assert(areas.every(area=>area.x+area.w<pp.x));
-        assert(pp.x+pp.w<=2880);
+        assert(areas.every(area=>area.x+area.w<pp.x || area.x>pp.x+pp.w));
+        // BMW draws seat ventilation from x 222 on cars that have it.
+        assert(pp.x>=20+120 && pp.x+pp.w<=222);
     }
     const show=widget=>strip.replace(0,[],{...heaters,widget});
     show(true);
     now+=16000;
     show(true);
-    const pp=clients.find(c=>c.box.x===2620);
-    assert.deepEqual(pp.box,{x:2620,y:853,w:120,h:94,scale:1});
+    const pp=clients.find(c=>c.box.x===141);
+    assert.deepEqual(pp.box,{x:141,y:840,w:80,h:120,scale:1});
     assert.equal(pp.image.d[3],0);
+    const painted=(r,g,b)=>{let n=0;for(let i=0;i<pp.image.d.length;i+=4)
+        if(pp.image.d[i]===r&&pp.image.d[i+1]===g&&pp.image.d[i+2]===b&&pp.image.d[i+3]===255)n++;return n;};
+    assert(painted(0x75,0x32,0xe5)>100 && painted(255,255,255)>100, 'the PP logo');
+    assert(painted(0,0xf0,0x50)>100 && !painted(255,0,0x20), 'a green word while on');
     const on=pp.image.png();
-    pp.emit('touch','down',60,45);
+    pp.emit('touch','down',37,45);
     pp.emit('touch','move',-2,45);
-    pp.emit('touch','up',60,45);
+    pp.emit('touch','up',37,45);
     assert.deepEqual(taps,[]);
-    pp.emit('touch','down',60,45);
-    pp.emit('touch','up',60,45);
+    pp.emit('touch','down',37,45);
+    pp.emit('touch','up',37,45);
     assert.deepEqual(taps,['widget']);
+    // The whole surface is the button, not only the logo and the word.
+    assert.deepEqual(pp.rects,[{x:0,y:0,w:80,h:120}]);
+    for(const [x,y] of [[0,0],[79,0],[0,119],[79,119],[40,68]]){
+        taps.length=0;
+        pp.emit('touch','down',x,y);
+        pp.emit('touch','up',x,y);
+        assert.deepEqual(taps,['widget'],x+','+y);
+    }
+    const alpha=(x,y)=>pp.image.d[(y*pp.image.w+x)*4+3];
+    for(let y=0;y<120;y++) assert(!alpha(0,y) && !alpha(79,y),'nothing is cut off at the sides');
     show(false);
-    assert.notDeepEqual(pp.image.png(),on);
+    assert(painted(255,0,0x20)>100 && !painted(0,0xf0,0x50), 'a red word while off');
     if(process.env.PP_SWITCH_PREVIEW){
         const fs=require('node:fs');
         fs.writeFileSync(process.env.PP_SWITCH_PREVIEW+'-on.png',on);

@@ -108,7 +108,7 @@ class StorePackageTest(unittest.TestCase):
                 self.assertIn("package/data/settings-store.js", members)
                 self.assertIn("package/data/shift-encouragement.js", members)
                 self.assertIn("package/renderer/shift-artwork.js", members)
-                for asset in ("performance-widget.js", "wordmark.gz", "turbo.gz"):
+                for asset in ("performance-widget.js", "wordmark.js", "wordmark.gz", "widget-icons.gz"):
                     self.assertNotIn("package/renderer/" + asset, members)
                 for module in ("fault-catalog.js", "fault-meanings.js", "fault-variant-meanings.js",
                                "fault-public-codes.json", "fault-public-codes.LICENSE", "fault-bulletin-labels.json",
@@ -162,6 +162,14 @@ class StorePackageTest(unittest.TestCase):
                      "8bba7b5cf29f5b864fae4f32a38609f11e7a7d3cfd59080a814b0474a937fd36"),
                     ("ppfuel", "PP FUEL", 43204329, "0x4d4755505046",
                      "7b2cbebfddd13f2ef8c374c506edf39249b63a67f47ebe624b1d8ec169830d0d"),
+                    ("ppboost", "PP BOOST", 43204330, "0x4d4755505042",
+                     "2e71afba4277260d38fe0a51d4b7277e12bf83165cc62b85b6d3fc79a39074ac"),
+                    ("ppheat", "PP HEAT", 43204331, "0x4d4755505048",
+                     "094a607d29c45592e15ccc7d64a844ab842b58fc0638b528370ae760d1e142a9"),
+                    ("ppknock", "PP KNOCK", 43204332, "0x4d475550504b",
+                     "e0a446a586fd278d710bc5cc3ea290a4b2b81065b6a14acbc20940c8126a3788"),
+                    ("pppull", "PP PULL", 43204333, "0x4d4755505050",
+                     "c83cc0af59486209c67ab4fda671ea1018fe30d635ce9f37f6e2ae62b62b8a25"),
                 ]
                 for target, title, content, scene, digest in widgets:
                     widget_path = f"cluster-render.d/{target}.conf"
@@ -218,7 +226,7 @@ class StorePackageTest(unittest.TestCase):
                 for font in ("label.json", "num.json", "value.json", "NOTICE"):
                     self.assertIn("files/package/renderer/kit/fonts/" + font, members)
                 self.assertIn("files/tools/pp-data-overlays/widget-client.js", members)
-                self.assertFalse(any("/shift-artwork/" in name or name.endswith(("/wordmark.gz", "/turbo.gz", "/widget.js"))
+                self.assertFalse(any("/shift-artwork/" in name or name.endswith(("/performance-widget.js", "/widget-icons.gz", "/widget.js"))
                                      for name in members))
 
             widget_root = store / widget_entry["path"]
@@ -244,7 +252,7 @@ class StorePackageTest(unittest.TestCase):
                                      or "/widget-intake.js" in name for name in members))
                 self.assertEqual({name for name in members if "/shift-artwork/" in name},
                                  {f"files/package/renderer/shift-artwork/{i}.rgba.gz" for i in range(1, 9)})
-                for asset in ("performance-widget.js", "wordmark.gz", "turbo.gz"):
+                for asset in ("performance-widget.js", "wordmark.js", "wordmark.gz", "widget-icons.gz"):
                     self.assertIn("files/package/renderer/" + asset, members)
                 worker = archive.extractfile("files/tools/pp-data-overlays/widget-layer.js").read()
                 self.assertIn(b"new ClusterRender('pp-data-widgets')", worker)

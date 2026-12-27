@@ -14,7 +14,7 @@
  * The general request API rejects writes, including clearing faults (14). The dedicated
  * clearFaults() path sends only 14 FF FF FF to one ECU after running the caller's safety check.
  * adjustMhd() only permits the named MHD selector and value pairs at the DME.
- * readMhdEthanol() is a second fixed one-byte read, limited to software with a known address.
+ * readMhd() sends one fixed MHD or timing memory read, limited to software with a known address.
  * readMhdMap() is a fixed one-byte read after a matching software ID. The general API rejects 23.
  * Other rejected services include sessions (10), resets (11), security access (27), communication control (28), dynamic identifiers (2C),
  * writes (2E), I/O control (2F), routines (31), downloads (34-37), tester present (3E), DTC
@@ -36,7 +36,7 @@
  *   link.cancel()                                // drop queued work and stop collecting fault scan replies
  */
 const EventEmitter = require('events');
-const { MHD_ETHANOL_READ, hasMhdEthanol } = require('../cluster-signals');
+const { MHD_MODES, mhdMode, TIMING_ID, timingRead, orderTiming } = require('../cluster-signals');
 const { Diag, TasuRefusal, hex, NRC, ALL, replyTo } = require('./diag');
 
 const READ = Object.freeze({ 0x22: 'ReadDataByIdentifier', 0x19: 'ReadDTCInformation', 0x01: 'OBD current data', 0x09: 'OBD vehicle information' });
@@ -116,7 +116,7 @@ class ReadOnlyDiag {
         this.mhdReadyAt = 0;
         this.mhdMapActive = null;
         this.mhdMapReadyAt = 0;
-        this.mhdEthanol = undefined;  // known once the DME software list was read
+        this.mhdMode = undefined;     // known once the DME software list was read
     }
 
     async init() { await LINKS.get(this).init(); return this; }
@@ -271,8 +271,8 @@ class ReadOnlyDiag {
         });
     }
 
-    /** 63 <percent> or a refusal, null without an answer, undefined while a memory reply may be late. */
-    readMhdEthanol(timeoutMs) {
+    /** 63 <bytes> or a refusal, null without an answer, undefined while a memory reply may be late. */
+    readMhd(id, timeoutMs) {
         return this.queue(async () => {
             if (Date.now() < this.mhdMapReadyAt) return undefined;
             const gen = this.gen;
@@ -282,25 +282,34 @@ class ReadOnlyDiag {
             const opts = { signal, sendDeadlineMs: 1500, hardTimeoutMs: 2 * timeoutMs, maxRetries: 0, beforeSend };
             this.mhdMapActive = signal;
             try {
-                if (this.mhdEthanol === undefined) {
+                if (this.mhdMode === undefined) {
                     const software = await diag.physical(0x12, 0x22, MHD_SOFTWARE_DID, timeoutMs,
                         (u) => u[0] === 0x62 && u[1] === 0xF1 && u[2] === 0x01, opts);
                     if (gen !== this.gen) return undefined;
-                    this.mhdEthanol = hasMhdEthanol(software);
-                    if (this.mhdEthanol === undefined) return null;
-                    if (this.mhdEthanol) await sleep(this.gapMs);
+                    this.mhdMode = mhdMode(software);
+                    if (this.mhdMode === undefined) return null;
+                    this.timing = timingRead(software);
+                    if (this.mhdMode) await sleep(this.gapMs);
                     if (gen !== this.gen) return undefined;
                 }
-                if (!this.mhdEthanol) return [0x7F, 0x23, 0x31];
+                const angles = id === TIMING_ID && this.timing;
+                const mode = id === TIMING_ID ? angles : MHD_MODES[this.mhdMode];
+                if (!mode || (!angles && mode.id !== id)) return [0x7F, 0x23, 0x31];
+                const size = 1 + mode.bytes[6];
                 // Shares the map read's late reply window: a 63 reply names no address.
-                const reply = await diag.physical(0x12, 0x23, MHD_ETHANOL_READ, timeoutMs,
-                    (u) => (u[0] === 0x63 && u.length === 2) || (u[0] === 0x7F && u[1] === 0x23 && u.length === 3),
+                const reply = await diag.physical(0x12, 0x23, mode.bytes, timeoutMs,
+                    (u) => (u[0] === 0x63 && u.length === size) || (u[0] === 0x7F && u[1] === 0x23 && u.length === 3),
                     Object.assign({}, opts, { beforeSend: () => {
                         beforeSend();
                         this.mhdMapReadyAt = Date.now() + MHD_REPLY_WINDOW_MS;
                     } }));
                 if (reply) this.mhdMapReadyAt = 0;
-                return gen === this.gen ? reply || null : undefined;
+                if (reply && reply[0] === 0x7F && mode.refused && [0x11, 0x12, 0x13, 0x14, 0x31].includes(reply[2])) {
+                    this.mhdMode = mode.refused;
+                    return null;
+                }
+                if (gen !== this.gen) return undefined;
+                return reply && angles && reply[0] === 0x63 ? orderTiming(reply, angles.order) : reply || null;
             } finally {
                 this.mhdMapActive = null;
             }

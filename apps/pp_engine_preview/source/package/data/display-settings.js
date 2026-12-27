@@ -1,6 +1,7 @@
 'use strict';
 
 const { displayUnit, toDisplay, fromDisplay, formatBoost } = require('./units');
+const { WIDGET_VIEWS } = require('./widget-views');
 const { MAX_RPM, shiftPoints, validShiftDestination, nextShiftDestination } = require('./shift-encouragement');
 
 // [label, native unit, default max, min, max, Metric hold step, SAE hold step]
@@ -53,7 +54,15 @@ class DisplaySettings {
         this.shiftDestination = validShiftDestination(saved.shiftDestination) ? saved.shiftDestination : 'head-unit';
         Object.assign(this, shiftPoints(saved, this.thresholdValue('rpm', 'alarm')));
         this.sae = this.units === 'sae';
+        // Every cluster widget is offered until the driver turns it off. One always stays.
+        this.clusterWidgets = {};
+        for (const name of WIDGET_VIEWS)
+            this.clusterWidgets[name] = !(saved.clusterWidgets && saved.clusterWidgets[name] === false);
+        if (!this.enabledWidgets.length) this.clusterWidgets[WIDGET_VIEWS[0]] = true;
     }
+
+    get widgetChoices() { return WIDGET_VIEWS.map((name) => ({ name, on: this.clusterWidgets[name] })); }
+    get enabledWidgets() { return WIDGET_VIEWS.filter((name) => this.clusterWidgets[name]); }
 
     get override() { return this.units === undefined ? undefined : this.units === 'sae'; }
     get shiftOnHeadUnit() { return this.shiftPointEncouragement && this.shiftDestination !== 'dash'; }
@@ -61,7 +70,7 @@ class DisplaySettings {
     saved() {
         return { scales: this.scales, thresholds: this.thresholds, units: this.units, mhdStrip: this.mhdStrip,
             language: this.language, shiftPointEncouragement: this.shiftPointEncouragement, shiftDestination: this.shiftDestination,
-            shiftStartRpm: this.shiftStartRpm, shiftOptimalRpm: this.shiftOptimalRpm };
+            shiftStartRpm: this.shiftStartRpm, shiftOptimalRpm: this.shiftOptimalRpm, clusterWidgets: this.clusterWidgets };
     }
 
     move(value, unit, difference, step) {
@@ -128,6 +137,12 @@ class DisplaySettings {
             return true;
         }
         const [key, control, direction] = id.split(':');
+        if (key === 'widget') {
+            const on = own(this.clusterWidgets, control) && this.clusterWidgets[control];
+            if (!own(this.clusterWidgets, control) || (on && this.enabledWidgets.length === 1)) return false;
+            this.clusterWidgets[control] = !on;
+            return true;
+        }
         if (id === 'shift:destination' && (this.shiftPointEncouragement || simulate)) {
             this.shiftDestination = nextShiftDestination(this.shiftDestination);
             return true;

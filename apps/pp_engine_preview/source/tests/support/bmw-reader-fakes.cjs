@@ -35,7 +35,7 @@ Module._load = function (request) {
             const reply = [request.serviceID + 0x40];
             const data = request.udsData;
             if (request.serviceID === 1) reply.push(data[0], 13, 72);
-            else for (let i = 0; i < data.length; i += 2) reply.push(data[i], data[i + 1], 100, 0);
+            else for (let i = 0; i < data.length; i += 2) reply.push(data[i], data[i + 1], ...(data[i] === 0x55 ? [2] : [100, 0]));
             setTimeout(() => receive({ errorCode: 0,
                 udsResponse: Buffer.from([0xf0, 0xf2, 0x71, 1, 15, 11, 0x12, 0, reply.length].concat(reply)) }), 10);
             return 0;

@@ -44,7 +44,8 @@ test('upgrading an existing PP DATA settings file preserves every saved value th
         assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), expected);
         const relaunched = load();
         assert.deepEqual({ fuelScale: relaunched.flow.k, ...relaunched.display.saved() },
-            { ...expected, shiftDestination: 'head-unit', shiftStartRpm: 6000, shiftOptimalRpm: 7523 });
+            { ...expected, shiftDestination: 'head-unit', shiftStartRpm: 6000, shiftOptimalRpm: 7523,
+                clusterWidgets: { ppdata: true, ppfuel: true, ppboost: true, ppheat: true, ppknock: true, pppull: true } });
         relaunched.diagnostics.tick = () => {};
         const driving = { since: 10000, rpm: previous.thresholds.rpm.alarm };
         const final = engineFrame(relaunched, 10000, driving).shiftEncouragement;

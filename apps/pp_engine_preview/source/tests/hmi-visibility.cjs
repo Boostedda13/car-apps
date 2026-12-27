@@ -629,7 +629,7 @@ test('RHMI forwards the selected widget across tabs and releases on BMW Home',as
     for (const page of ['engine','fuel','transmission','settings','details']) {
         app.features.select(page);
         await app.paint({},Date.now());
-        assert.equal(messages.at(-1).data.fuel,true,page);
+        assert.equal(messages.at(-1).data.view,'ppfuel',page);
         assert.equal(messages.at(-1).display,app.features.display);
     }
     app.features.select('settings');

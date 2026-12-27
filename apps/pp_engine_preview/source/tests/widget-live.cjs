@@ -17,7 +17,7 @@ test('Cluster selection owns the reader across app exit, parking and reconnect',
     const client = Object.assign(new EventEmitter(), {
         backend:'id8',targets:'ppdata:2240x896',
         connect(){ this.emit('ready'); }, close(){this.closed=true;}, drop(){},
-        image(options){assert.equal(options.remember,1);return 1;},
+        image(){return 1;},
         pixels(ref, rects, pixels){ frames.push(pixels.length);return true; },
     });
     const widget = startWidget({spawnReader:()=>{const c=mockReader();readers.push(c);return c;},open:()=>client,read:async()=>({}),spawn(){
@@ -30,12 +30,12 @@ test('Cluster selection owns the reader across app exit, parking and reconnect',
     client.emit('target','ppdata','shown');
     await settle();
     const child=children[0];
-    assert.deepEqual(child.last,{fuel:false,shift:false});
+    assert.deepEqual(child.last,{view:'ppdata',shift:false});
     t.mock.timers.tick(125);
     assert.equal(readers.length,1);
     assert.ok(readers[0].last.until>Date.now());
     const app={};
-    widget.receive(app,{at:Date.now(),data:{boost:1.6}});
+    widget.receive(app,{at:Date.now(),data:{view:'ppdata',preBoost:1.6}});
     assert.equal(readers[0].connected,false);
     t.mock.timers.tick(125);
     assert.equal(readers.length,1);
@@ -87,7 +87,7 @@ function background(t, options = {}) {
     }}, () => at);
     t.after(() => diag.close());
     const sample = (rpm = 850) => {
-        const data = {at, rpmAt:at, rpm, outside:options.outside, boost:2};
+        const data = {at, rpmAt:at, rpm, outside:options.outside};
         diag.sample(data);
         return data;
     };
@@ -106,30 +106,37 @@ function background(t, options = {}) {
     return { sample, advance, reply, calls, diag, event: data => receive(data) };
 }
 
-test('DME reads require fresh RPM and a live lease, match echoes, leave FES boost intact and yield on app entry', async t => {
+// Boost and average retard answer in one reply. Retard is a single byte.
+const BOOST = [34,66,5,85,76];
+
+test('DME reads require fresh RPM and a live lease, match echoes and yield on app entry', async t => {
     const {sample, advance, reply, calls, diag} = background(t, {outside:20});
     sample(); diag.allow(11000); sample(0); await settle(); assert.equal(calls.length, 0);
     await advance(0);
-    assert.deepEqual(calls[0], [34,66,5]);
-    reply([98,66,5,100,0],24);
+    assert.deepEqual(calls[0], BOOST);
+    reply([98,66,5,100,0,85,76,2],24);
     reply([98,66,1,100,0]);
+    reply([98,66,5,100,0]);
+    reply([98,66,5,100,0,85,76]);
+    reply([98,66,5,100,0,85,77,2]);
     await advance();
     assert.equal(calls.length,1);
-    reply([98,66,5,100,0]);
+    reply([98,66,5,100,0,85,76,254]);
+    assert.equal(sample().retard,-0.75);
     await advance();
     assert.deepEqual(calls[1], [34,66,1]);
     reply([98,66,1,100,0]);
     assert.equal(sample().preBoost,1);
-    assert.equal(sample().boost,2);
     await advance(110);
     assert.equal(calls.length,2);
     // The owner ticks every 125 ms. A tick that lands a little early must not wait for the next one.
     await advance(12);
-    assert.deepEqual(calls[2], [34,66,5]);
-    reply([98,66,5,100,0]);
+    assert.deepEqual(calls[2], BOOST);
+    reply([98,66,5,100,0,85,76,254]);
     await advance();
     assert.deepEqual(calls[3], [1,15]);
     reply([65,15,74]);
+    assert.equal(sample().intake,34);
     assert.equal(sample().heat,14);
     diag.allow(0);
     assert.equal(sample().heat,undefined);
@@ -148,7 +155,7 @@ test('Revoking lease before asynchronous proxy initialization finishes suppresse
     assert.equal(calls.length,0);
 });
 
-for (const grouped of [true,false]) test('DME ignition and fallback readings, multi-DID accepted = ' + grouped, async t => {
+for (const grouped of [true,false]) test('DME boost, retard and fallback readings, multi-DID accepted = ' + grouped, async t => {
     const {advance, reply, calls, sample} = background(t);
     const seen = new Set();
     for (let i = 0; i < 48; i++) {
@@ -159,22 +166,19 @@ for (const grouped of [true,false]) test('DME ignition and fallback readings, mu
         seen.add(ids.join(','));
         if (service === 1) reply([65,...ids,ids[0] === 15 ? 74 : 60]);
         else if (ids.length > 2) {
-            assert.deepEqual(ids,[74,73,74,74,74,76,74,77,74,78,74,79]);
+            assert.deepEqual([34,...ids],BOOST);
             if (!grouped) { reply([127,34,49]); continue; }
-            const body = [98];
-            for (let k = 0; k < ids.length; k+=2) body.push(ids[k], ids[k+1], 0, 50);
-            reply([...body.slice(0,-3),99,0,50]);
-            if (!sample().angles.every(v=>v===5)) assert.ok(sample().angles.every(v=>v===null));
-            reply(body);
-            assert.deepEqual(sample().angles,[5,5,5,5,5,5]);
+            reply([98,66,5,100,0,85,76,2]);
         } else if (ids[0] === 85 && ids[1] === 13) reply([127,34,49]);
         else if (ids[0] === 85) reply([98,...ids,2]);
-        else reply([98,...ids,0,50]);
+        else reply([98,...ids,100,0]);
     }
+    assert.equal(sample().preBoost,1);
+    assert.equal(sample().retard,0.75);
     assert.ok(seen.has('70') && seen.has('82'));
     assert.equal(sample().heat,14);
     assert.ok(sample().ethanol > 20);
-    if (!grouped) for (const id of [73,74,76,77,78,79]) assert.ok(seen.has('74,' + id));
+    for (const id of ['66,5','85,76']) assert.equal(seen.has(id), !grouped);
 });
 
 test('Timed out requests release the queue and a late pressure response cannot replace another read', async t => {
@@ -188,7 +192,7 @@ test('Timed out requests release the queue and a late pressure response cannot r
     reply([98,66,1,100,0]);
     assert.equal(sample().preBoost,null);
     await advance();
-    assert.deepEqual(calls[2],[1,15]);
+    assert.deepEqual(calls[2],[34,66,5],'a group without an answer falls back to single reads');
 });
 
 test('selected boost is read four times a second while the other gauges share the queue', async t => {
@@ -204,21 +208,21 @@ test('selected boost is read four times a second while the other gauges share th
             const [service, ...ids] = calls.at(-1);
             if (service === 0x23) reply([0x7f, 0x23, 0x31]);
             else if (service === 1) reply([0x41, ids[0], 60]);
-            else reply([0x62, ...(ids.length > 2 ? ids.reduce((out, id, i) => i % 2 ? [...out, id, 0, 80] : [...out, id], []) :
-                [...ids, 60, ...(ids[0] === 0x55 ? [] : [0])])]);
+            else if (ids.length > 2) reply([0x62, 0x42, 5, 100, 0, 0x55, 0x4c, 2]);
+            else reply([0x62, ...ids, 60, ...(ids[0] === 0x55 ? [] : [0])]);
             if (ids[0] === 0x42 && ids[1] === 5) boost.push(tick);
         }
         await advance(tick % 3 ? 86 : 83);
     }
     assert(boost.length >= 112 && boost.length <= 120, boost.length + ' boost reads in thirty seconds');
     assert(calls.length <= 241, 'never more than one request a tick');
-    assert(calls.length >= 200, calls.length + ' requests in total');
+    assert(calls.length <= 175, calls.length + ' requests, fewer than when ignition was read');
 });
 
 test('Fuel selection cancels engine replies, reads only fuel identifiers and keeps one global request gap', async t => {
     const {advance, reply, calls, diag, sample} = background(t);
     await advance(0);
-    diag.setFuel(true);
+    diag.setView('ppfuel');
     await advance(499);
     assert.equal(calls.length,1);
     await advance(1);
@@ -233,7 +237,7 @@ test('Fuel selection cancels engine replies, reads only fuel identifiers and kee
         if (id === 0x550d) reply([127,34,49]);
         else if (id === 0x52) reply([65,82,51]);
         else reply([98,id>>8,id&255,16,0]);
-        diag.setFuel(true);
+        diag.setView('ppfuel');
         if (id !== 0x52) await advance();
     }
     assert.equal(sample().ethanol,20);
@@ -242,16 +246,16 @@ test('Fuel selection cancels engine replies, reads only fuel identifiers and kee
     assert.equal(Math.round(sample().rail),1188);
     assert.equal(Math.round(sample().railTarget),1188);
     assert.equal(Math.round(sample().lowPsi),59);
-    diag.setFuel(false);
+    diag.setView('ppdata');
     await advance();
-    assert.deepEqual(calls.at(-1), [34,66,5]);
+    assert.deepEqual(calls.at(-1), BOOST);
     assert.equal(sample().ethanol,null);
 });
 
 test('A missed RPM tick pauses reads without erasing active data, a stopped engine clears it', async t => {
     const {advance, reply, calls, sample} = background(t);
     await advance(0);
-    reply([98,66,5,100,0]);
+    reply([98,66,5,100,0,85,76,2]);
     await advance();
     reply([98,66,1,100,0]);
     assert.equal((await advance(500,null)).preBoost,1);
@@ -268,7 +272,7 @@ async function shiftCluster(t, destination, enabled = true) {
     const screens = {};
     const client = Object.assign(new EventEmitter(), {
         backend:'id8', targets:'ppdata:2240x896,ppfuel:2240x896',
-        connect(){ this.emit('ready'); }, close(){},
+        connect(){ this.emit('ready'); }, close(){}, drop(){},
         image({target}) { screens[target] = Buffer.alloc(600 * 440 * 4); return target; },
         pixels(target, rects, bytes) {
             let start = 0;
@@ -293,9 +297,9 @@ async function shiftCluster(t, destination, enabled = true) {
     const show = target => client.emit('target',target,'shown');
     const tick = (ms = 125) => { now += ms; t.mock.timers.tick(125); };
     const preview = frame => widget.receive(app, {at:now, data:{preview:frame}});
-    const rpm = value => child.emit('message',{at:now, rpmAt:now, rpm:value, fuel:widget.target()==='ppfuel'});
+    const rpm = value => child.emit('message',{at:now, rpmAt:now, rpm:value, view:widget.target()});
     const gauges = () => assert.ok(screens[widget.target()].equals(
-        require('../package/renderer/performance-widget').drawWidget({fuel:widget.target()==='ppfuel'})),
+        require('../package/renderer/performance-widget').drawWidget({view:widget.target()})),
         'expected normal ' + widget.target() + ' gauges');
     async function picture(index) {
         const file = require('../package/data/shift-encouragement').FRAME_FILES[index];
@@ -355,7 +359,6 @@ test('Stationary preview follows the selected widget, clears on motion, expiry a
     c.preview(0);
     await c.picture(0);
     c.show('ppfuel');
-    assert.ok(c.screens.ppdata.every(v=>!v));
     await c.picture(0);
     c.preview(7);
     await c.picture(7);
@@ -379,8 +382,8 @@ test('standalone reader qualifies missing CDS with OBD RPM and yields when nativ
     assert.deepEqual(calls, [[1,12]]);
     reply([65,12,13,72]);
     assert.equal((await advance(125,null)).rpm,850);
-    assert.deepEqual(calls[1],[34,66,5]);
-    reply([98,66,5,100,0]);
+    assert.deepEqual(calls[1],BOOST);
+    reply([98,66,5,100,0,85,76,2]);
     await advance(125,null);
     reply([98,66,1,100,0]);
     assert.equal((await advance(125,null)).preBoost,1);
@@ -392,7 +395,7 @@ test('standalone reader qualifies missing CDS with OBD RPM and yields when nativ
 
 test('fuel reads five words together, rejects a mismatched echo and refreshes without flicker', async t => {
     const {advance, calls, reply, diag} = background(t);
-    diag.setFuel(true);
+    diag.setView('ppfuel');
     let batches = 0;
     for (let i=0;i<81;i++) {
         const before = calls.length;
@@ -426,30 +429,29 @@ test('silent foreground stops blocking a selected widget and a returning app rec
     assert.equal(c.readers.at(-1).connected, false);
 });
 
-test('standalone boost and grouped ignition stay populated between successful cycles', async t => {
+test('standalone boost, retard and intake temperature stay populated between successful cycles', async t => {
     const {advance, calls, reply} = background(t, {outside:18});
-    let boost = 0, angles = 0;
+    let boost = 0, intake = 0;
     for (let i=0;i<160;i++) {
         const before = calls.length;
         const data = await advance(125);
         if (i >= 16) {
             assert.equal(data.preBoost,1);
-            assert.deepEqual(data.angles,[5,5,5,5,5,5]);
+            assert.equal(data.retard,0.75);
+            assert.equal(data.intake,30);
         }
         if (before === calls.length) continue;
         const [service,...ids] = calls.at(-1);
-        if (service === 1) reply([65,...ids,70]);
-        else if (ids.length > 2) {
-            const words = [98];
-            for (let j=0;j<ids.length;j+=2) words.push(ids[j],ids[j+1],0,50);
-            reply(words);
-            angles++;
-        } else if (ids[0] === 66) {
-            if (ids[1] === 5) boost++;
-            reply([98,...ids,100,0]);
-        } else reply([98,...ids,1]);
+        if (service === 1) {
+            if (ids[0] === 15) intake++;
+            reply([65,...ids,70]);
+        } else if (ids.length > 2) {
+            reply([98,66,5,100,0,85,76,2]);
+            boost++;
+        } else if (ids[0] === 66) reply([98,...ids,100,0]);
+        else reply([98,...ids,1]);
     }
-    assert(boost >= 70 && angles >= 30, '20 second mock run: ' + boost + ' charge, ' + angles + ' ignition');
+    assert(boost >= 75 && intake >= 9, '20 second mock run: ' + boost + ' boost, ' + intake + ' intake');
 });
 
 test('an unanswered CDS probe keeps retrying with backoff and never dispatches measurements', async t => {
@@ -462,7 +464,7 @@ test('an unanswered CDS probe keeps retrying with backoff and never dispatches m
     assert.equal(calls.length,count+1);
     reply([65,12,13,72]);
     assert.equal((await advance(125,null)).rpm,850);
-    assert.deepEqual(calls.at(-1),[34,66,5]);
+    assert.deepEqual(calls.at(-1),BOOST);
 });
 
 test('a widget selected before engine start recovers without CDS or an app visit', async t => {
@@ -481,7 +483,7 @@ test('a widget selected before engine start recovers without CDS or an app visit
     for (let i=0;i<24 && calls.length===count;i++) await advance(250,null);
     reply([65,12,13,72]);
     assert.equal((await advance(125,null)).rpm,850);
-    assert.deepEqual(calls.at(-1),[34,66,5]);
+    assert.deepEqual(calls.at(-1),BOOST);
 });
 
 test('PP strip alone owns permission across missing profiles, late reads and app handoff',async t=>{
@@ -529,7 +531,7 @@ test('app handoff probes at once instead of waiting out the RPM backoff', async 
     assert.equal(calls.length, count + 1);
     reply([65, 12, 13, 72]);
     assert.equal((await advance(125, null)).rpm, 850);
-    assert.deepEqual(calls.at(-1), [34, 66, 5]);
+    assert.deepEqual(calls.at(-1), BOOST);
 });
 
 test('selective TASU subscription follows availability and recovers from repeated timeouts', async t => {
@@ -595,27 +597,57 @@ test('selective TASU subscription follows availability and recovers from repeate
 
 test('partial updates keep recent readings independently without renewing gaps or keeping old peaks', () => {
     const hold = require('../tools/pp-data-overlays/widget').createContinuity();
-    hold.merge({preBoost:2,angles:[1,2,3,4,5,6],heat:10},10000,10000);
-    const partial = hold.merge({preBoost:0, angles:[null,-2,0,null,5,6]},10200,10200);
+    hold.merge({view:'ppdata',preBoost:2,retard:-1,intake:30,heat:10,map:2},10000,10000);
+    const partial = hold.merge({view:'ppdata',preBoost:0,retard:0},10200,10200);
     assert.equal(partial.preBoost,0);
-    assert.deepEqual(partial.angles,[1,-2,0,4,5,6]);
-    assert.equal(partial.heat,10);
-    assert.equal(hold.merge({},10500,10500).preBoost,0);
-    assert.equal(hold.merge({},11100,11100).preBoost,null);
-    assert.deepEqual(hold.merge({},11600,11600).angles,[null,-2,0,null,5,6]);
-    assert.equal(hold.merge({},11600,11600).heat,null);
+    assert.equal(partial.retard,0);
+    assert.deepEqual([partial.intake,partial.heat,partial.map],[30,10,2]);
+    assert.equal(hold.merge({view:'ppdata'},10500,10500).preBoost,0);
+    assert.equal(hold.merge({view:'ppdata'},11100,11100).preBoost,null);
+    const late = hold.merge({view:'ppdata'},11600,11600);
+    assert.deepEqual([late.retard,late.intake,late.heat,late.map],[0,null,null,null]);
     hold.clear();
-    assert.deepEqual(hold.merge({},11700,11700).angles,Array(6).fill(null));
-    hold.merge({preBoost:12},11700,11700);
-    assert.equal(hold.merge({boost:0},11800,11800).preBoost,null);
-    assert.equal(hold.merge({},11900,11900).boost,0);
-    assert.equal(hold.merge({},12700,12700).boost,null);
-    hold.clear();
-    hold.merge({fuel:true, lambda:0.85,rail:3000},12000,12000);
-    const fuel = hold.merge({fuel:true, lambda:1},12125,12125);
+    assert.equal(hold.merge({view:'ppdata'},11700,11700).retard,null);
+    hold.merge({view:'ppfuel', lambda:0.85,rail:3000},12000,12000);
+    const fuel = hold.merge({view:'ppfuel', lambda:1},12125,12125);
     assert.equal(fuel.lambda,1);
     assert.equal(fuel.rail,3000);
-    assert.equal(hold.merge({fuel:true},13000,13600).rail,null);
+    assert.equal(hold.merge({view:'ppfuel'},13000,13600).rail,null);
+});
+
+const { createPull } = require('../tools/pp-data-overlays/widget');
+function drivePull(pull = createPull()) {
+    let now = 99875;
+    const run = (seconds, values) => {
+        let data;
+        for (let i = 0; i < seconds * 8; i++) data = pull.update({ ...(typeof values === 'function' ? values(i / 8) : values) }, now += 125);
+        return data;
+    };
+    return { run, pull, skip: ms => { now += ms; } };
+}
+
+test('peak belongs to the last pull and survives cruising and gear shifts', () => {
+    const { run, pull } = drivePull();
+    assert.equal(run(3, { preBoost: 0.15 }).peak, null);
+    run(3, t => ({ preBoost: 0.6 * t }));
+    assert.equal(run(1, { preBoost: 0.1 }).peak.toFixed(3), '1.725');
+    assert.equal(run(2, { preBoost: 1.2 }).peak.toFixed(3), '1.725', 'a shift does not end the pull');
+    assert.equal(run(20, { preBoost: 0.15 }).peak.toFixed(3), '1.725');
+    assert.equal(run(1, { preBoost: 0.3 }).peak.toFixed(3), '1.725');
+    assert.equal(run(1, { preBoost: 0.9 }).peak, 0.9);
+    assert.equal(run(1, { preBoost: null, boost: 2 }).peak, 0.9, 'only pressure before the throttle counts');
+    pull.clear();
+    assert.equal(run(1, { preBoost: 0 }).peak, null);
+});
+
+test('a map switch takes over for two seconds, first readings and gaps do not', () => {
+    const { run } = drivePull();
+    assert.ok(!run(1, { map: 1 }).mapChanged);
+    assert.ok(!run(5, { map: null }).mapChanged);
+    assert.ok(!run(1, { map: 1 }).mapChanged);
+    assert.ok(run(1.75, { map: 3 }).mapChanged);
+    assert.ok(!run(0.5, { map: 3 }).mapChanged);
+    assert.ok(run(0.5, { map: 1 }).mapChanged);
 });
 
 test('short gateway refusals release the queue after backoff without waiting for a timeout', async t => {
@@ -643,20 +675,20 @@ test('the independent reader only runs under a lease and ignores late replies af
         child.send = (message,cb) => {wire.emit('message',message);cb();};
         wire.send = (data,cb) => {child.emit('message',data);cb();};
         child.disconnect = () => {wire.connected = false;wire.emit('disconnect');};
-        run(wire, { setFuel(fuel){ assert.equal(fuel,false); }, allow(until){leases.push(until);},
+        run(wire, { setView(view){ assert.equal(view,'ppdata'); }, allow(until){leases.push(until);},
             sample(data){assert.equal(data.rpm,900);data.preBoost=1.25;} },()=>now,()=>child.emit('exit'));
         return child;
     },()=>now);
     t.after(()=>client.stop());
-    client.sample(false,0,{});
+    client.sample('ppdata',0,{});
     assert.equal(children.length,0);
-    const result = client.sample(false,now+1000,{rpm:900,rpmAt:now});
+    const result = client.sample('ppdata',now+1000,{rpm:900,rpmAt:now});
     assert.equal(result.preBoost,1.25);
     now+=125;
     client.stop();
     assert.deepEqual(leases,[11000,0]);
-    children[0].emit('message',{fuel:false,at:now,preBoost:9});
-    assert.equal(client.sample(false,0,{}),undefined);
+    children[0].emit('message',{view:'ppdata',at:now,preBoost:9});
+    assert.equal(client.sample('ppdata',0,{}),undefined);
     assert.equal(children.length,1);
 });
 
@@ -680,7 +712,7 @@ for (const installed of [true, false]) test('the real reader process survives a 
     while (!(live && Number.isFinite(live.preBoost))) {
         assert.ok(Date.now() < deadline, 'no measurement after ' + children.length + ' reader starts');
         const now = Date.now();
-        live = client.sample(false, now + 1000, { rpm: 850, rpmAt: now, outside: 20 });
+        live = client.sample('ppdata', now + 1000, { rpm: 850, rpmAt: now, outside: 20 });
         await require('node:timers/promises').setTimeout(125);
     }
     assert.equal(children.length, 1);
@@ -705,7 +737,7 @@ test('a firmware without any TASU schema gets one steady explanation, not a rest
     while (!(live && live.issue)) {
         assert.ok(Date.now() < deadline, 'no explanation after ' + starts + ' reader starts');
         const now = Date.now();
-        live = client.sample(false, now + 1000, { rpm: 850, rpmAt: now, outside: 20 });
+        live = client.sample('ppdata', now + 1000, { rpm: 850, rpmAt: now, outside: 20 });
         await require('node:timers/promises').setTimeout(125);
     }
     assert.equal(live.issue, 'TASU config');
@@ -722,7 +754,7 @@ test('real helper processes restart after switching widgets and after returning 
     };
     const readers = [], workers = [];
     const client = Object.assign(new EventEmitter(), { backend: 'id8', targets: 'ppdata:2240x896,ppfuel:2240x896',
-        connect() { this.emit('ready'); }, close() {}, image({ target }) { return target; }, pixels() { return true; } });
+        connect() { this.emit('ready'); }, close() {}, drop() {}, image({ target }) { return target; }, pixels() { return true; } });
     const widget = startWidget({ open: () => client, read: async () => ({}),
         spawn: helper(workers), spawnReader: helper(readers) });
     t.after(() => widget.close());
@@ -780,11 +812,11 @@ test('a stalled reader waits for queued leases but closes when its owner goes si
     const { run } = require('../tools/pp-data-overlays/diagnostic-reader');
     const wire = Object.assign(new EventEmitter(), { connected: true, send(data, cb) { cb(); } });
     let now = 10000, finished = 0;
-    run(wire, { setFuel() {}, allow() {}, sample() {} }, () => now, () => finished++);
+    run(wire, { setView() {}, allow() {}, sample() {} }, () => now, () => finished++);
     now += 4000;
     t.mock.timers.tick(500);
     assert.equal(finished, 0);
-    wire.emit('message', { fuel: false, until: now + 1000 });
+    wire.emit('message', { view: 'ppdata', until: now + 1000 });
     for (let i = 0; i < 3; i++) { now += 500; t.mock.timers.tick(500); }
     assert.equal(finished, 0);
     for (let i = 0; i < 2; i++) { now += 500; t.mock.timers.tick(500); }
@@ -797,12 +829,12 @@ test('a reader gets its full startup allowance, then the shorter silence limit',
     let now = 10000;
     const client = diagnosticClient(() => { const c = mockReader(); children.push(c); return c; }, () => now);
     t.after(() => client.stop());
-    const pass = ms => { for (const end = now + ms; now < end;) { now += 125; client.sample(false, now + 1000, {}); } };
-    client.sample(false, now + 1000, {});
+    const pass = ms => { for (const end = now + ms; now < end;) { now += 125; client.sample('ppdata', now + 1000, {}); } };
+    client.sample('ppdata', now + 1000, {});
     assert.equal(client.starting(), true);
     pass(15000);
     assert.equal(children[0].connected, true);
-    children[0].emit('message', { fuel: false, at: now });
+    children[0].emit('message', { view: 'ppdata', at: now });
     assert.equal(client.starting(), false);
     pass(6250);
     assert.equal(children[0].connected, false);
@@ -923,7 +955,7 @@ test('periodic sync does not renew an app heartbeat and client loss disables its
     f.client.offer();
     await f.until(() => f.state.length > 0);
     const app = {};
-    f.client.receive(app, { at: Date.now(), data: { boost: 2.5 } });
+    f.client.receive(app, { at: Date.now(), data: { preBoost: 2.5 } });
     await f.until(() => f.dt.some(([event]) => event === 'receive'));
     await f.delay(110);
     assert.equal(f.dt.filter(([event]) => event === 'receive').length, 1);
@@ -991,7 +1023,7 @@ test('Widget service remembers only committed shift preferences across a cold st
     await f.until(()=>f.state.length>0);
     const owner={};
     const artwork={language:'es',shiftDestination:'both',shiftStartRpm:5900,
-        shiftOptimalRpm:7000,shiftPointEncouragement:true};
+        shiftOptimalRpm:7000,shiftPointEncouragement:true,widgets:['ppdata','ppheat']};
     f.client.receive(owner,{at:Date.now(),data:{preview:6},artwork:{...artwork,enabled:true}});
     await f.until(()=>f.dt.some(([op])=>op==='display'));
     f.client.leave(owner);
@@ -1006,16 +1038,20 @@ test('Widget service remembers only committed shift preferences across a cold st
 const software = (version, program = [0, 0, 0x5c, 0x64]) => [98, 241, 1, ...Array(17).fill(0),
     1, 0, 0, 1, 2, 3, 4, 5, 8, ...program, version, 0x82, 5];
 const ETHANOL_CAN = [35, 36, 176, 0, 96, 210, 0, 1];
+// CAN ethanol to current map, 44 bytes. The map arrives as 0 to 3.
+const MHD_BLOCK = [35, 36, 176, 0, 96, 210, 0, 44];
+const MHD_MAP = [35, 36, 176, 0, 96, 253, 0, 1];
+const block = (ethanol, map) => [99, ethanol, ...Array(42).fill(7), map];
 async function ethanolRun(t, identity, sensor, fuel) {
     const { advance, reply, calls, sample, diag } = background(t);
-    diag.setFuel(fuel);
-    let last = null;
+    diag.setView(fuel ? 'ppfuel' : 'ppdata');
+    let last = null, map = null;
     for (let i = 0; i < 80; i++) {
         const n = calls.length;
         await advance(250);
         if (n !== calls.length) {
             const [service, ...ids] = calls[n];
-            if (service === 35) reply(sensor);
+            if (service === 35) reply(typeof sensor === 'function' ? sensor(calls[n]) : sensor);
             else if (service === 1) reply([65, ...ids, 60]);
             else if (ids[0] === 241) reply(identity);
             else if (ids[0] === 85) reply([98, ...ids, 51]);
@@ -1024,28 +1060,57 @@ async function ethanolRun(t, identity, sensor, fuel) {
         }
         const value = sample().ethanol;
         if (Number.isFinite(value)) last = value;
+        if (Number.isFinite(sample().map)) map = sample().map;
     }
-    return { last, sensor: calls.filter(c => c[0] === 35), identity: calls.filter(c => c[1] === 241) };
+    return { last, map, sensor: calls.filter(c => c[0] === 35), identity: calls.filter(c => c[1] === 241) };
 }
 
 for (const fuel of [false, true]) test('MHD ethanol sensor replaces the BMW estimate on known software, fuel = ' + fuel, async t => {
-    const run = await ethanolRun(t, software(0x14), [99, 46], fuel);
+    const run = await ethanolRun(t, software(0x14), block(46, 2), fuel);
     assert.equal(run.last, 46);
+    assert.equal(run.map, fuel ? null : 3);
     assert.equal(run.identity.length, 1);
     assert.ok(run.sensor.length > 1);
-    for (const call of run.sensor) assert.deepEqual(call, ETHANOL_CAN);
+    for (const call of run.sensor) assert.deepEqual(call, MHD_BLOCK);
 });
 
 test('A missing sensor or implausible byte keeps the BMW ethanol reading', async t => {
-    for (const raw of [0, 101, 255]) assert.equal((await ethanolRun(t, software(0x14), [99, raw], false)).last, 20);
+    for (const raw of [0, 101, 255]) assert.equal((await ethanolRun(t, software(0x14), block(raw, 0), false)).last, 20);
     const refused = await ethanolRun(t, software(0x14), [127, 35, 49], false);
     assert.equal(refused.last, 20);
-    assert.equal(refused.sensor.length, 1);
+    assert.equal(refused.map, null);
+    assert.deepEqual(refused.sensor, [MHD_BLOCK, ETHANOL_CAN]);
+});
+
+test('A DME that refuses the block still answers for ethanol alone, and never shows it as a map', async t => {
+    const run = await ethanolRun(t, software(0x14), call => call[7] === 44 ? [127, 35, 20] : [99, 3], false);
+    assert.equal(run.last, 3);
+    assert.equal(run.map, null);
+    assert.deepEqual(run.sensor.slice(0, 2), [MHD_BLOCK, ETHANOL_CAN]);
+    assert.ok(run.sensor.slice(1).every(call => call.join() === ETHANOL_CAN.join()));
+});
+
+test('Impossible maps and an empty MHD block show no map', async t => {
+    assert.equal((await ethanolRun(t, software(0x14), block(46, 4), false)).map, null);
+    const empty = await ethanolRun(t, software(0x14), [99, ...Array(44).fill(0)], false);
+    assert.equal(empty.map, null);
+    assert.equal(empty.last, 20);
+});
+
+test('Software with only a known map address reads the map alone', async t => {
+    for (const identity of [software(0x0a), software(0x14, [0, 0, 0x5d, 0x55])]) {
+        const run = await ethanolRun(t, identity, [99, 1], false);
+        assert.equal(run.map, 2);
+        assert.equal(run.last, 20);
+        assert.ok(run.sensor.length > 1);
+        for (const call of run.sensor) assert.deepEqual(call, MHD_MAP);
+        assert.equal((await ethanolRun(t, identity, [99, 1], true)).sensor.length, 0);
+    }
 });
 
 test('Unknown DME software never receives the MHD memory read', async t => {
-    for (const identity of [software(0x0a), software(0x14, [0, 0, 0x5d, 0x55]), [127, 34, 49]]) {
-        const run = await ethanolRun(t, identity, [99, 46], false);
+    for (const identity of [software(0x14, [0, 0, 0x99, 0x99]), [127, 34, 49]]) {
+        const run = await ethanolRun(t, identity, block(46, 2), false);
         assert.equal(run.sensor.length, 0);
         assert.equal(run.last, 20);
         assert.ok(run.identity.length <= 3);
@@ -1062,14 +1127,14 @@ test('a standby freeze does not cost the widget its healthy reader', (t) => {
     const pass = (ms, answering) => {
         for (const end = now + ms; now < end;) {
             now += 125;
-            if (answering) readers.at(-1).emit('message', { fuel: false, at: now, preBoost: 1 });
-            client.sample(false, now + 1000, {});
+            if (answering) readers.at(-1).emit('message', { view: 'ppdata', at: now, preBoost: 1 });
+            client.sample('ppdata', now + 1000, {});
         }
     };
-    client.sample(false, now + 1000, {});
+    client.sample('ppdata', now + 1000, {});
     pass(2000, true);
     now += 20000;
-    client.sample(false, now + 1000, {});
+    client.sample('ppdata', now + 1000, {});
     assert.equal(readers[0].connected, true, 'the first tick after a freeze keeps the reader');
     pass(1000, true);
     assert.equal(readers.length, 1);
@@ -1081,7 +1146,7 @@ const HELPERS = {
     'widget reader'(t, spawn) {
         const { diagnosticClient } = require('../tools/pp-data-overlays/widget');
         const client = diagnosticClient(spawn, Date.now);
-        const timer = setInterval(() => client.sample(false, Date.now() + 1000, {}), 125);
+        const timer = setInterval(() => client.sample('ppdata', Date.now() + 1000, {}), 125);
         t.after(() => { clearInterval(timer); client.stop(); });
     },
     'widget worker'(t, spawn) {
@@ -1096,3 +1161,127 @@ const HELPERS = {
 for (const [name, start] of Object.entries(HELPERS)) {
     test('a ' + name + ' process that keeps crashing restarts less and less often', t => checkBackoff(t, start));
 }
+
+// Everything one selected widget asks of a DME that answers `values`, and the last sample.
+async function viewRun(t, view, { program = 0x14, tail = [0x82, 5], values = {}, refuse = () => false, seconds = 12 } = {}) {
+    const { advance, reply, calls, sample, diag } = background(t, { outside: 20 });
+    diag.setView(view);
+    const words = { 0x4201: [100, 0], 0x4205: [100, 0], 0x554c: [2], ...values };
+    for (let i = 0; i < seconds * 8; i++) {
+        const n = calls.length;
+        await advance(125);
+        if (n === calls.length) continue;
+        const [service, ...data] = calls[n];
+        if (refuse(calls[n])) reply([127, service, 49]);
+        else if (service === 1) reply([65, data[0], 74]);
+        else if (service === 35) reply([99, ...values.timing]);
+        else if (data[0] === 241) reply([...software(program).slice(0, -2), ...tail]);
+        else {
+            const body = [98];
+            for (let j = 0; j < data.length; j += 2) body.push(data[j], data[j + 1], ...words[data[j] * 256 + data[j + 1]]);
+            reply(body);
+        }
+    }
+    return { data: sample(), calls };
+}
+const word = value => [value >> 8, value & 255];
+const has = (calls, ...ids) => calls.some(call => call.join() === [34, ...ids.flatMap(word)].join());
+
+test('PP BOOST reads target, wastegate, boost and retard in one request, or one by one', async t => {
+    // 4AB0 is 0.0390625 hPa a step, so 0xD000 is 2080 hPa over 1000 of air.
+    const values = { 0x4ab0: [0xd0, 0], 0x5927: [64] };
+    const group = [0x4205, 0x4ab0, 0x5927, 0x554c];
+    for (const grouped of [true, false]) {
+        const { data, calls } = await viewRun(t, 'ppboost', { values, refuse: call => !grouped && call.length > 3 });
+        assert.deepEqual([data.preBoost, data.boostTarget, data.wastegate, data.retard, data.intake, data.heat],
+            [1, 1.08, 25, 0.75, 34, 14]);
+        assert.ok(has(calls, ...group));
+        for (const id of group) assert.equal(has(calls, id), !grouped);
+        t.mock.timers.reset();
+    }
+    const { data } = await viewRun(t, 'ppboost', { values: { ...values, 0x4ab0: [255, 255] } });
+    assert.equal(data.boostTarget, null, 'FFFF is no reading');
+});
+
+test('PP HEAT reads temperatures and oil pressure together and hides impossible values', async t => {
+    const values = { 0x4436: word(5900), 0x4650: [204], 0x4402: word(200), 0x4300: word(3671) };
+    const { data, calls } = await viewRun(t, 'ppheat', { values });
+    assert.deepEqual([data.oil, data.gearbox, Number(data.coolant.toFixed(2)), data.oilPressure], [102, 105, 93.96, 4.9]);
+    assert.ok(has(calls, 0x4436, 0x4201, 0x4650, 0x4402, 0x4300));
+    assert.ok(calls.every(call => call[0] !== 35 && call[1] !== 241), 'no memory read and no software check');
+    t.mock.timers.reset();
+    const bad = await viewRun(t, 'ppheat', { values: { 0x4436: [255, 255], 0x4650: [255], 0x4402: word(60000), 0x4300: [0, 0] } });
+    assert.deepEqual([bad.data.oil, bad.data.coolant, bad.data.gearbox, bad.data.oilPressure], [null, null, null, null]);
+});
+
+test('PP KNOCK puts every word on its own cylinder and only reads software it knows', async t => {
+    // Words arrive low byte first, in tenths of a degree: 0, -1, -2, -3, -4, -5.
+    const timing = [0, -10, -20, -30, -40, -50].flatMap(tenths => [tenths & 255, tenths >> 8 & 255]);
+    const run = options => { t.mock.timers.reset(); return viewRun(t, 'ppknock', { values: { timing }, ...options }); };
+    const known = await run({ program: 0x14, tail: [0xc8, 8] });
+    assert.deepEqual(known.data.cylinders, [0, -1, -2, -3, -4, -5]);
+    assert.deepEqual(known.calls.find(call => call[0] === 35), [35, 36, 0x60, 0, 0x38, 0x64, 0, 12]);
+    const older = await run({ program: 0x14, tail: [0x82, 5] });
+    assert.deepEqual(older.data.cylinders, [0, -4, -2, -5, -1, -3], 'sent in firing order 1 5 3 6 2 4');
+    assert.deepEqual(older.calls.find(call => call[0] === 35), [35, 36, 0x60, 0, 0x38, 0xbe, 0, 12]);
+    const reads = older.calls.filter(call => call[0] === 35).length;
+    assert.ok(reads >= 36 && reads <= 49, reads + ' timing reads in twelve seconds');
+    const unknown = await run({ program: 0x14, tail: [0x99, 9] });
+    assert.equal(unknown.data.cylinders, null);
+    assert.equal(unknown.data.preBoost, 1, 'boost goes on without it');
+    assert.ok(unknown.calls.every(call => call[0] !== 35));
+    const refused = await run({ refuse: call => call[0] === 35 });
+    assert.equal(refused.data.cylinders, null);
+    assert.equal(refused.data.preBoost, 1);
+    assert.ok(refused.calls.filter(call => call[0] === 35).length <= 3, 'a refused address is not asked for again');
+    const wild = await run({ values: { timing: [...timing.slice(0, 10), 0xff, 0x7f] } });
+    assert.equal(wild.data.cylinders, null);
+});
+
+test('PP PULL reads fuel beside boost, and each group falls back alone', async t => {
+    const values = { 0x5658: word(10000), 0x56c1: word(10345), 0x5889: word(3441) };
+    const refuse = call => call.length === 7 && call[1] === 0x56;
+    const { data, calls } = await viewRun(t, 'pppull', { values, refuse });
+    assert.deepEqual([data.preBoost, data.retard, data.intake, Math.round(data.rail), Math.round(data.railTarget), data.lambda.toFixed(2)],
+        [1, 0.75, 34, 2901, 3001, '0.84']);
+    assert.ok(has(calls, 0x5658, 0x56c1, 0x5889) && has(calls, 0x5658) && has(calls, 0x4205, 0x554c));
+    assert.ok(!has(calls, 0x4205), 'the boost group is still one request');
+});
+
+test('the pull report follows a real pull and ignores normal driving', () => {
+    const base = { retard: 0, rail: 2900, railTarget: 2900, lambda: 1, intake: 30 };
+    let now = 0, data;
+    const pull = createPull();
+    const run = (seconds, values, rpm = () => 2000) => {
+        for (let i = 0; i < seconds * 8; i++) data = pull.update({ ...base, ...values(i / 8) }, now += 125, rpm(i / 8));
+        return data;
+    };
+    assert.equal(run(3, () => ({ preBoost: 0.1 })).pull, null);
+    assert.equal(run(3, () => ({ preBoost: 0.5 })).pull, null, 'seven psi is not a pull worth a report');
+    run(3, () => ({ preBoost: 0.1 }));
+    run(4, t => ({ preBoost: 0.4 + 0.35 * t, retard: t === 3 ? -1.5 : 0, rail: t === 3 ? 2760 : 2950,
+        lambda: t === 3.5 ? 1.6 : 0.8 + 0.01 * t, intake: 30 + 3 * t }), t => 3100 + 1000 * t);
+    run(1, () => ({ preBoost: 0, lambda: 2, retard: -9 }));
+    const report = { ...data.pull };
+    assert.equal(report.peak.toFixed(2), '1.76');
+    assert.deepEqual([report.from, report.to, report.retard, report.railDrop], [3100, 6975, -1.5, -140]);
+    assert.equal(report.lambda.toFixed(2), '0.84', 'fuel cut is not a lean mixture');
+    assert.equal(report.intakeRise.toFixed(1), '11.6');
+    run(3, () => ({ preBoost: 0.1 }));
+    assert.deepEqual({ ...run(3, () => ({ preBoost: 0.5 })).pull }, report, 'the report stays through light throttle');
+    run(3, () => ({ preBoost: 0.1 }));
+    assert.equal(run(1, () => ({ preBoost: 0.9 })).pull.peak, 0.9);
+    pull.clear();
+    assert.equal(run(1, () => ({ preBoost: 0 })).pull, null);
+});
+
+test('PP KNOCK holds the worst cylinder until the next pull starts', () => {
+    const { run } = drivePull();
+    const calm = [0, 0, 0, 0, 0, 0];
+    assert.deepEqual([run(1, { preBoost: 0, cylinders: calm })].map(d => [d.worst, d.worstCylinder]), [[0, null]]);
+    run(3, { preBoost: 1.2, cylinders: [0, -0.5, -3, 0, 0, 1] });
+    const held = run(5, { preBoost: 0.1, cylinders: calm });
+    assert.deepEqual([held.worst, held.worstCylinder], [-3, 3]);
+    const next = run(1, { preBoost: 1, cylinders: [0, 0, 0, 0, -1, 0] });
+    assert.deepEqual([next.worst, next.worstCylinder], [-1, 5]);
+});

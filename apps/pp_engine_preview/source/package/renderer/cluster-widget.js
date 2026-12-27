@@ -3,6 +3,7 @@
 // Forward active page readings and ownership to PP Widgets via Overlays. No cluster connection
 // belongs to the foreground app, so losing app focus cannot drop the widget.
 const net = require('net');
+const { WIDGET_VIEWS } = require('../data/widget-views');
 function createWidget(connect = () => net.createConnection('/run/pp-data-overlays/ctl.sock'),
     clock = () => process.uptime() * 1000) {
     let socket, target, expires = 0, due = 0;
@@ -38,7 +39,7 @@ function createWidget(connect = () => net.createConnection('/run/pp-data-overlay
                         if (!line.startsWith('{"widgetTarget":')) continue;
                         try {
                             const name = JSON.parse(line).widgetTarget;
-                            target = name === 'ppdata' || name === 'ppfuel' ? name : null;
+                            target = WIDGET_VIEWS.includes(name) ? name : null;
                             expires = clock() + 1100;
                         } catch (error) { target = null; }
                     }
@@ -50,6 +51,7 @@ function createWidget(connect = () => net.createConnection('/run/pp-data-overlay
                 const artwork = display ? {
                     language: display.language, shiftDestination: display.shiftDestination,
                     shiftPointEncouragement: display.shiftPointEncouragement,
+                    widgets: display.enabledWidgets,
                     shiftStartRpm: display.shiftStartRpm, shiftOptimalRpm: display.shiftOptimalRpm,
                 } : undefined;
                 socket.write(JSON.stringify({ op: 'engine-widget', data, artwork, at: Date.now() }) + '\n');

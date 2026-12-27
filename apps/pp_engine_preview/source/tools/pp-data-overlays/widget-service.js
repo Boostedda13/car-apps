@@ -5,6 +5,7 @@ const net = require('net');
 const path = require('path');
 const { promisify } = require('util');
 const { startWidget } = require('./widget');
+const { WIDGET_VIEWS } = require('../../package/data/widget-views');
 const { validRpm, validShiftDestination } = require('../../package/data/shift-encouragement');
 
 function artworkSettings(value) {
@@ -12,9 +13,13 @@ function artworkSettings(value) {
         !validRpm(value.shiftStartRpm) || !validRpm(value.shiftOptimalRpm) ||
         value.shiftStartRpm >= value.shiftOptimalRpm || typeof value.shiftPointEncouragement !== 'boolean' ||
         !['en','es'].includes(value.language)) return null;
+    // A choice saved before the driver could make one lists nothing, so offer every widget.
+    const widgets = value.widgets === undefined ? WIDGET_VIEWS :
+        Array.isArray(value.widgets) && WIDGET_VIEWS.filter(name => value.widgets.includes(name));
+    if (!widgets || !widgets.length) return null;
     return { language: value.language, shiftDestination: value.shiftDestination,
         shiftPointEncouragement: value.shiftPointEncouragement, shiftStartRpm: value.shiftStartRpm,
-        shiftOptimalRpm: value.shiftOptimalRpm };
+        shiftOptimalRpm: value.shiftOptimalRpm, widgets };
 }
 
 const SOCKET = '/run/pp-data-widgets/ctl.sock';

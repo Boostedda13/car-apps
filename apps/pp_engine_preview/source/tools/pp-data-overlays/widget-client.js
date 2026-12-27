@@ -1,5 +1,6 @@
 'use strict';
 
+const { WIDGET_VIEWS } = require('../../package/data/widget-views');
 const net = require('net');
 
 const SOCKET = '/run/pp-data-widgets/ctl.sock';
@@ -74,7 +75,7 @@ function startWidget({ onEnabled = () => {}, socketPath = SOCKET, clock = Date.n
                 catch (error) { return socket.destroy(); }
                 link.fragment = link.fragment.slice(end + 1);
                 if (!message || typeof message.enabled !== 'boolean' ||
-                    ![null, 'ppdata', 'ppfuel'].includes(message.target)) return socket.destroy();
+                    (message.target !== null && !WIDGET_VIEWS.includes(message.target))) return socket.destroy();
                 const first = !link.ready;
                 link.heard = clock();
                 link.ready = true;

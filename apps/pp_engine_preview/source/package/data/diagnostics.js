@@ -4,7 +4,7 @@ const { ReadOnlyDiag } = require('./kit/readonly-diag');
 const { OBD, ENUMS } = require('./kit/std');
 const { decode } = require('./kit/sgbd');
 
-const { splitWords, IGNITION, FUEL_WORDS } = require('./cluster-signals');
+const { splitReply, GROUPS } = require('./cluster-signals');
 const DME = 0x12;
 const EGS = 0x18;
 const MIN_READ_INTERVAL_MS = 500;
@@ -35,6 +35,7 @@ class Diagnostics {
         this.preferredRuns = 0;
         this.heardAt = {};
         this.quietUntil = {};
+        this.refusedGroups = new Set(); // read one by one from then on
     }
 
     setEnabled(enabled) {
@@ -209,9 +210,8 @@ class Diagnostics {
     }
 
     rejectGroup(request, record, now) {
-        if (request.group === FUEL_WORDS) this.singleFuel = true;
-        else if (request.group === IGNITION) this.singleAngles = true;
-        else return false;
+        if (!GROUPS.includes(request.group)) return false;
+        this.refusedGroups.add(request.group);
         // The group shares its key with the first single read. A refused
         // batch must not suppress that DID or erase the last good sample.
         record.next = now;
@@ -237,10 +237,10 @@ class Diagnostics {
             const { ecu, service, id: identifier } = request;
             if (this.link.silent(ecu)) this.link.wake(ecu);
             const group = request.group;
-            if ((group === IGNITION || group === FUEL_WORDS) && ecu === DME && service === 0x22) {
+            if (GROUPS.includes(group) && ecu === DME && service === 0x22) {
                 const result = await this.link.readMany(DME, group, 1000);
                 if (generation !== this.generation) return;
-                const parts = splitWords(result, group);
+                const parts = splitReply(result, group);
                 if (!parts) {
                     this.rejectGroup(request, record, now);
                     return;
@@ -253,7 +253,7 @@ class Diagnostics {
                 }));
                 return;
             }
-            const reply = service === 0x23 ? await this.link.readMhdEthanol(1000)
+            const reply = service === 0x23 ? await this.link.readMhd(identifier, 1000)
                 : service === 0x22 ? await this.link.read(ecu, identifier, 1000)
                 : await this.link.physical(ecu, 0x01, [identifier], 1000,
                     (data) => (data[0] === 0x41 && data[1] === identifier) || (data[0] === 0x7f && data[1] === 1));

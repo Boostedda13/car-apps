@@ -12,7 +12,8 @@ const home = 'var/opt/public/oap/oap_13001';
 const pkg = home + '/source/package.json';
 const settings = home + '/data/pp-settings.json';
 const defaults = { language: 'en', shiftDestination: 'head-unit',
-    shiftPointEncouragement: false, shiftStartRpm: 6000, shiftOptimalRpm: 7200 };
+    shiftPointEncouragement: false, shiftStartRpm: 6000, shiftOptimalRpm: 7200,
+    widgets: ['ppdata', 'ppfuel', 'ppboost', 'ppheat', 'ppknock', 'pppull'] };
 const preferences = { units: 'sae', language: 'es', scales: { boost: 3.15, rpm: 9500 }, mhdStrip: true,
     shiftDestination: 'both', shiftPointEncouragement: true, shiftStartRpm: 6400, shiftOptimalRpm: 7800 };
 
@@ -35,6 +36,8 @@ test('reads only the widget display preferences and follows the current saved fi
     const f = fixture(t);
     assert.deepEqual(await f.read(), { ...defaults, language: 'es',
         shiftDestination: 'both', shiftPointEncouragement: true, shiftStartRpm: 6400, shiftOptimalRpm: 7800 });
+    f.write(settings, { ...preferences, clusterWidgets: { ppfuel: false, ppheat: false, other: true } });
+    assert.deepEqual((await f.read()).widgets, ['ppdata', 'ppboost', 'ppknock', 'pppull']);
     f.write(settings + '.tmp', { units: 'metric', language: 'en', scales: { boost: 5 }, shiftDestination: 'dash' });
     fs.renameSync(f.file(settings + '.tmp'), f.file(settings));
     assert.deepEqual(await f.read(), { ...defaults, shiftDestination: 'dash' });

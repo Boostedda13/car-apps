@@ -3,6 +3,7 @@
 // On-demand process. IPC carries only passive samples and a short lease.
 // No socket listener, user-supplied request bytes or persistent service.
 const { createIntake, TASU, TASU_SPEC } = require('./widget-intake');
+const { READS } = require('../../package/data/cluster-signals');
 const { generateConfigs, loadDatabase } = require('./navigation-worker');
 const { guarded, createNativeInvoker } = require('./native-invoke');
 
@@ -39,12 +40,12 @@ function run(channel, intake, clock, finish) {
     channel.once('SIGTERM', () => close());
     channel.on('message', m => {
         const now = clock();
-        if (ended || !m || typeof m.fuel !== 'boolean' || !Number.isFinite(m.until) ||
+        if (ended || !m || !Object.prototype.hasOwnProperty.call(READS, m.view) || !Number.isFinite(m.until) ||
             m.until <= now || m.until - now > 1000 || !channel.connected) return;
         last = now;
-        intake.setFuel(m.fuel);
+        intake.setView(m.view);
         intake.allow(m.until);
-        const data = { at: now, fuel: m.fuel, rpm: m.rpm, rpmAt: m.rpmAt, outside: m.outside };
+        const data = { at: now, view: m.view, rpm: m.rpm, rpmAt: m.rpmAt, outside: m.outside };
         intake.sample(data);
         if (sending) return;
         sending = true;

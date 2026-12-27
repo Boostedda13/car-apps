@@ -5,6 +5,7 @@ const path = require('path');
 const { createWidget } = require('./widget-layer');
 const { readWidgetSettings } = require('./widget-settings');
 const { frameAtRpm, FRAME_FILES } = require('../../package/data/shift-encouragement');
+const { VIEWS, WIDGET_VIEWS, measured } = require('../../package/data/widget-views');
 const { createShiftArtwork } = require('../../package/renderer/shift-artwork');
 
 function spawnWorker() {
@@ -58,7 +59,7 @@ function diagnosticClient(spawn, clock) {
         if (s.child.connected) s.child.disconnect();
         else s.child.kill();
     }
-    function sample(fuel, until, passive) {
+    function sample(view, until, passive) {
         const now = clock();
         // Standby freezes the owner and the reader together. Its silence then proves nothing.
         if (active && now - sampledAt > PAUSE_MS) active.heard = now;
@@ -69,7 +70,7 @@ function diagnosticClient(spawn, clock) {
             retry.started();
             try { child = spawn(); }
             catch (error) { retry.failed(); console.warn('PP DATA Diagnostics:', error.message); return; }
-            const s = active = { child, heard: now, fuel, limit: STARTUP_MS };
+            const s = active = { child, heard: now, view, limit: STARTUP_MS };
             child.on('error', () => { if (active === s) stop(); });
             // Node omits 'close' after the owner calls disconnect(). Without 'exit'
             // a stopped reader would hold this slot and block its replacement.
@@ -87,7 +88,7 @@ function diagnosticClient(spawn, clock) {
             child.on('close', ended);
             child.on('message', d => {
                 const at = clock();
-                if (active !== s || s.closing || !d || d.fuel !== s.fuel ||
+                if (active !== s || s.closing || !d || d.view !== s.view ||
                     !Number.isFinite(d.at) || d.at > at || at - d.at >= 500) return;
                 s.heard = at;
                 s.limit = 6000;
@@ -96,7 +97,7 @@ function diagnosticClient(spawn, clock) {
         }
         const s = active;
         if (!s || s.closing) return;
-        if (s.fuel !== fuel) { stop(); return; }
+        if (s.view !== view) { stop(); return; }
         if (now < s.heard || now - s.heard > s.limit) {
             console.warn('PP DATA Diagnostics stopped answering');
             retry.failed();
@@ -106,7 +107,7 @@ function diagnosticClient(spawn, clock) {
         if (!s.writing && s.child.connected) {
             s.writing = true;
             const { rpm, rpmAt, outside } = passive;
-            s.child.send({fuel, until, rpm, rpmAt, outside}, error => {
+            s.child.send({view, until, rpm, rpmAt, outside}, error => {
                 s.writing = false;
                 if (error && active === s) stop();
             });
@@ -121,7 +122,7 @@ function diagnosticClient(spawn, clock) {
 function createContinuity() {
     const seen = new Map();
     function value(key, incoming, at, now, limit) {
-        if (Number.isFinite(incoming) && Number.isFinite(at) && at <= now && now - at < limit) {
+        if (measured(incoming) && Number.isFinite(at) && at <= now && now - at < limit) {
             seen.set(key, { at, incoming });
             return incoming;
         }
@@ -132,17 +133,75 @@ function createContinuity() {
     }
     return {
         clear() { seen.clear(); },
-        merge(data, at, now, boostAt = at) {
-            const keys = data.fuel ? ['rail','railTarget','lambda','lambdaTarget','lowPsi','ethanol'] :
-                ['preBoost','retard','heat','ethanol'];
-            if (!data.fuel && Number.isFinite(data.boost) && !Number.isFinite(data.preBoost)) seen.delete('preBoost');
-            for (const k of keys) data[k] = value(k, data[k], at, now, k === 'preBoost' ? 900 : 1600);
-            if (!data.fuel) {
-                data.boost = value('boost', data.boost, boostAt, now, 900);
-                const angles = data.angles || [];
-                data.angles = Array.from({length:6}, (_, i) => value(i, angles[i], at, now, 1600));
-            }
+        merge(data, at, now) {
+            for (const k of VIEWS[data.view].fields) data[k] = value(k, data[k], at, now, k === 'preBoost' || k === 'cylinders' ? 900 : 1600);
             return data;
+        },
+    };
+}
+
+const PULL_BAR = 0.35, CRUISE_BAR = 0.2, CRUISE_MS = 2000;
+const MAP_SHOWN_MS = 2000;
+
+// A pull worth a report reaches 10 psi. Only its loaded part counts for fuel and timing,
+// and a mixture leaner than this is fuel cut off the throttle, not the mixture under boost.
+const REPORT_BAR = 0.7, CUT_LAMBDA = 1.2;
+
+// The last pull and map switches for the visible widget. A pull starts above 5 psi once
+// boost has stayed under 3 psi for two seconds, so gear changes do not split it.
+function createPull() {
+    let peak, ready, lowSince, map, mapUntil, log, report, worst;
+    function clear() {
+        map = lowSince = undefined;
+        peak = log = report = worst = null;
+        ready = true;
+        mapUntil = 0;
+    }
+    clear();
+    const lowest = (a, b) => !Number.isFinite(b) ? a : a === null ? b : Math.min(a, b);
+    const highest = (a, b) => !Number.isFinite(b) ? a : a === null ? b : Math.max(a, b);
+    function record(data, boost, rpm) {
+        log.peak = highest(log.peak, boost);
+        if (rpm > 500) {
+            if (log.from === null) log.from = rpm;
+            log.to = highest(log.to, rpm);
+        }
+        if (Number.isFinite(data.intake)) {
+            if (log.intake === null) log.intake = data.intake;
+            log.intakeRise = highest(log.intakeRise, data.intake - log.intake);
+        }
+        if (boost < REPORT_BAR) return;
+        report = log;
+        log.retard = lowest(log.retard, data.retard);
+        if (Number.isFinite(data.rail) && Number.isFinite(data.railTarget))
+            log.railDrop = lowest(log.railDrop, Math.min(0, data.rail - data.railTarget));
+        if (data.lambda < CUT_LAMBDA) log.lambda = highest(log.lambda, data.lambda);
+    }
+    return {
+        clear,
+        update(data, now, rpm) {
+            const boost = Number.isFinite(data.preBoost) ? Math.max(0, data.preBoost) : null;
+            if (boost === null || boost >= CRUISE_BAR) lowSince = undefined;
+            else if (lowSince === undefined || now < lowSince) lowSince = now;
+            else if (now - lowSince >= CRUISE_MS) ready = true;
+            if (boost >= PULL_BAR && ready) {
+                ready = false;
+                peak = boost;
+                worst = null;
+                log = { peak: null, from: null, to: null, retard: null, railDrop: null, lambda: null, intakeRise: null, intake: null };
+            } else if (!ready && boost > peak) peak = boost;
+            if (log && boost >= PULL_BAR) record(data, boost, rpm);
+            if (Array.isArray(data.cylinders)) {
+                const angle = Math.min(0, ...data.cylinders);
+                if (!worst || angle < worst.angle)
+                    worst = { angle, cylinder: angle < 0 ? data.cylinders.indexOf(angle) + 1 : null };
+            }
+            if (Number.isInteger(data.map)) {
+                if (map !== undefined && map !== data.map) mapUntil = now + MAP_SHOWN_MS;
+                map = data.map;
+            }
+            return Object.assign(data, { peak, mapChanged: now < mapUntil && mapUntil - now <= MAP_SHOWN_MS,
+                pull: report, worst: worst && worst.angle, worstCylinder: worst && worst.cylinder });
         },
     };
 }
@@ -150,8 +209,9 @@ function createContinuity() {
 function startWidget({ enabled, spawn = spawnWorker, spawnReader = spawnDiagnostics, open, read = readWidgetSettings, clock = Date.now } = {}) {
     const reader = diagnosticClient(spawnReader, clock);
     const continuity = createContinuity();
+    const pull = createPull();
     const retry = createBackoff(10000, clock);
-    let fuel = false;
+    let view = WIDGET_VIEWS[0];
     let current, sample, engine, preview, foreground, timer, artwork, selected = false, closed = false;
     let lastApp = 0, settings = {}, settingsDue = 0, reading = false, visit = 0;
     let missingSince, hasDisplay = false;
@@ -193,11 +253,12 @@ function startWidget({ enabled, spawn = spawnWorker, spawnReader = spawnDiagnost
         child.on('close', ended); // Covers a failed spawn.
     }
     function visibility(active, target) {
-        if (fuel !== (target === 'ppfuel')) {
-            fuel = target === 'ppfuel';
+        if (target && view !== target) {
+            view = target;
             reader.stop();
             sample = engine = null;
             continuity.clear();
+            pull.clear();
             if (current) current.next = 0;
         }
         if (closed || selected === active) return;
@@ -213,6 +274,7 @@ function startWidget({ enabled, spawn = spawnWorker, spawnReader = spawnDiagnost
         } else {
             preview = null;
             continuity.clear();
+            pull.clear();
             reader.stop();
             clearInterval(timer);
             retire();
@@ -238,6 +300,7 @@ function startWidget({ enabled, spawn = spawnWorker, spawnReader = spawnDiagnost
             Promise.resolve().then(() => read()).then(value => {
                 if (visit !== generation) return;
                 settings = value || {};
+                if (settings.widgets) layer.choose(settings.widgets);
             }).catch(() => { if (visit === generation) settings = {}; }).then(() => { reading = false; });
         }
         if (!current && retry.ready(now)) start(now);
@@ -252,9 +315,9 @@ function startWidget({ enabled, spawn = spawnWorker, spawnReader = spawnDiagnost
         // PP Widgets owns the persisted opt-in. The app profile supplies display
         // preferences only and must never grant or veto the reader lease.
         const background = enabled !== false && !foreground;
-        const passiveData = sample && sample.fuel === fuel && now >= sample.at && now - sample.at < 1000 ? sample : {};
+        const passiveData = sample && sample.view === view && now >= sample.at && now - sample.at < 1000 ? sample : {};
         const until = background ? now + 1000 : 0;
-        const diagnostic = reader.sample(fuel, until, passiveData);
+        const diagnostic = reader.sample(view, until, passiveData);
         const live = diagnostic ? Object.assign({}, passiveData, diagnostic) : passiveData;
         const app = engine && now >= engine.at && now - engine.at < 1200 ? engine.data : null;
         const shift = settings.shiftPointEncouragement && ['both','dash'].includes(settings.shiftDestination);
@@ -263,7 +326,7 @@ function startWidget({ enabled, spawn = spawnWorker, spawnReader = spawnDiagnost
             const session = current;
             session.next = now + 500;
             session.writing = true;
-            session.child.send({ fuel, shift: !!shift }, () => { session.writing = false; });
+            session.child.send({ view, shift: !!shift }, () => { session.writing = false; });
         }
         const sim = preview && now >= preview.at && now - preview.at < 500;
         const frame = sim ? preview.frame : shift &&
@@ -278,18 +341,14 @@ function startWidget({ enabled, spawn = spawnWorker, spawnReader = spawnDiagnost
             if (index >= 0) artwork.load(index);
         }
         if (!shift && !sim && artwork) { artwork.close(); artwork = null; }
-        const data = Object.assign({ fuel, language: settings.language },
+        const data = Object.assign({ view, language: settings.language },
             app || readings(live));
-        // Other app pages do not request the FES signal. Use the companion's
-        // fresh passive reading until the selected pressure DIDs arrive.
-        const passive = !fuel && !Number.isFinite(data.boost);
-        if (passive) data.boost = live.boost;
         const stopped = Number.isFinite(live.rpm) && live.rpm <= 500;
         if (stopped || (foreground && !engine)) continuity.clear();
-        else continuity.merge(data, app ? engine.at : live.at, now, passive ? live.at : app ? engine.at : live.at);
-        const measured = fuel ? [data.rail, data.lambda, data.lowPsi] :
-            [data.preBoost, data.retard].concat(data.angles || []);
-        if (foreground || measured.some(Number.isFinite) || picture) missingSince = undefined;
+        else continuity.merge(data, app ? engine.at : live.at, now);
+        if (stopped) pull.clear();
+        if (VIEWS[view].fields.includes('preBoost')) pull.update(data, now, live.rpm);
+        if (foreground || VIEWS[view].core.some(key => measured(data[key])) || picture) missingSince = undefined;
         else if (missingSince === undefined || now < missingSince) missingSince = now;
         else if (now - missingSince >= 4000) {
             data.status = !diagnostic ? reader.starting() ? 'Reader starting' : 'Reader offline' :
@@ -298,9 +357,9 @@ function startWidget({ enabled, spawn = spawnWorker, spawnReader = spawnDiagnost
         layer.update(data, picture);
     }
     function readings(d) {
-        return { boost: d.boost, preBoost: d.preBoost, heat: d.heat, ethanol: d.ethanol, retard: d.retard,
-            angles: Array.isArray(d.angles) ? d.angles.slice(0, 6) : null,
-            lowPsi: d.lowPsi, rail: d.rail, railTarget: d.railTarget, lambda: d.lambda, lambdaTarget: d.lambdaTarget };
+        const values = {};
+        for (const key of VIEWS[view].fields) values[key] = d[key];
+        return values;
     }
     return {
         setDisplay(value) {
@@ -308,6 +367,7 @@ function startWidget({ enabled, spawn = spawnWorker, spawnReader = spawnDiagnost
             hasDisplay = true;
             visit++;
             settings = value;
+            if (value.widgets) layer.choose(value.widgets);
         },
         setEnabled(value) {
             if (typeof value !== 'boolean' || value === enabled || closed) return;
@@ -320,7 +380,7 @@ function startWidget({ enabled, spawn = spawnWorker, spawnReader = spawnDiagnost
                 engine = preview = null;
             } else layer.offer();
         },
-        target() { return selected ? (fuel ? 'ppfuel' : 'ppdata') : null; },
+        target() { return selected ? view : null; },
         offer() { if (!closed && enabled !== false) layer.offer(); },
         receive(client, message) {
             const d = message.data;
@@ -338,7 +398,7 @@ function startWidget({ enabled, spawn = spawnWorker, spawnReader = spawnDiagnost
                 }
                 return;
             }
-            if (fuel !== !!d.fuel) return;
+            if (d.view !== view) return;
             engine = { at: message.at, data: Object.assign(readings(d), {
                 language: d.language === 'es' ? 'es' : 'en' }) };
         },
@@ -356,4 +416,4 @@ function startWidget({ enabled, spawn = spawnWorker, spawnReader = spawnDiagnost
     };
 }
 
-module.exports = { startWidget, createContinuity, diagnosticClient };
+module.exports = { startWidget, createContinuity, createPull, diagnosticClient };

@@ -12,6 +12,7 @@ async function readWidgetSettings(options) {
         shiftPointEncouragement: display.shiftPointEncouragement,
         shiftStartRpm: display.shiftStartRpm,
         shiftOptimalRpm: display.shiftOptimalRpm,
+        widgets: display.enabledWidgets,
     };
 }
 

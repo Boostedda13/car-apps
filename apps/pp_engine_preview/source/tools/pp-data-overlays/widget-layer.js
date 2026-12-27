@@ -1,11 +1,14 @@
 'use strict';
 
-// PP Widgets owns one selectable layer, independent of center-screen focus.
+// PP Widgets owns the selectable cluster widgets, independent of center-screen focus.
+// cluster-render shares 16 MB of pixel memory between all its clients and counts a full
+// widget as 2.1 MB. Each widget keeps a tiny empty layer, which lists it in the cluster's
+// menu. Only the visible widget also has a full layer.
 const { Canvas } = require('../../package/renderer/kit/canvas');
-const TARGET = 'ppdata';
+const { WIDGET_VIEWS } = require('../../package/data/widget-views');
 const W = 600, H = 440;
-const AREA = { target: TARGET, klass: 'content', prewarm: 1, remember: 1,
-    x: 820, y: 220, w: W, h: H, fps: 8 };
+const ENTRY = { klass: 'content', prewarm: 1, remember: 1, x: 820, y: 220, w: 2, h: 2, fps: 1 };
+const PICTURE = { klass: 'content', x: 820, y: 220, w: W, h: H, fps: 8 };
 
 function connect() {
     const { ClusterRender } = require('/var/opt/cluster-render/current/cluster_render_client.js');
@@ -32,6 +35,7 @@ function createWidget(open = connect, draw = (data, canvas) => require('../../pa
     clock = () => process.uptime() * 1000, visibility = () => {}) {
     let client, ref, shown, previous, signature, due = 0, failed = false;
     const refs = new Map();
+    let chosen = WIDGET_VIEWS;
     const buffers = [];
     let slot = 0;
     function releaseFrames() {
@@ -45,6 +49,30 @@ function createWidget(open = connect, draw = (data, canvas) => require('../../pa
         if (shown) visibility(false);
         shown = false;
         releaseFrames();
+    }
+    /** Take the visible widget's picture down and free its memory. */
+    function hide() {
+        if (ref) client.drop(ref);
+        ref = null;
+        shown = false;
+        releaseFrames();
+    }
+    /** Match the menu entries to the driver's choice and what the renderer registered. */
+    function list() {
+        const available = String(client.targets).split(',');
+        for (const target of WIDGET_VIEWS) {
+            const wanted = chosen.includes(target) && available.includes(target + ':2240x896');
+            if (wanted === refs.has(target)) continue;
+            if (wanted) {
+                const layer = client.image(Object.assign({ target }, ENTRY));
+                if (!layer) throw new Error('Widget layer refused');
+                refs.set(target, layer);
+                continue;
+            }
+            if (shown === target) { hide(); visibility(false); }
+            client.drop(refs.get(target));
+            refs.delete(target);
+        }
     }
     function close() {
         const current = client;
@@ -62,36 +90,32 @@ function createWidget(open = connect, draw = (data, canvas) => require('../../pa
         c.on('ready', () => {
             if (client !== c || refs.size) return;
             try {
-                if (c.backend !== 'id8' || !String(c.targets).split(',').includes(TARGET + ':2240x896')) {
+                if (c.backend !== 'id8' || !String(c.targets).split(',').some(entry => WIDGET_VIEWS.includes(entry.replace(':2240x896', '')))) {
                     return fail(new Error('PP DATA widget unavailable until renderer loads companion configuration'));
                 }
                 failed = false;
-                for (const target of [TARGET, 'ppfuel']) {
-                    if (!String(c.targets).split(',').includes(target + ':2240x896')) continue;
-                    const layer = c.image(Object.assign({}, AREA, {target}));
-                    if (!layer) throw new Error('Widget layer refused');
-                    refs.set(target, layer);
-                }
+                list();
             } catch (e) { fail(e); }
         });
         c.on('target', (name, state) => {
             if (client !== c || !refs.has(name)) return;
             if (state !== 'shown' && shown !== name) return;
             if (state === 'shown' && shown === name) return;
-            if (shown && previous) {
-                try { c.pixels(ref, null, Buffer.alloc(W * H * 4)); }
-                catch (e) { return fail(e); }
-            }
-            releaseFrames();
-            shown = state === 'shown' ? name : false;
-            ref = refs.get(shown);
+            try {
+                hide();
+                if (state === 'shown') {
+                    ref = c.image(Object.assign({ target: name }, PICTURE));
+                    if (!ref) throw new Error('Widget layer refused');
+                    shown = name;
+                }
+            } catch (e) { return fail(e); }
             visibility(!!shown, shown);
         });
         c.on('disconnected', () => {
             if (client !== c) return;
-            try { for (const layer of refs.values()) c.drop(layer); reset(); } catch (e) { fail(e); }
+            try { if (ref) c.drop(ref); for (const layer of refs.values()) c.drop(layer); reset(); } catch (e) { fail(e); }
         });
-        c.on('quarantine', () => { if (client === c && shown) { shown = false; releaseFrames(); visibility(false); } });
+        c.on('quarantine', () => { if (client === c && shown) { hide(); visibility(false); } });
         c.on('refused', (op, layer, reason) => {
             if (client === c) fail(new Error(op + ': ' + reason));
         });
@@ -123,7 +147,11 @@ function createWidget(open = connect, draw = (data, canvas) => require('../../pa
             signature = key;
         } catch (e) { fail(e); }
     }
-    return { update, close, offer() {
+    return { update, close, choose(names) {
+        chosen = names;
+        if (!client || client.backend !== 'id8') return;
+        try { list(); } catch (error) { fail(error); }
+    }, offer() {
         if (client) return;
         try { start(); } catch (error) { fail(error); }
     } };

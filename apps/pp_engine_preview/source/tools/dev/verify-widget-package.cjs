@@ -29,7 +29,7 @@ async function verify() {
     const renderer = Object.assign(new EventEmitter(), {
         backend:'id8', targets:'ppdata:2240x896,ppfuel:2240x896',
         connect() { this.emit('ready'); this.emit('target','ppfuel','shown'); },
-        image(o) { return o.target; }, pixels() { frames++; return true; }, close() {},
+        image(o) { return o.target; }, pixels() { frames++; return true; }, drop() {}, close() {},
     });
     function worker() {
         return Object.assign(new EventEmitter(), {
@@ -44,7 +44,7 @@ async function verify() {
         child.disconnect = () => { child.connected = false; channel.emit('disconnect'); };
         channel.send = (msg, cb) => { child.emit('message',msg); cb(); };
         run(channel, {
-            setFuel(fuel) { assert.strictEqual(fuel,true); }, allow() {},
+            setView(view) { assert.strictEqual(view,'ppfuel'); }, allow() {},
             sample(msg) { sampled++; msg.rail = 1800; },
         }, Date.now, () => { active--; child.emit('exit'); });
         return child;

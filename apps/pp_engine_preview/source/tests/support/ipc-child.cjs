@@ -6,6 +6,6 @@ setInterval(() => {
     if (process.connected) process.send({ event: { type: 'availability', ready: true }, revision: 1 }, () => {});
 }, 50);
 process.on('message', (m) => {
-    if (process.connected) process.send({ fuel: m.fuel, at: Date.now(), rail: 1800, preBoost: 1 }, () => {});
+    if (process.connected) process.send({ view: m.view, at: Date.now(), rail: 1800, preBoost: 1 }, () => {});
 });
 process.on('disconnect', () => process.exit(0));

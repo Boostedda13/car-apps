@@ -39,7 +39,7 @@ SUITES = {
 WIDGET_PAIR = ("widget-live.cjs",)
 PAIRED = ("overlays-settings.cjs", "overlays.cjs", "shortcut-icons.cjs")
 # These test the developer tools themselves, which are absent from production.
-DEVELOPER = ("fault-audit.cjs", "seat-frame-checker.cjs")
+DEVELOPER = ("fault-audit.cjs", "seat-frame-checker.cjs", "widget-read-test.cjs")
 
 
 def check(root, filenames, label):

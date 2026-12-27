@@ -2,14 +2,15 @@
 
 // Fixed DME measurements only. No session change, keepalive or control requests.
 // The foreground app has priority and revokes the short lease when it connects.
-const { REQUESTS, IGNITION, splitWords, decodeCluster, FUEL_REQUESTS, decodeFuel,
-    DME_SOFTWARE, MHD_ETHANOL_READ, hasMhdEthanol } = require('../../package/data/cluster-signals');
+const { READS, BYTE_IDS, splitReply, DME_SOFTWARE, MHD_MODES, mhdMode, TIMING_ID, timingRead, orderTiming } = require('../../package/data/cluster-signals');
 const TASU = 'com.harman.infotainment.systemfunctions.tasu.tasu.InternalTasu';
 const INSTANCE = 'SystemFunctionsInternalTasuInst1';
 const TASU_SPEC = { instances: [INSTANCE], methods: ['sendTasuRequest'], broadcasts: ['sendTasuResponse'] };
 const GAP = 125, TIMEOUT = 2000;
 // The owner's ticks set the pace. One that lands slightly early must not cost a whole tick.
 const EARLY_MS = 10;
+// The DME will never answer this address or size: unsupported service, layout, length or range.
+const NEVER = [0x11, 0x12, 0x13, 0x14, 0x31];
 // Engine-off checks while CDS is missing. Slow enough to leave the bus alone.
 const STOPPED_MS = 5000;
 
@@ -17,15 +18,23 @@ function createIntake(config, native, clock = Date.now, invoke = fn => fn()) {
     function schedule(list) {
         return list.map(r => Object.assign({ due: 0, failures: 0 }, r));
     }
-    // One software check decides whether the MHD ethanol address is known.
+    // One software check decides which memory reads are known, if any.
     const software = { ecu: 0x12, service: 0x22, id: DME_SOFTWARE, interval: Infinity };
-    const engineEntries = schedule(REQUESTS.concat(software));
-    const fuelEntries = schedule(FUEL_REQUESTS.concat(software));
-    let mhdEthanol;
-    const fuelGroup = fuelEntries.filter(item => item.service === 0x22 && item.id !== 0x550d && item.id !== DME_SOFTWARE);
-    let batchFuel = true;
-    let fuel = false, entries = engineEntries;
-    const cylinders = IGNITION.map(id => entries.find(r => r.service === 0x22 && r.id === id));
+    const views = {};
+    let mhd, timing;
+    let view, entries, groups, lead;
+    function select(name) {
+        if (!views[name]) {
+            const { requests, groups: ids, lead: first, decode } = READS[name];
+            const list = schedule(requests.some(r => r.service === 0x23) ? requests.concat(software) : requests);
+            views[name] = { decode, lead: !!first, entries: list, groups: ids.map(group =>
+                group.map(id => list.find(r => r.service === 0x22 && r.id === id))) };
+        }
+        view = name;
+        ({ entries, groups, lead } = views[name]);
+        cursor = lead ? 1 : 0;
+        leadTurn = true;
+    }
     let session, allowed = 0, rpmAt = 0, pending = false, next = 0, stopped = false;
     // When the firmware has no usable CDS getter, qualify the engine with
     // OBD PID 0C on this same queue. Never infer RPM from an app snapshot.
@@ -48,7 +57,8 @@ function createIntake(config, native, clock = Date.now, invoke = fn => fn()) {
         warned.add(reason);
         console.warn('PP DATA widget TASU: ' + reason);
     }
-    let waiting, cursor = 1, pressureTurn = true, group = true, generation = 0;
+    let waiting, cursor, leadTurn, generation = 0;
+    select('ppdata');
     function leased(now) {
         return !stopped && allowed > now && allowed - now <= 1000;
     }
@@ -70,33 +80,47 @@ function createIntake(config, native, clock = Date.now, invoke = fn => fn()) {
             if (!entry.failures) entry.due = 0;
         }
     }
+    /** The memory read known for this software, or false. */
+    function memoryRead(entry) {
+        return entry.id === TIMING_ID ? timing && timing.bytes :
+            mhd && MHD_MODES[mhd].id === entry.id && MHD_MODES[mhd].bytes;
+    }
     function choose(now, outside) {
-        if (!fuel && pressureTurn && entries[0].due <= now) return entries[0];
-        const start = fuel ? 0 : 1;
+        const first = lead && entries[0].due <= now && (entries[0].service !== 0x23 || memoryRead(entries[0])) && entries[0];
+        if (first && leadTurn) return first;
+        const start = lead ? 1 : 0;
         for (let i = start; i < entries.length; i++) {
             const entry = entries[cursor];
             cursor = cursor + 1 === entries.length ? start : cursor + 1;
             if (entry.due > now) continue;
-            if (entry.id === DME_SOFTWARE ? mhdEthanol !== undefined : entry.service === 0x23 && !mhdEthanol) continue;
+            if (entry.id === DME_SOFTWARE ? mhd !== undefined :
+                entry.service === 0x23 && !memoryRead(entry)) continue;
             if (entry.service === 1 && ((entry.id === 0x46 && Number.isFinite(outside)) ||
                 (entry.id === 0x52 && !entries.some(r => r.id === 0x550d && r.failures)))) continue;
             return entry;
         }
-        return !fuel && entries[0].due <= now ? entries[0] : null;
+        return first || null;
+    }
+    /** Try the smaller MHD read, or stop asking when there is none. */
+    function reduceMemory(entry) {
+        if (entry.id === TIMING_ID) timing = false;
+        else mhd = mhd && MHD_MODES[mhd].refused;
+        entry.failures = entry.due = 0;
     }
     function failure(request, now) {
         if (!request || waiting !== request) return;
         waiting = null;
         if (request.items.length > 1) {
             // Disable only the rejected group for this worker.
-            if (request.items === fuelGroup) { batchFuel = false; cursor = 0; }
-            else group = false;
+            groups.splice(groups.indexOf(request.items), 1);
+            cursor = lead ? 1 : 0;
             return;
         }
         const entry = request.items[0];
         entry.failures = Math.min(5, entry.failures + 1);
         entry.due = now + Math.min(30000, 1000 * Math.pow(2, entry.failures));
-        if ((entry.id === DME_SOFTWARE || entry.service === 0x23) && entry.failures >= 3) mhdEthanol = false;
+        if (entry.failures >= 3 && entry.id === DME_SOFTWARE) mhd = timing = false;
+        if (entry.failures >= 3 && entry.service === 0x23) reduceMemory(entry);
     }
     function receive(event) {
         const now = clock(), request = waiting;
@@ -110,7 +134,7 @@ function createIntake(config, native, clock = Date.now, invoke = fn => fn()) {
             failure(request, now);
         }
         if (![undefined, 0, '0', 'NO_ERROR'].includes(event.errorCode)) return refused();
-        const listing = request.items[0].id === DME_SOFTWARE, limit = listing ? 1024 : 34;
+        const listing = request.items[0].id === DME_SOFTWARE, limit = listing ? 1024 : 64;
         const frame = event.udsResponse || event;
         let bytes = frame.data || frame;
         if (bytes && bytes.data) bytes = bytes.data;
@@ -125,8 +149,8 @@ function createIntake(config, native, clock = Date.now, invoke = fn => fn()) {
         if (bytes[9] === 0x7f && bytes[10] === first.service) {
             session.timeouts = 0;
             if (bytes[11] === 0x21) next = now + 1000;
-            if (memory && [0x11, 0x31].includes(bytes[11])) mhdEthanol = false;
             if (bytes[11] !== 0x78) failure(request, now);
+            if (memory && NEVER.includes(bytes[11])) reduceMemory(first);
             return;
         }
         if (bytes[9] !== first.service + 0x40) return;
@@ -150,21 +174,23 @@ function createIntake(config, native, clock = Date.now, invoke = fn => fn()) {
         if (listing) {
             if (payload.readUInt16BE(1) !== DME_SOFTWARE) return;
             session.timeouts = 0;
-            mhdEthanol = hasMhdEthanol(payload);
-            if (mhdEthanol === undefined) failure(request, now);
+            mhd = mhdMode(payload);
+            timing = timingRead(payload);
+            if (mhd === undefined) failure(request, now);
             else waiting = null;
             return;
         }
         let replies;
         if (request.items.length > 1) {
-            replies = splitWords(payload, request.items.map(item => item.id));
+            replies = splitReply(payload, request.items.map(item => item.id));
             if (!replies) return;
         } else if (memory) {
-            if (payload.length !== 2) return;
-            replies = [payload];
+            const read = memoryRead(first);
+            if (!read || payload.length !== 1 + read[6]) return;
+            replies = [first.id === TIMING_ID ? orderTiming(payload, timing.order) : payload];
         } else {
             const obd = first.service === 1;
-            const length = obd ? 3 : (first.id === 0x550d || first.id === 0x554c ? 4 : 5);
+            const length = obd ? 3 : (BYTE_IDS.includes(first.id) ? 4 : 5);
             if (payload.length !== length || (obd ? payload[1] : payload.readUInt16BE(1)) !== first.id) return;
             replies = [payload];
         }
@@ -245,11 +271,10 @@ function createIntake(config, native, clock = Date.now, invoke = fn => fn()) {
         try {
             const link = await connect(epoch);
             if (!link || !current(link) || epoch !== generation) return;
-            const items = group && cylinders.includes(entry) ? cylinders :
-                batchFuel && fuelGroup.includes(entry) ? fuelGroup : [entry];
+            const items = groups.find(group => group.includes(entry)) || [entry];
             const payload = [];
             for (const item of items) {
-                if (item.service === 0x23) { payload.push(...MHD_ETHANOL_READ); continue; }
+                if (item.service === 0x23) { payload.push(...memoryRead(item)); continue; }
                 if (item.service === 0x22) payload.push(item.id >> 8);
                 payload.push(item.id & 255);
             }
@@ -257,7 +282,7 @@ function createIntake(config, native, clock = Date.now, invoke = fn => fn()) {
                 const now = clock();
                 if (!current(link) || epoch !== generation ||
                     !(entry === speed ? leased(now) && !freshRpm : mayRequest(now))) return;
-                if (entry !== speed) pressureTurn = entry !== entries[0];
+                if (entry !== speed) leadTurn = entry !== entries[0];
                 next = now + GAP - EARLY_MS;
                 request = waiting = { at: now, items };
                 return link.proxy.callMethod('sendTasuRequest', { sourceAddress: 0xf2, targetAddress: 0x12,
@@ -281,14 +306,11 @@ function createIntake(config, native, clock = Date.now, invoke = fn => fn()) {
         } finally { pending = false; }
     }
     return {
-        setFuel(enable) {
-            if (stopped || typeof enable !== 'boolean' || fuel === enable) return;
+        setView(name) {
+            if (stopped || view === name || !Object.prototype.hasOwnProperty.call(READS, name)) return;
             if (waiting) next = Math.max(next, waiting.at + 500);
             reset();
-            fuel = enable;
-            entries = fuel ? fuelEntries : engineEntries;
-            cursor = fuel ? 0 : 1;
-            pressureTurn = true;
+            select(name);
         },
         allow(until) {
             // Only an explicit handoff skips the RPM probe's backoff. A
@@ -343,7 +365,7 @@ function createIntake(config, native, clock = Date.now, invoke = fn => fn()) {
                 const entry = entries.find(e => e.id === id && e.service === service);
                 return entry && entry.reply && now >= entry.at && now - entry.at < maxAgeMs ? entry.reply : null;
             }
-            Object.assign(data, fuel ? decodeFuel(reply) : decodeCluster(reply, data.outside));
+            Object.assign(data, views[view].decode(reply, data.outside));
         },
         async close() {
             stopped = true;

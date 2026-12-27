@@ -5,10 +5,7 @@ const SettingsStore = require('./settings-store');
 const { Diagnostics, uds, obd, EGS, key } = require('./diagnostics');
 const { PAGES, ENGINE_READS, ENGINE_BOOST_READS, FUEL_READS, GEARBOX_ID, EGS_GEAR, EGS_LIVE, EGS_HISTORY,
     DETAIL_PAGES, detailRequests, detailValue } = require('./catalog');
-const { REQUESTS, FUEL_REQUESTS, FUEL_WORDS, IGNITION, decodeCluster, decodeFuel } = require('./cluster-signals');
-const FUEL_GROUP = Object.assign({}, FUEL_REQUESTS[0], { group: FUEL_WORDS });
-const ANGLE_GROUP = Object.assign({}, REQUESTS.find(r => r.id === IGNITION[0]), { group: IGNITION });
-const RETARD_REQUEST = REQUESTS.find(r => r.id === 0x554c);
+const { READS } = require('./cluster-signals');
 const Flow = require('./kit/flow');
 const { readGear, decode: decodeEgs, TCC } = require('./egs/egs');
 const Faults = require('./faults');
@@ -72,8 +69,16 @@ function temperature(value, sae) { return reading(value, '°C', sae); }
 function temperatureDifference(value, sae) { return reading(value, '°C', sae, 0, true); }
 function pressure(value, sae, digits) { return reading(value, 'bar', sae, digits); }
 
+/** The selected widget's requests, with each group the DME still accepts as one request. */
+function widgetReads(view, refused) {
+    const { requests, groups } = READS[view];
+    return groups.filter((ids) => !refused.has(ids)).map((ids) => Object.assign({},
+        requests.find((r) => r.id === ids[0]), { group: ids })).concat(requests.filter((r) =>
+        r.service !== 0x22 || !groups.some((ids) => ids.includes(r.id) && !refused.has(ids))));
+}
+
 function widgetActive(state) {
-    return state.diagnostics.enabled && (state.clusterTarget === 'ppdata' || state.clusterTarget === 'ppfuel') &&
+    return !!READS[state.clusterTarget] && state.diagnostics.enabled &&
         ((state.page === 'engine' && !state.simulate) ||
             ['fuel', 'transmission', 'details', 'settings'].includes(state.page));
 }
@@ -176,6 +181,8 @@ class Features {
         if (key === 'settings' || key === 'units') {
             const field = key === 'units' ? 'units' : DISPLAY_TOGGLES[control];
             store.edit([field], this.display[field]);
+        } else if (key === 'widget') {
+            store.edit(['clusterWidgets', control], this.display.clusterWidgets[control]);
         } else if (key === 'shift') {
             const field = SHIFT_FIELDS[control];
             store.edit([field], this.display[field]);
@@ -249,6 +256,12 @@ class Features {
         }
         if (this.page === 'settings' && id === 'settings:overlays') {
             this.overlays.enter();
+            return true;
+        }
+        if (this.page === 'settings' && this.overlays.open && id.indexOf('widget:') === 0) {
+            if (!this.display.action(id)) return;
+            this.rememberDisplay(id);
+            this.saveSettings();
             return true;
         }
         if (this.page === 'settings' && this.overlays.open && id.indexOf('overlay:') === 0) {
@@ -387,17 +400,15 @@ class Features {
 
         // Share one queue. Keep the faster interval on overlaps, and let a
         // grouped request satisfy overlapping Details or Fuel page reads.
-        const fuel = this.clusterTarget === 'ppfuel';
-        const batch = fuel ? !this.diagnostics.singleFuel && FUEL_GROUP :
-            !this.diagnostics.singleAngles && ANGLE_GROUP;
         const reads = new Map();
-        for (const r of fuel ? FUEL_REQUESTS : REQUESTS) {
+        const batched = [];
+        for (const r of widgetReads(this.clusterTarget, this.diagnostics.refusedGroups)) {
             if (r.id === 0x52 && this.uds(0x550d, now, 90000)) continue;
-            if (batch && batch.group.includes(r.id)) reads.set(key(batch), batch);
-            else reads.set(key(r), r);
+            if (r.group) batched.push(...r.group);
+            reads.set(key(r), r);
         }
         for (const r of page) {
-            if (batch && r.ecu === batch.ecu && r.service === 0x22 && batch.group.includes(r.id)) continue;
+            if (r.ecu === 0x12 && r.service === 0x22 && batched.includes(r.id)) continue;
             const id = key(r);
             const shared = reads.get(id);
             reads.set(id, shared && shared.interval < r.interval ? shared : r);
@@ -406,11 +417,12 @@ class Features {
     }
 
     widgetData(now, air) {
-        const fuel = this.clusterTarget === 'ppfuel';
+        const view = this.clusterTarget;
         const reply = (service, id, age) => this.diagnostics.reply({ecu: 0x12, service, id}, now, age);
-        const data = fuel ? decodeFuel(reply) : decodeCluster(reply, undefined, air.intake);
-        if (!fuel && finite(air.heat)) data.heat = air.heat;
-        return Object.assign(data, { fuel, boost: air.boost, language: this.display.language });
+        const data = READS[view].decode(reply);
+        if ('intake' in data && finite(air.intake)) data.intake = air.intake;
+        if ('heat' in data && finite(air.heat)) data.heat = air.heat;
+        return Object.assign(data, { view, language: this.display.language });
     }
 
     intake(now) {
@@ -582,13 +594,10 @@ class Features {
             const preferred = [gearRequest, boostRequest];
             // Page reads can outnumber the queue's capacity. Give the fast widget
             // signals their own turns on every page.
-            if (liveWidget && this.clusterTarget === 'ppdata') {
-                preferred.push(REQUESTS[0], RETARD_REQUEST);
-                if (this.diagnostics.singleAngles) preferred.push(...REQUESTS.filter(r => IGNITION.includes(r.id)));
-                else preferred.push(ANGLE_GROUP);
-            } else if (liveWidget) {
-                if (this.diagnostics.singleFuel) preferred.push(...FUEL_REQUESTS.filter(r => FUEL_WORDS.includes(r.id)));
-                else preferred.push(FUEL_GROUP);
+            if (liveWidget) {
+                const { requests: [first], groups } = READS[this.clusterTarget];
+                preferred.push(...widgetReads(this.clusterTarget, this.diagnostics.refusedGroups).filter((r) =>
+                    r.group || r.id === first.id || groups.some((ids) => ids.includes(r.id))));
             }
             this.diagnostics.tick(requests, now, preferred, rpmRequest, liveWidget);
         }
@@ -627,7 +636,7 @@ class Features {
         }
         if (this.page === 'settings') {
             const edit = this.dialEdit;
-            frame.content = this.overlays.open ? { overlays: this.overlays.view() } :
+            frame.content = this.overlays.open ? { overlays: Object.assign(this.overlays.view(), { widgets: this.display.widgetChoices }) } :
                 { settings: (edit ? edit.display : this.display).view() };
             if (frame.content.settings) {
                 frame.content.settings.simulate = this.simulate;

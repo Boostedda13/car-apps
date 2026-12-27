@@ -178,7 +178,7 @@ function checkOverview(language, expected, removed, preview) {
     }
     const insideCard = (left, right, y, bottom, card) => left >= card.x && right <= card.x + card.w &&
         y >= card.y && bottom <= card.y + card.h;
-    for (const label of labels.filter(({ y }) => y >= cards[0].y)) {
+    for (const label of labels.filter(({ y }) => y >= cards[0].y && y < cards[0].y + cards[0].h)) {
         assert(cards.some((card) => insideCard(label.left, label.right, label.top, label.bottom, card)),
             'text crosses an overview card edge: ' + label.label);
     }
@@ -189,7 +189,7 @@ function checkOverview(language, expected, removed, preview) {
                 `overlapping M Mode labels in ${language}: "${label.label}" and "${other.label}"`);
         }
     }
-    for (const target of grid.targets.filter(({ y }) => y >= cards[0].y)) {
+    for (const target of grid.targets.filter(({ y }) => y >= cards[0].y && y < cards[0].y + cards[0].h)) {
         const index = target.id.includes(':shift:') ? 2 : target.id.startsWith('overlay:m-mode:') ? 1 : 0;
         assert(insideCard(target.x, target.x + target.w, target.y, target.y + target.h, cards[index]),
             'control outside its own overview card: ' + target.id);
@@ -504,4 +504,49 @@ test('Overlays overview, native focus and shortcut pickers in English and Spanis
     tap('back');
     assert(socket.destroyed);
     assert(!overlays.open);
+});
+
+test('Settings chooses the dash widgets, keeps at least one and saves the choice', (t) => {
+    const DisplaySettings = require('../package/data/display-settings');
+    const { WIDGET_VIEWS } = require('../package/data/widget-views');
+    const display = new DisplaySettings({ clusterWidgets: { ppfuel: false, ppheat: 'no' } });
+    assert.deepEqual(display.enabledWidgets, WIDGET_VIEWS.filter((name) => name !== 'ppfuel'));
+    assert.equal(display.action('widget:ppfuel'), true);
+    assert.deepEqual(display.enabledWidgets, WIDGET_VIEWS);
+    for (const name of WIDGET_VIEWS.slice(1)) assert.equal(display.action('widget:' + name), true);
+    assert.equal(display.action('widget:ppdata'), false, 'the last widget stays');
+    assert.equal(display.action('widget:constructor'), false);
+    assert.deepEqual(new DisplaySettings(JSON.parse(JSON.stringify(display.saved()))).enabledWidgets, ['ppdata']);
+    assert.deepEqual(new DisplaySettings({ clusterWidgets: Object.fromEntries(WIDGET_VIEWS.map((name) => [name, false])) }).enabledWidgets, ['ppdata']);
+
+    const { Features } = require('../package/data/features');
+    const fs = require('node:fs'), path = require('node:path');
+    const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'pp-widget-choice-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const features = new Features(() => {}, dir);
+    features.select('settings');
+    features.settingsStore.resolved = true;
+    features.overlays.open = true;
+    assert.equal(features.action('widget:pppull'), true);
+    const saved = JSON.parse(fs.readFileSync(path.join(dir, 'pp-settings.json'), 'utf8'));
+    assert.equal(saved.clusterWidgets.pppull, false);
+});
+
+test('The dash row lists every widget, in both languages', () => {
+    const { WIDGET_VIEWS } = require('../package/data/widget-views');
+    overlays.enter();
+    deliver({ state: state(4) });
+    for (const language of ['en', 'es']) for (const on of [true, false]) {
+        const view = Object.assign(overlays.view(), { widgets: WIDGET_VIEWS.map((name, i) => ({ name, on: !i || on })) });
+        grid.update({ page: 'settings', pages: PAGES, language, controlFocus: null, content: { overlays: view } });
+        const row = grid.targets.filter(({ id }) => id.startsWith('widget:'));
+        assert.deepEqual(row.map(({ id }) => id), WIDGET_VIEWS.slice(on ? 0 : 1).map((name) => 'widget:' + name));
+        row.forEach((box, i) => {
+            assert(box.y >= 744 && box.y + box.h <= 840 && box.w >= 200 && box.x + box.w <= 2824);
+            if (i) assert(box.x >= row[i - 1].x + row[i - 1].w);
+        });
+        if (process.env.PP_OVERLAY_PREVIEW_DIR) fs.writeFileSync(path.join(process.env.PP_OVERLAY_PREVIEW_DIR, 'dash-' + language + '-' + on + '.png'),
+            play(grid.recording.words(), new Canvas(2880, 960)).png());
+    }
+    overlays.leave();
 });

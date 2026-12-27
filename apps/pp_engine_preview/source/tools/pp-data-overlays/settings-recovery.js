@@ -18,7 +18,7 @@ const PREINSTALLED = '/usr/lib/oap-mainapp21/preinstalled_apps/';
 const VERSION = /^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$/;
 const STAMP = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(\d{3})Z$/;
 const SETTINGS_KEYS = ['diagnosticsEnabled', 'backgroundDiagnostics', 'language', 'units', 'scales', 'thresholds', 'fuelScale', 'mhdStrip', 'shiftPointEncouragement',
-    'shiftDestination', 'shiftStartRpm', 'shiftOptimalRpm'];
+    'shiftDestination', 'shiftStartRpm', 'shiftOptimalRpm', 'clusterWidgets'];
 
 const object = (value) => !!value && typeof value === 'object' && !Array.isArray(value);
 // BMW's persistence account and group own the two directories above the app homes.

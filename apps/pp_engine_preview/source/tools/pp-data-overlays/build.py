@@ -82,7 +82,7 @@ def app_payload(app):
     entries = {"mgu-app.json": (payload(ROOT / "mgu-app.json"), 0o644)}
     # Only the cluster service draws the board. Head-unit shift previews
     # still need their own frames when the cluster service isn't running.
-    omitted = {package / "renderer" / name for name in ("performance-widget.js", "wordmark.gz", "turbo.gz")}
+    omitted = {package / "renderer" / name for name in ("performance-widget.js", "wordmark.js", "wordmark.gz", "widget-icons.gz")}
     # A developer's local validation catalog must only enter explicitly selected builds.
     omitted.add(package / "data/fault-catalog.pack")
     for directory in (ROOT / "src", package):

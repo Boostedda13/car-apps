@@ -45,6 +45,27 @@ function fitText(canvas, text, width, size, options) {
     return chars.slice(0, first).join('').replace(/\s+$/, '') + '…';
 }
 
+const DASH_COLOR = OVERLAY_COLORS.sections.dashWidgets;
+const DASH_ROW = { y: TOP + CARD_H + 16, h: 64 };
+
+/** One row under the cards chooses the widgets the cluster lists. The last one stays on. */
+function drawDashRow(canvas, widgets, targets, t) {
+    const { y, h } = DASH_ROW, gap = 12;
+    const title = t('Dash widgets');
+    canvas.text(title, LEFT, y + h / 2 + 12, SIZE.label, COLOR.text);
+    const from = LEFT + Math.ceil(canvas.textWidth(title, SIZE.label)) + 24;
+    const w = (RIGHT - from + gap) / widgets.length - gap;
+    const only = widgets.filter(({ on }) => on).length === 1;
+    widgets.forEach(({ name, on }, i) => {
+        const x = from + i * (w + gap);
+        canvas.roundRect(x, y, w, h, 10, on ? DASH_COLOR : COLOR.track);
+        canvas.strokeRoundRect(x, y, w, h, 10, 3, on ? DASH_COLOR : COLOR.rowBorder);
+        canvas.text('PP ' + name.slice(2).toUpperCase(), x + w / 2, y + h / 2 + 11, SIZE.label, on ? COLOR.text : COLOR.disabled,
+            { font: FONT.value, align: 'center' });
+        if (!(on && only)) targets.push({ id: 'widget:' + name, x, y, w, h, knobGroup: 3 });
+    });
+}
+
 function drawOverlays(canvas, view, targets, t) {
     const { panel, busy, slots, items } = view;
     const iconCaption = (label, icon, x, y, w, { centered = false, shade = COLOR.text, size = SIZE.compact, font = FONT.label } = {}) => {
@@ -191,6 +212,7 @@ function drawOverlays(canvas, view, targets, t) {
         const shiftStart = targets.length;
         drawShiftLights(view.shift, busy, SHIFT_X + PAD, TOP, INNER_W, ui);
         for (let i = shiftStart; i < targets.length; i++) targets[i].knobGroup = 2;
+        if (view.widgets) drawDashRow(canvas, view.widgets, targets, t);
         return;
     }
     if (panel === 'reset') {

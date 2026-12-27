@@ -9,8 +9,8 @@ test('Foreground sends bounded samples on one connection, supports suspension an
     const socket = Object.assign(new EventEmitter(), { resume() {}, write(s) { sent.push(JSON.parse(s)); },
         destroy() { this.destroyed = true; this.emit('close'); } });
     const widget = createWidget(() => socket, () => time);
-    widget.update({boost: 1});
-    widget.update({boost: 2});
+    widget.update({preBoost: 1});
+    widget.update({preBoost: 2});
     assert.equal(sent.length, 1);
     time = 260;
     widget.update(false);
@@ -25,7 +25,7 @@ test('Every 100 ms Engine update reaches the widget', () => {
     const sent = [];
     const socket = Object.assign(new EventEmitter(), { resume() {}, write(s) { sent.push(s); }, destroy() {} });
     const widget = createWidget(() => socket, () => time);
-    for (; time < 1000; time += 100) widget.update({ boost: 1 });
+    for (; time < 1000; time += 100) widget.update({ preBoost: 1 });
     assert.equal(sent.length, 10);
     widget.close();
 });
@@ -47,10 +47,11 @@ test('Only live renderer selection enables foreground DME reads and they expire 
     assert(!widget.target());
 });
 
-test('Selected widget requests share the app queue and six matching angles decode together', async () => {
+test('Selected widget requests share the app queue, and boost and retard decode together', async () => {
     const {Features} = require('../package/data/features');
     const {Diagnostics} = require('../package/data/diagnostics');
-    const {decodeCluster, IGNITION} = require('../package/data/cluster-signals');
+    const {decodeCluster, BOOST_IDS} = require('../package/data/cluster-signals');
+    assert.deepEqual(BOOST_IDS,[0x4205,0x554c]);
     const diagnostics = new Diagnostics();
     const state = { page:'engine', diagnostics, uds(){} };
     const reads = () => Features.prototype.requests.call(state,Date.now());
@@ -60,13 +61,14 @@ test('Selected widget requests share the app queue and six matching angles decod
     assert(!reads().some(r => r.id === 0x4205));
     state.clusterTarget = 'ppdata';
     const grouped = reads().find(r => r.group);
-    diagnostics.link = { silent:()=>false, readMany:async()=>Buffer.from([98,...IGNITION.flatMap((id,i)=>[id>>8,id&255,0,i*10])]) };
+    diagnostics.link = { silent:()=>false, readMany:async()=>Buffer.from([98,66,5,100,0,85,76,254]) };
     await diagnostics.poll(grouped,0,Date.now());
     const values = decodeCluster((service,id,age)=>diagnostics.reply({service,id,ecu:18},Date.now(),age));
-    assert.deepEqual(values.angles,[0,1,2,3,4,5]);
+    assert.equal(values.retard,-0.75);
+    assert.equal(diagnostics.reply({service:34,id:0x4205,ecu:18},Date.now(),900).length,5);
     diagnostics.link.readMany=async()=>[127,34,49];
     await diagnostics.poll(grouped,0,Date.now());
-    assert.equal(reads().filter(r=>IGNITION.includes(r.id)).length,6);
+    assert.equal(reads().filter(r=>BOOST_IDS.includes(r.id) && !r.group).length,2);
     state.simulate=true;
     assert(!reads().some(r=>r.group || r.id === 0x4205));
 });
@@ -74,7 +76,7 @@ test('Selected widget requests share the app queue and six matching angles decod
 test('PP FUEL reads five words atomically, preserves page data and falls back on rejected or malformed batches', async () => {
     const {Features} = require('../package/data/features');
     const {Diagnostics, uds} = require('../package/data/diagnostics');
-    const {FUEL_WORDS, IGNITION} = require('../package/data/cluster-signals');
+    const {FUEL_WORDS, BOOST_IDS} = require('../package/data/cluster-signals');
     const good = Buffer.from([98,...FUEL_WORDS.flatMap((id,i)=>[id>>8,id&255,16,i])]);
     const wrong = Buffer.from(good);
     wrong[1] ^= 1;
@@ -101,7 +103,7 @@ test('PP FUEL reads five words atomically, preserves page data and falls back on
         assert.equal(diagnostics.pending,false);
         assert.equal(diagnostics.retryAt,0);
         state.clusterTarget = 'ppdata';
-        assert.equal(reads().find(r=>r.group).group,IGNITION);
+        assert.equal(reads().find(r=>r.group).group,BOOST_IDS);
         state.clusterTarget = null;
         assert.equal(reads().find(r=>r.id===0x58f3).interval,10000);
     }
@@ -178,21 +180,20 @@ test('Both selected widgets receive fresh shared readings on each permitted page
     const {Features} = require('../package/data/features');
     const {readings} = require('../src/telemetry');
     const {key} = require('../package/data/diagnostics');
-    const {IGNITION} = require('../package/data/cluster-signals');
     const f = new Features(() => {},dir);
     const now = Date.now();
     f.diagnostics.tick = (requests, at, preferred, fallback, fast) => {
         assert.equal(fast,true);
         if (f.page === 'details') {
             const priority = preferred.filter(Boolean).map(r => r.id);
-            assert.ok(priority.includes(f.clusterTarget === 'ppfuel' ? 0x5658 : IGNITION[0]));
+            assert.ok(priority.includes(f.clusterTarget === 'ppfuel' ? 0x5658 : 0x4205));
         }
         assert.equal(new Set(requests.map(key)).size,requests.length);
         if (f.clusterTarget === 'ppfuel') assert.equal(requests.find(r=>r.group && r.group.includes(0x58f3)).interval,500);
         for (const r of requests) {
             for (const id of r.group || [r.id]) {
                 const bytes = id === 15 || id === 0x46 ? [65,id,id === 15 ? 74 : 60] :
-                    [98,id>>8,id&255,...(IGNITION.includes(id) ? [0,50] : id===0x5889 ? [16,0] : [100,0])];
+                    [98,id>>8,id&255,...(id===0x554c ? [2] : id===0x5889 ? [16,0] : [100,0])];
                 f.diagnostics.records.set(key({...r,id}),{reply:Buffer.from(bytes),at});
             }
         }
@@ -206,13 +207,14 @@ test('Both selected widgets receive fresh shared readings on each permitted page
             f.clusterTarget = target;
             f.diagnostics.records.clear();
             const data = f.update({...readings({},f.page),boostBar:1.2},{},now).widget;
-            assert.equal(data.fuel,target==='ppfuel');
-            if (data.fuel) assert.equal(data.lambda,1);
+            assert.equal(data.view,target);
+            if (data.view === 'ppfuel') assert.equal(data.lambda,1);
             else {
-                assert.equal(data.boost,1.2);
+                assert.ok(!('boost' in data), 'the car display boost never stands in');
                 assert.equal(data.preBoost,1);
+                assert.equal(data.intake,34);
                 assert.equal(data.heat,14);
-                assert.deepEqual(data.angles,[5,5,5,5,5,5]);
+                assert.equal(data.retard,0.75);
             }
         }
     }
@@ -341,10 +343,10 @@ async function cadence(t, page, target, { latency = 40, silent = [] } = {}) {
 
 test('An open page cannot starve the selected widget and still refreshes its own reads', async t => {
     t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000000 });
-    const { IGNITION, FUEL_WORDS } = require('../package/data/cluster-signals');
+    const { FUEL_WORDS } = require('../package/data/cluster-signals');
     for (const page of ['engine', 'fuel', 'transmission', 'details', 'settings']) {
         const run = await cadence(t, page, 'ppdata');
-        for (const [id, limit] of [[0x4205, 900], [IGNITION[0], 1200], [0x554c, 1400]]) {
+        for (const [id, limit] of [[0x4205, 500]]) {
             assert.ok(run.worst(id) <= limit, `${page} ${id.toString(16)}: ${run.worst(id)} ms`);
         }
         const gaps = run.sent.slice(1).map((ms, i) => ms - run.sent[i]);
@@ -364,8 +366,9 @@ test('Page reads the DME never answers back off while a widget is selected', asy
     assert.ok(slow <= 4, slow + ' stalls in 20 seconds');
 });
 
-// The app reads the same MHD sensor byte through its own guarded queue.
-async function foregroundEthanol(t, version, sensor) {
+// The app reads the same MHD values through its own guarded queue.
+const block = (ethanol, map) => [99, ethanol, ...Array(42).fill(7), map];
+async function foregroundMhd(t, version, sensor) {
     const { Diagnostics, DME } = require('../package/data/diagnostics');
     const { REQUESTS, FUEL_REQUESTS, decodeCluster } = require('../package/data/cluster-signals');
     let receive;
@@ -374,38 +377,54 @@ async function foregroundEthanol(t, version, sensor) {
         sendTasuResponse: { subscribe: async fn => { receive = fn; } },
         sendTasuRequest(a) {
             sent.push([a.serviceID, ...a.udsData]);
-            const body = a.serviceID === 0x23 ? sensor :
+            const body = a.serviceID === 0x23 ? (typeof sensor === 'function' ? sensor(a.udsData) : sensor) :
                 [98, 241, 1, ...Array(17).fill(0), 8, 0, 0, 0x5c, 0x64, version, 0x82, 5];
             if (body) setImmediate(() => receive({ errorCode: 'NO_ERROR', udsResponse: Buffer.from([0, 0, 0, 0, 0, 0, 18, 0, 0, ...body]) }));
             return 'NO_ERROR';
         },
     }));
     t.after(() => diag.reset());
-    const request = REQUESTS.find(r => r.service === 0x23);
+    const [request, map] = REQUESTS.filter(r => r.service === 0x23);
     assert.ok(request && FUEL_REQUESTS.some(r => r.service === 0x23 && r.id === request.id));
-    const read = () => diag.poll(request, diag.generation, Date.now(), true);
+    const read = (r = request) => diag.poll(r, diag.generation, Date.now(), true);
     await read();
-    const value = () => decodeCluster((service, id, age) => diag.reply({ ecu: DME, service, id }, Date.now(), age)).ethanol;
-    return { diag, sent, read, value, request };
+    const value = () => decodeCluster((service, id, age) => diag.reply({ ecu: DME, service, id }, Date.now(), age));
+    return { diag, sent, read, value, request, map };
 }
 
-test('The open app reads MHD ethanol after one software check', async t => {
-    const { sent, read, value } = await foregroundEthanol(t, 0x14, [99, 46]);
-    assert.equal(value(), 46);
+const READ_BLOCK = [35, 36, 176, 0, 96, 210, 0, 44], READ_ETHANOL = [35, 36, 176, 0, 96, 210, 0, 1];
+test('The open app reads MHD ethanol and map together after one software check', async t => {
+    const { sent, read, value, map, diag } = await foregroundMhd(t, 0x14, block(46, 2));
+    const { key } = require('../package/data/diagnostics');
+    assert.equal(value().ethanol, 46);
+    assert.equal(value().map, 3);
     await read();
-    assert.deepEqual(sent, [[34, 241, 1], [35, 36, 176, 0, 96, 210, 0, 1], [35, 36, 176, 0, 96, 210, 0, 1]]);
+    await read(map);
+    assert.deepEqual(sent, [[34, 241, 1], READ_BLOCK, READ_BLOCK]);
+    assert.equal(diag.records.get(key(map)).next, Infinity, 'the block already holds the map');
 });
 
-test('The open app stops asking for MHD ethanol on other software', async t => {
-    const { sent, value, diag, request } = await foregroundEthanol(t, 0x0a, [99, 46]);
+test('The open app falls back to ethanol alone when the DME refuses the block', async t => {
+    const { sent, read, value } = await foregroundMhd(t, 0x14, data => data[6] === 44 ? [127, 35, 49] : [99, 3]);
+    await read();
+    assert.equal(value().ethanol, 3);
+    assert.equal(value().map, null);
+    assert.deepEqual(sent, [[34, 241, 1], READ_BLOCK, READ_ETHANOL]);
+});
+
+test('The open app reads only the map on other known software', async t => {
+    const { sent, value, diag, request, read, map } = await foregroundMhd(t, 0x0a, [99, 1]);
     const { key } = require('../package/data/diagnostics');
-    assert.equal(value(), null);
+    assert.equal(value().ethanol, null);
     assert.deepEqual(sent, [[34, 241, 1]]);
     assert.equal(diag.records.get(key(request)).next, Infinity);
+    await read(map);
+    assert.equal(value().map, 2);
+    assert.deepEqual(sent[1], [35, 36, 176, 0, 96, 253, 0, 1]);
 });
 
 test('Unanswered MHD memory reads cannot be mistaken for one another', async t => {
-    const { sent, read, diag } = await foregroundEthanol(t, 0x14, null);
+    const { sent, read, diag } = await foregroundMhd(t, 0x14, null);
     assert.equal(sent.length, 2);
     assert.ok(diag.mhdMapReadyAt > Date.now() + 5000);
     await read();
@@ -422,7 +441,41 @@ test('with no widget selected the app checks for a selection twice a second', ()
     assert.ok(sent.length >= 9 && sent.length <= 11, sent.length + ' messages in five seconds');
     socket.emit('data', '{"widgetTarget":"ppdata"}\n');
     const before = sent.length;
-    for (const end = time + 1000; time < end; time += 100) widget.update({ boost: 1 });
+    for (const end = time + 1000; time < end; time += 100) widget.update({ preBoost: 1 });
     assert.ok(sent.length - before >= 9, 'a selected widget gets every Engine update');
     widget.close();
+});
+
+test('The open app reads every widget in its groups and one by one once a group is refused', async () => {
+    const { Features } = require('../package/data/features');
+    const { Diagnostics } = require('../package/data/diagnostics');
+    const { READS } = require('../package/data/cluster-signals');
+    for (const [name, { requests, groups }] of Object.entries(READS)) {
+        const diagnostics = new Diagnostics();
+        const state = { page: 'settings', clusterTarget: name, diagnostics, uds() {} };
+        const reads = () => Features.prototype.requests.call(state, Date.now());
+        assert.deepEqual(reads().filter(r => r.group).map(r => r.group), groups, name);
+        const ids = () => reads().flatMap(r => r.group || [r.id]).sort();
+        const wanted = Array.from(new Set(requests.map(r => r.id))).sort();
+        assert.deepEqual(ids().filter(id => wanted.includes(id)), wanted, name + ' asks for each reading once');
+        diagnostics.link = { silent: () => false, readMany: async () => [127, 34, 49] };
+        for (const read of reads().filter(r => r.group)) await diagnostics.poll(read, 0, Date.now(), true);
+        assert.ok(!reads().some(r => r.group), name);
+        assert.deepEqual(ids().filter(id => wanted.includes(id)), wanted, name + ' asks one by one');
+    }
+});
+
+test('The open app reads cylinder timing at the address its software lists, sorted by cylinder', async t => {
+    const { READS, TIMING_ID, decodeCluster } = require('../package/data/cluster-signals');
+    const timing = [99, ...[0, -10, -20, -30, -40, -50].flatMap(v => [v & 255, v >> 8 & 255])];
+    const { diag, sent, read } = await foregroundMhd(t, 0x14, data => data[6] === 12 ? timing : block(46, 2));
+    const request = READS.ppknock.requests.find(r => r.id === TIMING_ID);
+    await read(request);
+    assert.deepEqual(sent.at(-1), [35, 36, 0x60, 0, 0x38, 0xbe, 0, 12]);
+    const reply = (service, id, age) => diag.reply({ ecu: 18, service, id }, Date.now(), age);
+    assert.deepEqual(READS.ppknock.decode(reply).cylinders, [0, -4, -2, -5, -1, -3]);
+    assert.equal(decodeCluster(reply).ethanol, 46, 'the MHD values stay apart from the timing words');
+    const other = await foregroundMhd(t, 0x0a, timing);
+    await other.read(request);
+    assert.ok(other.sent.every(call => call[0] !== 35), 'unlisted software is never asked');
 });
