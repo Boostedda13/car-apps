@@ -152,10 +152,11 @@ const REPORT_BAR = 0.7, CUT_LAMBDA = 1.2;
 // The last pull and map switches for the visible widget. A pull starts above 5 psi once
 // boost has stayed under 3 psi for two seconds, so gear changes do not split it.
 function createPull() {
-    let peak, ready, lowSince, map, mapUntil, log, report, worst;
+    let peak, ready, lowSince, map, mapUntil, log, report = null, worst;
+    /** Forget the live state. The report outlives widget switches, Maps and engine stops. */
     function clear() {
         map = lowSince = undefined;
-        peak = log = report = worst = null;
+        peak = log = worst = null;
         ready = true;
         mapUntil = 0;
     }

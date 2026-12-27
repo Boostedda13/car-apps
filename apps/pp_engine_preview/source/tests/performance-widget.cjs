@@ -320,10 +320,10 @@ test('PP PULL sums up the last pull', t => {
 
 test('PP PULL says when there has been no pull instead of showing dashes', t => {
     for (const pull of [null, undefined]) {
-        assert.deepEqual(texts(t, { view: 'pppull', pull }), ['Last pull', 'No pull yet', 'Starts above 5 psi'].sort());
+        assert.deepEqual(texts(t, { view: 'pppull', pull }), ['Last pull', 'No pull yet', 'Starts above 10 psi'].sort());
     }
     assert.deepEqual(texts(t, { view: 'pppull', pull: null, language: 'es' }),
-        ['Última pasada', 'Aún sin pasadas', 'Empieza a más de 5 psi'].sort());
+        ['Última pasada', 'Aún sin pasadas', 'Empieza a más de 10 psi'].sort());
 });
 
 const WIDEST = {

@@ -351,7 +351,7 @@ function pullReadings(values) {
 function drawPull(canvas, reading, t) {
     if (!reading) {
         drawIcon(canvas, 'flag', 30, 178);
-        const caption = t('No pull yet'), hint = t('Starts above 5 psi');
+        const caption = t('No pull yet'), hint = t('Starts above 10 psi');
         canvas.text(caption, 104, 226, fit(canvas, caption, 56, 470, LEFT_LABEL), COLOR.text, LEFT_LABEL);
         canvas.text(hint, 104, 274, fit(canvas, hint, 30, 470, LEFT_LABEL), ICON_COLORS.air, LEFT_LABEL);
         return;

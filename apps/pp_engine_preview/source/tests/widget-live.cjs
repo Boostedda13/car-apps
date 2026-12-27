@@ -1418,7 +1418,51 @@ test('the pull report follows a real pull and ignores normal driving', () => {
     run(3, () => ({ preBoost: 0.1 }));
     assert.equal(run(1, () => ({ preBoost: 0.9 })).pull.peak, 0.9);
     pull.clear();
-    assert.equal(run(1, () => ({ preBoost: 0 })).pull, null);
+    const after = run(1, () => ({ preBoost: 0 }));
+    assert.deepEqual([after.peak, after.pull.peak], [null, 0.9], 'the live peak goes, the finished report stays');
+});
+
+test('PP PULL shows a pull made on another widget, after Maps and after an engine stop', async t => {
+    t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: 10000 });
+    const drawn = [], readers = [], workers = [];
+    const renderer = require('../package/renderer/performance-widget'), draw = renderer.drawWidget;
+    t.mock.method(renderer, 'drawWidget', (data, canvas) => { drawn.push(data); return draw(data, canvas); });
+    const client = Object.assign(new EventEmitter(), { backend: 'id8', targets: 'ppdata:2240x896,pppull:2240x896',
+        connect() { this.emit('ready'); }, close() {}, drop() {}, image() { return 1; }, pixels() { return true; } });
+    const make = list => () => { const c = mockReader(); list.push(c); return c; };
+    const widget = startWidget({ open: () => client, read: async () => ({}), spawn: make(workers), spawnReader: make(readers) });
+    t.after(() => widget.close());
+    widget.offer();
+    const drive = async (view, seconds, preBoost, rpm = 4000) => {
+        for (let i = 0; i < seconds * 8; i++) {
+            const at = Date.now();
+            workers[workers.length - 1].emit('message', { view, at, rpm, rpmAt: at });
+            readers[readers.length - 1].emit('message', { view, at, rpm, rpmAt: at, preBoost, retard: -1 });
+            t.mock.timers.tick(125);
+        }
+        await require('node:timers/promises').setTimeout(60); // the layer paces itself on uptime
+        t.mock.timers.tick(125);
+        return drawn[drawn.length - 1];
+    };
+    client.emit('target', 'ppdata', 'shown');
+    await settle();
+    t.mock.timers.tick(125);
+    await drive('ppdata', 3, 0.1);
+    await drive('ppdata', 2, 1.2);
+    client.emit('target', 'pppull', 'shown');
+    client.emit('target', 'ppdata', 'parked');
+    const shown = await drive('pppull', 1, 0);
+    assert.equal(shown.view, 'pppull');
+    assert.deepEqual([shown.pull && shown.pull.peak, shown.pull.retard, shown.pull.lambda], [1.2, -1, null]);
+    await drive('pppull', 1, 0, 0);
+    assert.equal((await drive('pppull', 1, 0)).pull.peak, 1.2, 'auto start-stop keeps it');
+    client.emit('target', 'pppull', 'parked');
+    for (const child of [...readers, ...workers]) if (!child.connected) child.emit('exit');
+    t.mock.timers.tick(1000);
+    client.emit('target', 'pppull', 'shown');
+    await settle();
+    t.mock.timers.tick(125);
+    assert.equal((await drive('pppull', 1, 0)).pull.peak, 1.2, 'Maps keeps it');
 });
 
 test('PP KNOCK holds the worst cylinder until the next pull starts', () => {

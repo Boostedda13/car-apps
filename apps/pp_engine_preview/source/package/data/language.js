@@ -154,7 +154,7 @@ const ES = new Map(Object.entries({
     'Last pull': 'Última pasada',
     'Dash widgets': 'Widgets del cuadro',
     'No pull yet': 'Aún sin pasadas',
-    'Starts above 5 psi': 'Empieza a más de 5 psi',
+    'Starts above 10 psi': 'Empieza a más de 10 psi',
     'avg': 'prom.',
     'lean': 'pobre',
     'Map': 'Mapa',
