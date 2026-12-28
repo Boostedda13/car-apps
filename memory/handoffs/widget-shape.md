@@ -16,6 +16,9 @@ Updated 2026-12-28 by claude. Released as 0.2.77 with Overlays 0.1.47, Widgets 0
 
 - PP BOOST wastegate: duty cycle `4651` in place of gate position `5927`. Released in 0.2.77, not checked on the car. If the car shows a dash, try `4AAB`.
 
+- Boost above 33 psi (2026-12-28, claude, not built): `4205` reaches 5120 hPa and the widget does not clamp it. MHD+ Boost is service 23, `B000602A`, two bytes low first, 0.125 hPa, pre-throttle. It equals MHD's Boost within 0.01 bar on the owner's logs, so switching gains nothing below 5 bar. Cause of the owner's 33 psi top not known: needs an MHD log of the same pull.
+- Boost target bug (not fixed): `4AB0` stops at 2560 hPa, about 22.8 psi, and FFFF decodes to a dash. Pinned in 906 of 909 log samples above that. Proposed: `4205` + `4536` (signed, 0.125 hPa, target minus actual), within 0.01 bar of Boost target RAM on 794 steady samples. Waiting for the owner's yes.
+
 **Panel in canvas coordinates** (one photo of one layout, all edges 30° from vertical)
 - Left: x = -21 + 0.587 * |y - 285|. Right divider: x = 861 - 0.587y.
 
