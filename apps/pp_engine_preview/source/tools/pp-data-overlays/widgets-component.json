@@ -1,14 +1,14 @@
 {
   "id": "pp-data-widgets",
   "kind": "tool",
-  "version": "0.1.9",
+  "version": "0.1.10",
   "title": "PP DATA Widgets",
   "description": "Runs the six PP instrument cluster widgets independently of the foreground app.",
   "mguHmi": ["ID8"],
   "optional": true,
   "uninstallable": true,
   "requires": {
-    "pp-data-diagnostics": "0.1.8",
+    "pp-data-diagnostics": "0.1.9",
     "cluster-render": "0.11.0",
     "mgu-deploy": "0.7.11"
   },

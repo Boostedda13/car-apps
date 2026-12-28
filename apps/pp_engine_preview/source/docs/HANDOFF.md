@@ -21,7 +21,7 @@ Standalone cluster data passed on the G87 on 2026-12-26 with 0.2.69. The PP DATA
 | Buttons while PP DATA opens | On 2026-12-26 each opening of PP DATA made mgu-render 0.8.7 log about 50 `layer taken off the screen, put back` lines in 0.1 seconds, then `more than 10 times in 10 s; back at its next show` for one to three layers. Probable cause: the layers share one screen list and each put-back displaces another. Three minutes after one opening, `ivi-control scene` listed all five climate-bar layers as visible. The owner confirmed that every button takes a tap with PP DATA open. If one ever ignores taps there, look here first: `strip.js` ignores touches while the renderer reports `onScreen` false. |
 | Boost with PP DATA open, 0.2.75 | Simulated at 202 ms per reply: PP DATA boost every 0.6 seconds on the Engine page and 0.5 on Fuel, since page and widget share about four requests a second. Not measured on the car. Owner's decision: the open app has priority over the widget, so keep this sharing. |
 | Widget switch, 0.2.75 | The reader stays up when the cluster changes widgets. Passed on the G87 on 2026-12-26: one reader through four timed switches, first new reading after 0.2 to 0.45 seconds, and the owner called it significantly faster. Until 0.2.74 each switch started a new reader, 1.5 to 1.9 seconds. Leaving for Maps still ends the reader. |
-| Wastegate on PP BOOST, not released yet | 0.2.76 flickered between 0 and 1 % in boost, because it read the gate position. It now reads the duty cycle (`4651`). Expect close to 100 % at light throttle and the tune's own duty in boost, matching `WGDC 1` in MHD. A dash means the DME refused it. |
+| Wastegate on PP BOOST, 0.2.77 | 0.2.76 flickered between 0 and 1 % in boost, because it read the gate position. It now reads the duty cycle (`4651`). Expect close to 100 % at light throttle and the tune's own duty in boost, matching `WGDC 1` in MHD. A dash means the DME refused it. |
 | Slanted widgets, 0.2.76 | All six widgets follow BMW's panel, whose edges run 30° off vertical. Geometry comes from one owner photo of one cluster layout. Check that nothing touches the panel edges, look at the other layouts the car offers, and confirm the renderer accepts the wider 820 by 440 picture. Check that the shift pictures still sit in the middle. |
 | PP PULL, 0.2.76 | The owner reported it as not working. Reproduced offline: until now a widget switch, Maps or an engine stop erased the report, and the empty screen promised a start at 5 psi although a report needs 10. Do a pull above 10 psi on PP DATA, switch to PP PULL and check the report. Whether that is what the owner saw is not confirmed. |
 | Maps and back, leaving PP DATA, a ten-minute soak, sleep/wake, M Mode after sleep | Data returns without opening PP DATA. |
@@ -62,10 +62,10 @@ If readings are missing, the last reader line present shows how far startup got.
 
 | Published component | Responsibility |
 | --- | --- |
-| PP DATA `pp_engine_preview` 0.2.76 | Head-unit app, settings and foreground diagnostic queue |
-| `pp-data-overlays` 0.1.46 | Climate strip, widget registration and foreground relay |
-| `pp-data-widgets` 0.1.9 | Standalone rendering, switch state, shift preferences and reader supervision |
-| `pp-data-diagnostics` 0.1.8 | On-demand read-only child process for a selected widget |
+| PP DATA `pp_engine_preview` 0.2.77 | Head-unit app, settings and foreground diagnostic queue |
+| `pp-data-overlays` 0.1.47 | Climate strip, widget registration and foreground relay |
+| `pp-data-widgets` 0.1.10 | Standalone rendering, switch state, shift preferences and reader supervision |
+| `pp-data-diagnostics` 0.1.9 | On-demand read-only child process for a selected widget |
 
 Give the owner the full source URL **https://github.com/Boostedda13/PP-ID8-APPS/tree/main**. The Store installs all three tools with PP DATA. For the cluster check Robert’s cluster-render 0.11.0 or newer and follow any Store restart notice. Check actual installed versions after restart.
 
@@ -112,7 +112,7 @@ The original PP.Tuned Review Studio PNG lives in Boostedda13/pp_data_log_review_
 
 ## Verification
 
-Follow the [release checks](WORKFLOW.md#tests-and-local-screen-preview) on every runtime change. Exercise real local sockets, toggle persistence, disconnects, stale heartbeats, foreground handoff and both widgets. The 0.2.76 build passed 506 source JavaScript cases, 500 extracted-package cases and the Python checks on Linux with Node 24. The packages also passed syntax, the socket test and the linked launch against both deploy checkouts on Node 8.17. On Windows run the suite in a Linux container from an LF checkout, because it needs Unix sockets, file owners and modes. The [isolated package test](../tools/dev/verify-widget-package.cjs) uses a real local socket but supplies a fake worker, reader channel, intake and renderer. It invokes the reader loop directly. `tests/widget-live.cjs` forks the real reader against `tests/support/bmw-reader-fakes.cjs`. Neither can verify the installed child path, the BMW native proxy, actual RPM or ECU replies. Add regression coverage for the first observed failure and repeat the parked checks before closing the issue.
+Follow the [release checks](WORKFLOW.md#tests-and-local-screen-preview) on every runtime change. Exercise real local sockets, toggle persistence, disconnects, stale heartbeats, foreground handoff and both widgets. The 0.2.77 build passed 506 source JavaScript cases, 500 extracted-package cases and the Python checks on Linux with Node 24. The packages also passed syntax, the socket test and the linked launch against both deploy checkouts on Node 8.17. On Windows run the suite in a Linux container from an LF checkout, because it needs Unix sockets, file owners and modes. The [isolated package test](../tools/dev/verify-widget-package.cjs) uses a real local socket but supplies a fake worker, reader channel, intake and renderer. It invokes the reader loop directly. `tests/widget-live.cjs` forks the real reader against `tests/support/bmw-reader-fakes.cjs`. Neither can verify the installed child path, the BMW native proxy, actual RPM or ECU replies. Add regression coverage for the first observed failure and repeat the parked checks before closing the issue.
 
 ## Heated-seat release status
 

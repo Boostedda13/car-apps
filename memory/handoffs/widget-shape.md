@@ -1,6 +1,6 @@
 # Widget shape, PP PULL and the first M1 press
 
-Updated 2026-12-28 by claude. Released as 0.2.76 with Overlays 0.1.46, Widgets 0.1.9 and Diagnostics 0.1.8 (unchanged). Source: `apps/pp_engine_preview/source`.
+Updated 2026-12-28 by claude. Released as 0.2.77 with Overlays 0.1.47, Widgets 0.1.10 and Diagnostics 0.1.9 (0.2.76 had everything except the wastegate fix). Source: `apps/pp_engine_preview/source`.
 
 **Goal.** Fit the cluster widgets to BMW's angled panel, make PP PULL keep its report, and switch the dash to SPORT on the first M1 press of a drive.
 
@@ -14,13 +14,13 @@ Updated 2026-12-28 by claude. Released as 0.2.76 with Overlays 0.1.46, Widgets 0
 - The map switch number and its caption are drawn from the glyph outline (`crispText`) because the baked digits stop at 128 px. The owner asked for no fuzzy edges.
 - A test checks every pixel of every widget against the panel, at the widest readings, in both languages.
 
-- PP BOOST wastegate: duty cycle `4651` in place of gate position `5927`. On the branch, not released. The app and Diagnostics ship `cluster-signals.js`, so a release bumps both, and Overlays and Widgets too for their Diagnostics requirement.
+- PP BOOST wastegate: duty cycle `4651` in place of gate position `5927`. Released in 0.2.77, not checked on the car. If the car shows a dash, try `4AAB`.
 
 **Panel in canvas coordinates** (one photo of one layout, all edges 30° from vertical)
 - Left: x = -21 + 0.587 * |y - 285|. Right divider: x = 861 - 0.587y.
 
 **Next**
-1. After the owner installs 0.2.76: the car checks in the source handoff, starting with the first M1 press after a night's sleep, the slanted widgets and a PP PULL above 10 psi.
+1. After the owner installs 0.2.77: the car checks in the source handoff, starting with the first M1 press after a night's sleep, the slanted widgets and a PP PULL above 10 psi.
 2. Ask which cluster layouts the owner uses, and what PP PULL showed when it failed.
 
 **Decisions**

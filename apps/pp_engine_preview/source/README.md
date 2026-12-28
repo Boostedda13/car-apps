@@ -1,6 +1,6 @@
 # PP DATA development
 
-The personal Store serves PP DATA `0.2.76` with PP DATA Overlays `0.1.46`, Widgets `0.1.9` and Diagnostics `0.1.8`. In MGU Store, add the full source URL `https://github.com/Boostedda13/PP-ID8-APPS/tree/main` and install PP DATA. The Store installs all three tools as dependencies. [Personal Store](https://github.com/Boostedda13/PP-ID8-APPS/tree/main)
+The personal Store serves PP DATA `0.2.77` with PP DATA Overlays `0.1.47`, Widgets `0.1.10` and Diagnostics `0.1.9`. In MGU Store, add the full source URL `https://github.com/Boostedda13/PP-ID8-APPS/tree/main` and install PP DATA. The Store installs all three tools as dependencies. [Personal Store](https://github.com/Boostedda13/PP-ID8-APPS/tree/main)
 
 Development source, tests, and notes live on `main` in `Boostedda13/car-apps`, under `apps/pp_engine_preview/source`. Change the source there and use the separate Store repository for installable packages.
 
