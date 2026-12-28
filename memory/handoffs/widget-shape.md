@@ -1,6 +1,6 @@
 # Widget shape, PP PULL and the first M1 press
 
-Updated 2026-12-27 by claude. Released as 0.2.76 with Overlays 0.1.46, Widgets 0.1.9 and Diagnostics 0.1.8 (unchanged). Source: `apps/pp_engine_preview/source`.
+Updated 2026-12-28 by claude. Released as 0.2.76 with Overlays 0.1.46, Widgets 0.1.9 and Diagnostics 0.1.8 (unchanged). Source: `apps/pp_engine_preview/source`.
 
 **Goal.** Fit the cluster widgets to BMW's angled panel, make PP PULL keep its report, and switch the dash to SPORT on the first M1 press of a drive.
 
@@ -13,6 +13,8 @@ Updated 2026-12-27 by claude. Released as 0.2.76 with Overlays 0.1.46, Widgets 0
 - The picture layer is 820 by 440 at x 740 (was 600 at x 820). The shift pictures keep their place on the cluster.
 - The map switch number and its caption are drawn from the glyph outline (`crispText`) because the baked digits stop at 128 px. The owner asked for no fuzzy edges.
 - A test checks every pixel of every widget against the panel, at the widest readings, in both languages.
+
+- PP BOOST wastegate: duty cycle `4651` in place of gate position `5927`. On the branch, not released. The app and Diagnostics ship `cluster-signals.js`, so a release bumps both, and Overlays and Widgets too for their Diagnostics requirement.
 
 **Panel in canvas coordinates** (one photo of one layout, all edges 30° from vertical)
 - Left: x = -21 + 0.587 * |y - 285|. Right divider: x = 861 - 0.587y.

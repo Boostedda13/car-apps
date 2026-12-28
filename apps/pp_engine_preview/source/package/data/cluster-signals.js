@@ -4,7 +4,7 @@
 // Boost before the throttle, average knock retard and air pressure, answered in one reply. The DME
 // takes about as long for one value as for five, so a separate request would only delay boost.
 const BOOST_IDS = [0x4205, 0x554c, 0x4201];
-const BYTE_IDS = [0x554c, 0x550d, 0x5927, 0x4650];
+const BYTE_IDS = [0x554c, 0x550d, 0x4650];
 const DME_SOFTWARE = 0xf101;
 // MHD's logger definitions place the CAN ethanol sensor (percent) at B00060D2 and the active
 // map (0 to 3) at B00060FD on every listed 5C64 version 14 program. One 44-byte read covers
@@ -158,13 +158,22 @@ function decodeFuel(reply) {
         lowPsi: value(0x58f3, 0.0001 * PSI_PER_MPA), ethanol: alcoholPercent(reply) };
 }
 
-const TARGET_IDS = [0x4205, 0x4ab0, 0x5927, 0x554c, 0x4201];
-const TARGET_REQUESTS = [request(0x4205, 250), request(0x4ab0, 500), request(0x5927, 500), request(0x554c, 750),
+// Wastegate duty cycle, MHD's "WGDC 1". Not 5927: that is the measured position, about 0 with the gate shut in boost.
+const DUTY_ID = 0x4651;
+const TARGET_IDS = [0x4205, 0x4ab0, DUTY_ID, 0x554c, 0x4201];
+const TARGET_REQUESTS = [request(0x4205, 250), request(0x4ab0, 500), request(DUTY_ID, 500), request(0x554c, 750),
     request(0x4201, 15000), request(15, 4000), request(0x46, 10000)];
+/** Percent. FFFF is a full 100 percent here, not a missing reading. */
+function wastegateDuty(reply) {
+    const bytes = reply(0x22, DUTY_ID, 3000);
+    if (!bytes || bytes.length !== 5 || bytes[0] !== 0x62 || bytes[1] !== DUTY_ID >> 8 || bytes[2] !== (DUTY_ID & 255)) return null;
+    return (bytes[3] * 256 + bytes[4]) * 100 / 65536;
+}
+
 function decodeTarget(reply, outside) {
     return Object.assign({ preBoost: preThrottle(reply), retard: averageRetard(reply),
         boostTarget: gauge(reply, raw(reply, 0x4ab0, 2, 3000) * 0.0390625),
-        wastegate: orNull(raw(reply, 0x5927, 1, 3000) * 0.390625) }, intakeAir(reply, outside));
+        wastegate: wastegateDuty(reply) }, intakeAir(reply, outside));
 }
 
 const HEAT_IDS = [0x4436, 0x4201, 0x4650, 0x4402, 0x4300];

@@ -13,7 +13,7 @@ The background reader works at best effort: one request at a time, and the next 
 | | `01 0F` | Intake temperature | 4 s |
 | PP FUEL | `22 5658 56C1 5889 5816 58F3` | HPFP and target, lambda and target, LPFP | 0.5 s |
 | | `23 B00060D2`, 44 bytes | MHD CAN ethanol | 5 s |
-| PP BOOST | `22 4205 4AB0 5927 554C 4201` | Boost, target, wastegate, average timing pulled, air pressure | 0.25 s |
+| PP BOOST | `22 4205 4AB0 4651 554C 4201` | Boost, target, wastegate duty cycle, average timing pulled, air pressure | 0.25 s |
 | | `01 0F` | Intake temperature | 4 s |
 | PP HEAT | `22 4436 4201 4650 4402 4300` | Oil pressure, air pressure, gearbox oil, engine oil, coolant | 1 s |
 | | `01 0F` | Intake temperature | 2 s |
@@ -66,6 +66,7 @@ Still open: every cylinder read 0.0 at idle, so confirm under load that the timi
 
 - Memory words (service 23) arrive low byte first. Service 22 values arrive high byte first.
 - The timing block address and cylinder order depend on the exact DME program in F101 (`TIMING_READS`). Eight of the nine listed `5C64` version 14 programs store cylinders 1, 5, 3, 6, 2, 4. `00005C6414C808` stores 1 to 6. The read is skipped on any other software. The reply is sorted by cylinder before anything else uses it.
-- `554C`, `5927` and `4650` are one byte. Add new one-byte identifiers to `BYTE_IDS` before grouping them.
+- `554C` and `4650` are one byte. Add new one-byte identifiers to `BYTE_IDS` before grouping them.
+- `4651` is the wastegate duty cycle, MHD's `WGDC 1`: two bytes, FFFF is 100 %. The owner's MHD logs on `00005C64148205` show it from 0 to 100 %, equal to the tune's own base plus P and D in most boost samples. VehiCAL's `BMWtchout_pct_Wg_uw` moves the same way. BMW's `4AAB` (output stage of the boost actuator) is the alternative if a DME refuses `4651`, not tried. Until 0.2.76 PP BOOST read `5927`, the measured gate position (0 is closed), which stays near 0 in boost. `4651` has not been sent by our reader on the car yet.
 - A map byte of 0 means Map 1, but an unused address may also hold 0. An MHD block of all zeros shows no map. The single map read has no such check.
 - Addresses come from `RamSources.java` in the owner's MHD_DISASEMBLY repo (MHD 5.42).

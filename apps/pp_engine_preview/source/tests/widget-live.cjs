@@ -1216,7 +1216,7 @@ async function boostRate(t, view, latency = 302, seconds = 60) {
             for (let j = 0; j < data.length; j += 2) {
                 const id = data[j] * 256 + data[j + 1];
                 if (id === 0x4205 && now >= 10000) boosts++;
-                body.push(data[j], data[j + 1], ...([0x554c, 0x5927, 0x4650, 0x550d].includes(id) ? [2] : [100, 0]));
+                body.push(data[j], data[j + 1], ...([0x554c, 0x4650, 0x550d].includes(id) ? [2] : [100, 0]));
             }
             reply(body);
         }
@@ -1333,10 +1333,10 @@ test('a quick DME is read at its own speed, one request at a time', async t => {
 
 const has = (calls, ...ids) => calls.some(call => call.join() === [34, ...ids.flatMap(word)].join());
 
-test('PP BOOST reads target, wastegate, boost and retard in one request, or one by one', async t => {
+test('PP BOOST reads target, wastegate duty, boost and retard in one request, or one by one', async t => {
     // 4AB0 is 0.0390625 hPa a step, so 0xD000 is 2080 hPa over 1000 of air.
-    const values = { 0x4ab0: [0xd0, 0], 0x5927: [64] };
-    const group = [0x4205, 0x4ab0, 0x5927, 0x554c, 0x4201];
+    const values = { 0x4ab0: [0xd0, 0], 0x4651: [0x40, 0] };
+    const group = [0x4205, 0x4ab0, 0x4651, 0x554c, 0x4201];
     for (const grouped of [true, false]) {
         const { data, calls } = await viewRun(t, 'ppboost', { values, refuse: call => !grouped && call.length > 3 });
         assert.deepEqual([data.preBoost, data.boostTarget, data.wastegate, data.retard, data.intake, data.heat],
@@ -1347,6 +1347,12 @@ test('PP BOOST reads target, wastegate, boost and retard in one request, or one 
     }
     const { data } = await viewRun(t, 'ppboost', { values: { ...values, 0x4ab0: [255, 255] } });
     assert.equal(data.boostTarget, null, 'FFFF is no reading');
+    // The duty cycle is two bytes over 0 to 100 percent. The car sits at FFFF whenever the gate is held shut.
+    for (const [bytes, duty] of [[[0, 0], 0], [[0x4c, 0xcd], 30], [[255, 255], 100]]) {
+        t.mock.timers.reset();
+        const run = await viewRun(t, 'ppboost', { values: { ...values, 0x4651: bytes } });
+        assert.equal(Math.round(run.data.wastegate * 100) / 100, duty);
+    }
 });
 
 test('PP HEAT reads temperatures and oil pressure together and hides impossible values', async t => {

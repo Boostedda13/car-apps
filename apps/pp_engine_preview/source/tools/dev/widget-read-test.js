@@ -34,7 +34,7 @@ const D = {
     air: f('air pressure', 0x4201, 2, u16, 0.0390625, 0, 'hPa'),
     retard: f('average retard', 0x554c, 1, s8, 0.375, 0, 'deg'),
     target: f('boost target, absolute', 0x4ab0, 2, u16, 0.0390625, 0, 'hPa'),
-    wastegate: f('wastegate', 0x5927, 1, u8, 0.390625, 0, '%'),
+    wastegate: f('wastegate duty', 0x4651, 2, u16, 100 / 65536, 0, '%'),
     oilPressure: f('oil pressure, absolute', 0x4436, 2, u16, 1, 0, 'hPa'),
     gearbox: f('gearbox oil', 0x4650, 1, u8, 0.75, -48, 'C'),
     oil: f('engine oil', 0x4402, 2, u16, 0.75, -48, 'C'),

@@ -6,7 +6,7 @@ const Module = require('module');
 const path = require('path');
 const TOOLS = path.join(__dirname, '../../tools/pp-data-overlays/');
 const SCENE = process.env.PP_SCENE || '';
-const SIZES = { 0x4205: '4100', 0x4201: '6500', 0x554c: 'fc', 0x4ab0: '9000', 0x5927: '20', 0x4436: '1400',
+const SIZES = { 0x4205: '4100', 0x4201: '6500', 0x554c: 'fc', 0x4ab0: '9000', 0x4651: '2000', 0x4436: '1400',
     0x5658: '2710', 0x56c1: '2869', 0x5889: '0e00', 0x4650: 'a8', 0x4402: '00c0', 0x4300: '0e60', 0xd9d0: '00100008647700' };
 let receive, polls = 0;
 
