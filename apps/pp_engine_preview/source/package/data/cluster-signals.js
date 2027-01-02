@@ -1,9 +1,13 @@
 'use strict';
 
 // DME8FF_R measurements. Keep the read list identical on both sides of the socket.
-// Boost before the throttle, average knock retard and air pressure, answered in one reply. The DME
+// One request for every widget with boost and for the app's Engine and Fuel pages: pressure before the
+// throttle, its deviation from the target, wastegate duty, average knock retard and air pressure. The DME
 // takes about as long for one value as for five, so a separate request would only delay boost.
-const BOOST_IDS = [0x4205, 0x554c, 0x4201];
+// 58DD is the pressure MHD logs as "Boost". 4205 is BMW's own, asked only when 58DD is missing.
+// 4651 is MHD's "WGDC 1". Not 5927: that is the measured position, about 0 with the gate shut in boost.
+const BOOST_ID = 0x58dd, BOOST_SPARE_ID = 0x4205, DEVIATION_ID = 0x4536, DUTY_ID = 0x4651;
+const BOOST_IDS = [BOOST_ID, DEVIATION_ID, DUTY_ID, 0x554c, 0x4201];
 const BYTE_IDS = [0x554c, 0x550d, 0x4650];
 const DME_SOFTWARE = 0xf101;
 // MHD's logger definitions place the CAN ethanol sensor (percent) at B00060D2 and the active
@@ -29,9 +33,12 @@ const TIMING_READS = {
 };
 const mhdRequest = (id, interval) => Object.freeze({ ecu: 0x12, service: 0x23, id, interval, optional: true });
 const request = (id, interval) => ({ ecu: 0x12, service: id > 255 ? 0x22 : 1, id, interval, optional: true });
+/** Single reads for when the DME refuses the boost group. `target` is for a page that shows target and duty. */
+const boostRequests = (target, interval = 250) => [request(BOOST_ID, interval), request(0x4201, 15000), request(0x554c, 750),
+    request(DEVIATION_ID, target ? 500 : 15000), request(DUTY_ID, target ? 500 : 15000), request(BOOST_SPARE_ID, interval)];
 const REQUESTS = [
-    request(0x4205, 250), request(0x4201, 15000), request(15, 4000), request(0x46, 10000),
-    request(0x550d, 30000), request(0x554c, 750), request(0x52, 30000),
+    ...boostRequests(false), request(15, 4000), request(0x46, 10000),
+    request(0x550d, 30000), request(0x52, 30000),
     mhdRequest(MHD_ID, 2000), mhdRequest(MHD_MAP_ID, 2000),
 ];
 
@@ -127,7 +134,24 @@ function gauge(reply, absolute) {
     const air = raw(reply, 0x4201, 2, 45000) * 0.0390625;
     return absolute > 0 && air >= 300 && air <= 1200 ? (absolute - air) / 1000 : null;
 }
-const preThrottle = reply => gauge(reply, raw(reply, 0x4205, 2, 2200) * 0.078125);
+function absoluteBoost(reply) {
+    const main = raw(reply, BOOST_ID, 2, 2200);
+    return (Number.isFinite(main) ? main : raw(reply, BOOST_SPARE_ID, 2, 2200)) * 0.078125;
+}
+const preThrottle = reply => gauge(reply, absoluteBoost(reply));
+
+/** A two-byte value for which FFFF is an ordinary reading, or NaN. */
+function word(reply, id, age) {
+    const bytes = reply(0x22, id, age);
+    return bytes && bytes.length === 5 && bytes[0] === 0x62 && bytes[1] === id >> 8 && bytes[2] === (id & 255) ?
+        bytes[3] * 256 + bytes[4] : NaN;
+}
+
+/** Target in bar. 4AB0 holds the target too, but stops at 2560 hPa, about 23 psi of boost. */
+function boostTarget(reply) {
+    const counts = word(reply, DEVIATION_ID, 2200); // target minus actual, signed
+    return gauge(reply, absoluteBoost(reply) + (counts >= 32768 ? counts - 65536 : counts) * 0.125);
+}
 
 function averageRetard(reply) {
     const pull = raw(reply, 0x554c, 1, 7500);
@@ -148,6 +172,8 @@ function decodeCluster(reply, outside) {
 }
 
 const FUEL_WORDS = [0x5658, 0x56c1, 0x5889, 0x5816, 0x58f3];
+/** The fuel words. Alone, after a refused group, the ones nobody shows are seldom asked. */
+const fuelRequests = (interval, shown) => FUEL_WORDS.map(id => request(id, shown.includes(id) ? interval : 10000));
 const FUEL_REQUESTS = FUEL_WORDS.concat(0x550d, 0x52)
     .map(id => request(id, id === 0x550d || id === 0x52 ? 30000 : 500)).concat(mhdRequest(MHD_ID, 5000));
 const PSI_PER_MPA = 145.037738;
@@ -158,22 +184,10 @@ function decodeFuel(reply) {
         lowPsi: value(0x58f3, 0.0001 * PSI_PER_MPA), ethanol: alcoholPercent(reply) };
 }
 
-// Wastegate duty cycle, MHD's "WGDC 1". Not 5927: that is the measured position, about 0 with the gate shut in boost.
-const DUTY_ID = 0x4651;
-const TARGET_IDS = [0x4205, 0x4ab0, DUTY_ID, 0x554c, 0x4201];
-const TARGET_REQUESTS = [request(0x4205, 250), request(0x4ab0, 500), request(DUTY_ID, 500), request(0x554c, 750),
-    request(0x4201, 15000), request(15, 4000), request(0x46, 10000)];
-/** Percent. FFFF is a full 100 percent here, not a missing reading. */
-function wastegateDuty(reply) {
-    const bytes = reply(0x22, DUTY_ID, 3000);
-    if (!bytes || bytes.length !== 5 || bytes[0] !== 0x62 || bytes[1] !== DUTY_ID >> 8 || bytes[2] !== (DUTY_ID & 255)) return null;
-    return (bytes[3] * 256 + bytes[4]) * 100 / 65536;
-}
-
+const TARGET_REQUESTS = boostRequests(true).concat(request(15, 4000), request(0x46, 10000));
 function decodeTarget(reply, outside) {
     return Object.assign({ preBoost: preThrottle(reply), retard: averageRetard(reply),
-        boostTarget: gauge(reply, raw(reply, 0x4ab0, 2, 3000) * 0.0390625),
-        wastegate: wastegateDuty(reply) }, intakeAir(reply, outside));
+        boostTarget: boostTarget(reply), wastegate: orNull(word(reply, DUTY_ID, 3000) * 100 / 65536) }, intakeAir(reply, outside));
 }
 
 const HEAT_IDS = [0x4436, 0x4201, 0x4650, 0x4402, 0x4300];
@@ -186,7 +200,7 @@ function decodeHeat(reply, outside) {
         oilPressure: gauge(reply, raw(reply, 0x4436, 2, 4000)) }, intakeAir(reply, outside));
 }
 
-const KNOCK_REQUESTS = [mhdRequest(TIMING_ID, 250), request(0x4205, 500), request(0x554c, 500), request(0x4201, 15000)];
+const KNOCK_REQUESTS = [mhdRequest(TIMING_ID, 250)].concat(boostRequests(false, 500));
 function decodeKnock(reply) {
     const frame = reply(0x23, TIMING_ID, 1500);
     let cylinders = null;
@@ -197,9 +211,7 @@ function decodeKnock(reply) {
     return { cylinders, preBoost: preThrottle(reply), retard: averageRetard(reply) };
 }
 
-const PULL_WORDS = [0x5658, 0x56c1, 0x5889];
-const PULL_REQUESTS = [request(0x4205, 250), request(0x554c, 750)].concat(PULL_WORDS.map(id => request(id, 500)),
-    request(0x4201, 15000), request(15, 4000));
+const PULL_REQUESTS = boostRequests(false).concat(fuelRequests(500, [0x5658, 0x56c1, 0x5889]), request(15, 4000));
 function decodePull(reply) {
     const { rail, railTarget, lambda } = decodeFuel(reply);
     return { preBoost: preThrottle(reply), retard: averageRetard(reply), rail, railTarget, lambda,
@@ -212,12 +224,17 @@ function decodePull(reply) {
 const READS = {
     ppdata: { requests: REQUESTS, groups: [BOOST_IDS], lead: true, decode: decodeCluster },
     ppfuel: { requests: FUEL_REQUESTS, groups: [FUEL_WORDS], lead: true, decode: decodeFuel },
-    ppboost: { requests: TARGET_REQUESTS, groups: [TARGET_IDS], lead: true, decode: decodeTarget },
+    ppboost: { requests: TARGET_REQUESTS, groups: [BOOST_IDS], lead: true, decode: decodeTarget },
     ppheat: { requests: HEAT_REQUESTS, groups: [HEAT_IDS], lead: true, decode: decodeHeat },
     ppknock: { requests: KNOCK_REQUESTS, groups: [BOOST_IDS], lead: true, decode: decodeKnock },
-    pppull: { requests: PULL_REQUESTS, groups: [BOOST_IDS, PULL_WORDS], lead: true, decode: decodePull },
+    pppull: { requests: PULL_REQUESTS, groups: [BOOST_IDS, FUEL_WORDS], lead: true, decode: decodePull },
+};
+// The same groups for the app's own pages, so a widget and the open page share one reply.
+const PAGE_READS = {
+    engine: { requests: boostRequests(false), groups: [BOOST_IDS] },
+    fuel: { requests: boostRequests(true).concat(fuelRequests(1000, [0x5658])), groups: [BOOST_IDS, FUEL_WORDS] },
 };
 const GROUPS = Object.keys(READS).reduce((all, view) => all.concat(READS[view].groups), []);
 
 module.exports = { DME_SOFTWARE, MHD_MODES, mhdMode, TIMING_ID, TIMING_READS, timingRead, orderTiming, splitReply, BYTE_IDS,
-    READS, GROUPS, REQUESTS, BOOST_IDS, decodeCluster, FUEL_WORDS, FUEL_REQUESTS };
+    READS, PAGE_READS, GROUPS, REQUESTS, BOOST_IDS, BOOST_ID, BOOST_SPARE_ID, preThrottle, boostTarget, decodeCluster, decodeFuel, FUEL_WORDS, FUEL_REQUESTS };

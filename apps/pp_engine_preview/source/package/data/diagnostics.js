@@ -249,7 +249,7 @@ class Diagnostics {
                 this.heard(DME);
                 group.forEach((did, i) => this.records.set(key(uds(did)), {
                     startedAt: now, next: now + request.interval, reply: parts[i], at,
-                    replyStartedAt: now, replyGeneration: generation,
+                    replyStartedAt: now, replyGeneration: generation, finished: true,
                 }));
                 return;
             }
@@ -300,7 +300,8 @@ class Diagnostics {
             else this.retryAt = Date.now() + 15000;
         } finally {
             this.pending = false;
-            record.finished = true;
+            // A refused group says nothing about its first reading, which is asked alone next.
+            record.finished = !(request.group && this.refusedGroups.has(request.group));
             this.ordinaryNext = now + MIN_READ_INTERVAL_MS;
             this.next = widget ? now + WIDGET_READ_INTERVAL_MS : Math.max(now + MIN_READ_INTERVAL_MS, Date.now() + 150);
             if (widget && generation === this.generation) this.continueRun();

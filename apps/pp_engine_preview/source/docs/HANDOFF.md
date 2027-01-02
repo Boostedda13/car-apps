@@ -21,10 +21,19 @@ Standalone cluster data passed on the G87 on 2026-12-26 with 0.2.69. The PP DATA
 | Buttons while PP DATA opens | On 2026-12-26 each opening of PP DATA made mgu-render 0.8.7 log about 50 `layer taken off the screen, put back` lines in 0.1 seconds, then `more than 10 times in 10 s; back at its next show` for one to three layers. Probable cause: the layers share one screen list and each put-back displaces another. Three minutes after one opening, `ivi-control scene` listed all five climate-bar layers as visible. The owner confirmed that every button takes a tap with PP DATA open. If one ever ignores taps there, look here first: `strip.js` ignores touches while the renderer reports `onScreen` false. |
 | Boost with PP DATA open, 0.2.75 | Simulated at 202 ms per reply: PP DATA boost every 0.6 seconds on the Engine page and 0.5 on Fuel, since page and widget share about four requests a second. Not measured on the car. Owner's decision: the open app has priority over the widget, so keep this sharing. |
 | Widget switch, 0.2.75 | The reader stays up when the cluster changes widgets. Passed on the G87 on 2026-12-26: one reader through four timed switches, first new reading after 0.2 to 0.45 seconds, and the owner called it significantly faster. Until 0.2.74 each switch started a new reader, 1.5 to 1.9 seconds. Leaving for Maps still ends the reader. |
+| Boost range and target, 0.2.78 | Boost now comes from `58DD`, the value MHD logs, on all boost widgets and on Engine and Fuel. Make a pull above 23 psi: the PP BOOST target must keep a number. Engine must pass 25 psi and show tenths. If boost still stops near 33 psi, log the same pull in MHD and compare its Boost and Boost target. |
 | Wastegate on PP BOOST, 0.2.77 | 0.2.76 flickered between 0 and 1 % in boost, because it read the gate position. It now reads the duty cycle (`4651`). Expect close to 100 % at light throttle and the tune's own duty in boost, matching `WGDC 1` in MHD. A dash means the DME refused it. |
 | Slanted widgets, 0.2.76 | All six widgets follow BMW's panel, whose edges run 30° off vertical. Geometry comes from one owner photo of one cluster layout. Check that nothing touches the panel edges, look at the other layouts the car offers, and confirm the renderer accepts the wider 820 by 440 picture. Check that the shift pictures still sit in the middle. |
 | PP PULL, 0.2.76 | The owner reported it as not working. Reproduced offline: until now a widget switch, Maps or an engine stop erased the report, and the empty screen promised a start at 5 psi although a report needs 10. Do a pull above 10 psi on PP DATA, switch to PP PULL and check the report. Whether that is what the owner saw is not confirmed. |
 | Maps and back, leaving PP DATA, a ten-minute soak, sleep/wake, M Mode after sleep | Data returns without opening PP DATA. |
+
+**Upstream check, 2027-01-02.** Read-only code comparison, nothing tried on the car. Nothing forces a change.
+- mgu-store `eb328a9`: archive validators and publishing rules unchanged for us. 0.2.78 passes both validators and the linked launch on it.
+- cluster-render 0.11.17: protocol, targets and limits we use are unchanged. 0.11.8 offers HUD content again after a BMW list closes, which may help HUD shift lights.
+- mgu-render 0.8.8 stops climate-bar touches from closing native apps, but only for its newer client. The dashboard uses the older one, so our workaround stays.
+- IterioDev Overlays 0.8.0 and later draw an air recirculation button at x 120 to 222, over PP DASH. From 0.9.1 it can be turned off. Matters only if that tool is installed. `tools/dev/seat-composition.cjs` does not know their tenth image yet.
+- Live Adjustments 1.3.0 also reads `B00060FB`, the number of maps less one. It lies in our 44-byte block (`frame[42]`) and could hide the map on a tune without map switching. Not built.
+- Comfort's author reports one head unit restart with two diagnostic sessions open. Avoid running it beside the widgets until tested.
 
 **First M1 press.** On 2026-12-27 the owner again saw SPORT only on the second activation, after the first start of the day. The version was not stated and no journal was read. The 0.2.73 change still needed BMW's physical button signal within 250 ms of the first M1 report, and treated M1 as already on otherwise. The owner confirmed that the car always starts on the street display with M1 off. 0.2.76 uses that: the first M1 or M2 report of a drive is a press without any second signal, also when a lost worker or subscription hid it. A drive starts when the car becomes drive-ready after parking, after the head unit slept, or when the service starts. One guard stays: a selection reported in the first two seconds of listening is taken as left over from the last drive, unless that drive ended with both setups confirmed off. Losing and regaining the connection in the same drive never repeats a setup that was already on. Checked offline only. `statusMConfigurationMDrive` never answers its getter on this car. If the first press fails again, read `journalctl -u pp-data-overlays.service -b --no-pager | grep 'M Mode'` before anything else. `first M1 of this drive` and `requesting sport` mean the press was seen and the command is the problem. `already selected N ms after the start` means the two-second guard took it. No line means BMW's report never arrived. Failed commands are deliberately not retried.
 
@@ -62,10 +71,10 @@ If readings are missing, the last reader line present shows how far startup got.
 
 | Published component | Responsibility |
 | --- | --- |
-| PP DATA `pp_engine_preview` 0.2.77 | Head-unit app, settings and foreground diagnostic queue |
-| `pp-data-overlays` 0.1.47 | Climate strip, widget registration and foreground relay |
-| `pp-data-widgets` 0.1.10 | Standalone rendering, switch state, shift preferences and reader supervision |
-| `pp-data-diagnostics` 0.1.9 | On-demand read-only child process for a selected widget |
+| PP DATA `pp_engine_preview` 0.2.78 | Head-unit app, settings and foreground diagnostic queue |
+| `pp-data-overlays` 0.1.48 | Climate strip, widget registration and foreground relay |
+| `pp-data-widgets` 0.1.11 | Standalone rendering, switch state, shift preferences and reader supervision |
+| `pp-data-diagnostics` 0.1.10 | On-demand read-only child process for a selected widget |
 
 Give the owner the full source URL **https://github.com/Boostedda13/PP-ID8-APPS/tree/main**. The Store installs all three tools with PP DATA. For the cluster check Robert’s cluster-render 0.11.0 or newer and follow any Store restart notice. Check actual installed versions after restart.
 
@@ -100,7 +109,7 @@ Paths below are relative to this source directory or its `tools/pp-data-overlays
 - With foreground absent, a selected widget and the saved switch On, Widgets launches `diagnostic-reader.js` from the Diagnostics payload on a short renewable lease. `widget-worker.js` supplies passive signals. The optional profile supplies presentation only. Widgets caches validated shift limits, destination, enablement and language in `display.json`. The switch file never accepts settings from PP DATA. App takeover, revocation or dismissal must release the child.
 - `installedTasu()` tries the manager-owned PP app schema `someipInterfaces/com_harman_infotainment_systemfunctions_tasu_tasu_InternalTasu.json` before runtime generation. Verify registry path, ownership, schema and `someip.node` loading on the actual firmware. Check `native-invoke.js` and `widget-intake.js` before assuming a decoding bug.
 - [Cluster widgets by diagnostic request](WIDGET-REQUESTS.md) lists what each widget asks for.
-- Reuse grouped responses in `package/data/cluster-signals.js`. Boost is 4205 minus 4201, and 4205 is read together with retard 554C. Fuel uses 5658, 56C1, 5889, 5816 and 58F3. One MHD memory read supplies ethanol and the active map. Ethanol falls back to 550D, then OBD 52. Confirm response identity before decoding. Avoid one request per field.
+- Reuse grouped responses in `package/data/cluster-signals.js`. Boost is 58DD minus 4201, read in one group with 4536, 4651 and 554C by every boost widget and by Engine and Fuel. 4205 is the spare. Fuel uses 5658, 56C1, 5889, 5816 and 58F3. One MHD memory read supplies ethanol and the active map. Ethanol falls back to 550D, then OBD 52. Confirm response identity before decoding. Avoid one request per field.
 
 ## Cluster design goals
 

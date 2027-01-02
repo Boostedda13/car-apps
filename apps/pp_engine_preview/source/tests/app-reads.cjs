@@ -155,6 +155,63 @@ function queue(t, respond) {
     return { diagnostics, sent, run };
 }
 
+// A DME making 34 psi with a target of 36, above what the car's own one-byte value can hold.
+const WORDS = { 0x58dd: Math.round((1000 + 2344.2) / 0.078125), 0x4205: Math.round((1000 + 1379) / 0.078125),
+    0x4536: Math.round(137.9 / 0.125), 0x4651: 0x4000, 0x4201: 1000 * 25.6, 0x5658: 17500 };
+function boosted(refuse = () => false) {
+    return (ecu, service, bytes) => {
+        if (service !== 0x22 || ecu !== DME) return answer(ecu, service, bytes);
+        if (refuse(bytes)) return [0x7f, service, 0x31];
+        const body = [0x62];
+        for (let i = 0; i < bytes.length; i += 2) {
+            const id = bytes[i] * 256 + bytes[i + 1], value = id in WORDS ? WORDS[id] : 4096;
+            body.push(bytes[i], bytes[i + 1], ...(id === 0x554c ? [0] : [value >> 8, value & 255]));
+        }
+        return body;
+    };
+}
+const PSI = Object.assign({}, LIVE, { pressureUnit: 'PSI' });
+
+test('Engine and Fuel show the full boost of the DME to a tenth of a psi', async (t) => {
+    const engine = drive(t, 'engine', null, boosted());
+    const frame = await engine.run(10000, PSI);
+    assert.equal(frame.engine.boost, '34.0 psi');
+    assert(Math.abs(frame.engine.boostBar - 2.344) < 0.001);
+    assert(engine.asked(0x58dd) >= 20, engine.asked(0x58dd) + ' boost reads in ten seconds');
+    for (const id of [0x0b, 0x33, 0x70, 0x87, 0x4205]) assert.equal(engine.asked(id), 0, id.toString(16) + ' is not needed');
+    t.mock.timers.reset();
+    const fuel = drive(t, 'fuel', null, boosted());
+    const shown = JSON.stringify((await fuel.run(10000, PSI)).content);
+    assert(shown.includes('34.0 psi') && shown.includes('36.0 psi'), shown);
+    const { actual: boost, target } = fuel.features.fuelBoost(Date.now());
+    const { hp } = fuel.features.fuel(Date.now(), {});
+    assert(Math.abs(boost - 2.344) < 0.001 && Math.abs(target - 2.482) < 0.001, boost + ' ' + target);
+    assert(Math.abs(hp - 350) < 0.1, hp + ' bar of rail pressure');
+    for (const id of [0x0b, 0x23, 0x70, 0x87, 0x4ab0]) assert.equal(fuel.asked(id), 0, id.toString(16) + ' is not needed');
+});
+
+test('a refused boost group falls back to single reads, and a refused 58DD to BMW\'s own sensor value', async (t) => {
+    const grouped = (bytes) => bytes.length > 2;
+    const single = drive(t, 'engine', null, boosted(grouped));
+    await single.run(10000, PSI);
+    assert(single.asked(0x58dd) > 5);
+    assert(Math.abs(single.features.dmeBoost(Date.now()).actual - 2.344) < 0.001);
+    assert.equal(single.asked(0x4205), 0);
+    t.mock.timers.reset();
+    const spare = drive(t, 'engine', null, boosted((bytes) => bytes[0] === 0x58));
+    await spare.run(15000, PSI);
+    assert(Math.abs(spare.features.dmeBoost(Date.now()).actual - 1.379) < 0.001);
+});
+
+test('an open page and the selected widget share one boost request', async (t) => {
+    for (const view of ['ppdata', 'ppboost', 'ppknock', 'pppull']) {
+        const { features } = drive(t, 'engine', view, boosted());
+        const groups = features.requests(Date.now()).filter((r) => r.group && r.group.includes(0x58dd));
+        assert.equal(groups.length, 1, view);
+        t.mock.timers.reset();
+    }
+});
+
 test('a gearbox that stops answering does not pause engine readings', async (t) => {
     const { sent, run } = queue(t, (ecu) => ecu !== EGS);
     const boost = uds(0x4205, 250);

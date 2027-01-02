@@ -2,10 +2,10 @@
 
 const path = require('path');
 const SettingsStore = require('./settings-store');
-const { Diagnostics, uds, obd, EGS, key } = require('./diagnostics');
+const { Diagnostics, uds, obd, DME, EGS, key } = require('./diagnostics');
 const { PAGES, ENGINE_READS, ENGINE_BOOST_READS, FUEL_READS, GEARBOX_ID, EGS_GEAR, EGS_LIVE, EGS_HISTORY,
     DETAIL_PAGES, detailRequests, detailValue } = require('./catalog');
-const { READS } = require('./cluster-signals');
+const { READS, PAGE_READS, BOOST_ID, BOOST_SPARE_ID, preThrottle, boostTarget, decodeFuel } = require('./cluster-signals');
 const Flow = require('./kit/flow');
 const { readGear, decode: decodeEgs, TCC } = require('./egs/egs');
 const Faults = require('./faults');
@@ -13,7 +13,7 @@ const DisplaySettings = require('./display-settings');
 const { ShiftEncouragement, frameAtRpm } = require('./shift-encouragement');
 const Overlays = require('./overlays');
 const { Mhd } = require('./mhd');
-const { displayUnit, toDisplay, formatBoost } = require('./units');
+const { displayUnit, toDisplay, fromDisplay, formatBoost } = require('./units');
 
 const PEAKS = ['rpm', 'boost', 'power', 'torque'];
 const SAVE_RETRY_MS = 60000;
@@ -69,9 +69,8 @@ function temperature(value, sae) { return reading(value, '°C', sae); }
 function temperatureDifference(value, sae) { return reading(value, '°C', sae, 0, true); }
 function pressure(value, sae, digits) { return reading(value, 'bar', sae, digits); }
 
-/** The selected widget's requests, with each group the DME still accepts as one request. */
-function widgetReads(view, refused) {
-    const { requests, groups } = READS[view];
+/** The requests of a widget or page, with each group the DME still accepts as one request. */
+function groupedReads({ requests, groups }, refused) {
     return groups.filter((ids) => !refused.has(ids)).map((ids) => Object.assign({},
         requests.find((r) => r.id === ids[0]), { group: ids })).concat(requests.filter((r) =>
         r.service !== 0x22 || !groups.some((ids) => ids.includes(r.id) && !refused.has(ids))));
@@ -364,14 +363,40 @@ class Features {
         return EGS_VARIANTS[variant] ? OPTIONAL_EGS_GEAR : undefined;
     }
 
-    // Leave the first two Engine reads available for boost, unless the car publishes it.
-    boostStarted() { return this.liveBoostSeen || this.diagnostics.hasRequested(ENGINE_READS[1]); }
+    // The first Engine read belongs to boost, unless the car publishes it.
+    boostStarted() { return this.liveBoostSeen || this.diagnostics.hasRequested(uds(BOOST_ID)); }
+
+    dmeReply(now) { return (service, id, age) => this.diagnostics.reply({ ecu: DME, service, id }, now, age); }
+
+    /** Boost and its target in bar from the DME's own sensor reading. */
+    dmeBoost(now) {
+        const reply = this.dmeReply(now);
+        return { actual: preThrottle(reply), target: boostTarget(reply) };
+    }
+
+    /** Requests of a page or widget. BMW's own boost reading is only asked once MHD's has no value. */
+    sharedReads(source, now) {
+        const main = this.uds(BOOST_ID, now, 5000);
+        const spare = this.diagnostics.hasFinished(uds(BOOST_ID)) && !(u16(main, 3) < 65535);
+        return groupedReads(source, this.diagnostics.refusedGroups).filter(({ id }) => id !== BOOST_SPARE_ID || spare);
+    }
+
+    /** The boost group of the open page, which shares turns with the selected widget. */
+    pageBoost(now) {
+        if (!PAGE_READS[this.page] || this.simulate) return [];
+        return this.sharedReads(PAGE_READS[this.page], now).filter(({ id }) => id === BOOST_ID || id === BOOST_SPARE_ID);
+    }
+
+    /** The DME has been asked for boost and gave none, so the slower OBD pressures stand in. */
+    needsObdBoost(now) {
+        return this.diagnostics.hasFinished(uds(BOOST_ID)) && !finite(this.dmeBoost(now).actual);
+    }
 
     // The car publishes most Engine values itself. Ask the DME only for the missing ones,
     // so the rest of the queue goes to the readings that have no other source.
     engineReads(now, values, raw) {
         const live = [];
-        if (this.liveBoostSeen && finite(values.boostBar)) live.push(0x33, 0x0b, 0x70, 0x87);
+        if ((this.liveBoostSeen && finite(values.boostBar)) || !this.needsObdBoost(now)) live.push(0x33, 0x0b, 0x70, 0x87);
         if (finite(raw.rpm) && raw.rpm < 65535) live.push(0x0c);
         if (finite(raw.speed) && raw.speed < 65535) live.push(0x0d);
         if (values.torque !== '--') live.push(0x62, 0x63);
@@ -384,11 +409,19 @@ class Features {
         return ENGINE_READS.filter(({ id }) => !live.includes(id));
     }
 
+    /** Fuel reads without the OBD stand-ins for what the DME already answers in a group. */
+    fuelReads(now) {
+        const skip = this.needsObdBoost(now) ? [] : [0x33, 0x0b, 0x70, 0x87];
+        const fuel = decodeFuel(this.dmeReply(now)), asked = this.diagnostics.hasFinished(uds(0x5658));
+        if (!asked || finite(fuel.rail)) skip.push(0x23);
+        return FUEL_READS.filter(({ id }) => !skip.includes(id));
+    }
+
     requests(now, values, raw) {
         let page = [];
         switch (this.page) {
         case 'engine': page = raw ? this.engineReads(now, values, raw) : ENGINE_READS; break;
-        case 'fuel': page = FUEL_READS; break;
+        case 'fuel': page = this.fuelReads(now); break;
         case 'transmission': {
             const variant = this.gearbox(now);
             page = EGS_VARIANTS[variant] ? [GEARBOX_ID].concat(EGS_LIVE, EGS_HISTORY) : [GEARBOX_ID];
@@ -396,13 +429,14 @@ class Features {
         }
         case 'details': page = detailRequests(DETAIL_PAGES[this.offset], this.diagnostics, now); break;
         }
+        if (PAGE_READS[this.page] && !this.simulate) page = this.sharedReads(PAGE_READS[this.page], now).concat(page);
         if (!widgetActive(this)) return page;
 
         // Share one queue. Keep the faster interval on overlaps, and let a
         // grouped request satisfy overlapping Details or Fuel page reads.
         const reads = new Map();
         const batched = [];
-        for (const r of widgetReads(this.clusterTarget, this.diagnostics.refusedGroups)) {
+        for (const r of this.sharedReads(READS[this.clusterTarget], now)) {
             if (r.id === 0x52 && this.uds(0x550d, now, 90000)) continue;
             if (r.group) batched.push(...r.group);
             reads.set(key(r), r);
@@ -418,8 +452,7 @@ class Features {
 
     widgetData(now, air) {
         const view = this.clusterTarget;
-        const reply = (service, id, age) => this.diagnostics.reply({ecu: 0x12, service, id}, now, age);
-        const data = READS[view].decode(reply);
+        const data = READS[view].decode(this.dmeReply(now));
         if ('intake' in data && finite(air.intake)) data.intake = air.intake;
         if ('heat' in data && finite(air.heat)) data.heat = air.heat;
         return Object.assign(data, { view, language: this.display.language });
@@ -443,6 +476,9 @@ class Features {
     }
 
     engineBoost(values, now) {
+        const measured = this.dmeBoost(now).actual;
+        if (finite(measured)) return measured;
+        // The car's own value is one byte, so it stops at 25 psi or 2.54 bar.
         const live = values.boostBar;
         if (finite(live) && this.liveBoostSeen) return live;
         const sample = this.enginePressure(now, ENGINE_PRESSURE_MAX_AGE_MS);
@@ -451,6 +487,8 @@ class Features {
     }
 
     fuelBoost(now) {
+        const measured = this.dmeBoost(now);
+        if (finite(measured.actual)) return measured;
         const diag = this.diagnostics;
         const ambient = diag.obdValue(0x33, now);
         if (!finite(ambient)) return {};
@@ -459,8 +497,8 @@ class Features {
         const pressures = [diag.obdValue(0x0b, now), boostSensorPressure(pair)];
         if (high && high[2] & 1) pressures.push(u16(high, 3) / 32);
         const valid = pressures.filter(finite);
-        let target = u16(this.uds(0x4ab0, now), 3) / 256;
-        if (!finite(target) && pair && pair[2] & 1) target = u16(pair, 3) / 32;
+        let target;
+        if (pair && pair[2] & 1) target = u16(pair, 3) / 32;
         if (!finite(target) && pair && pair[2] & 4) target = u16(pair, 7) / 32;
         return { actual: valid.length ? (Math.max(...valid) - ambient) / 100 : undefined,
             target: finite(target) ? (target - ambient) / 100 : undefined };
@@ -495,9 +533,11 @@ class Features {
 
     fuel(now, air) {
         const diag = this.diagnostics;
+        const group = decodeFuel(this.dmeReply(now));
         const low = diag.reply(obd(0x0a), now, 15000);
         const lp = low && low[2] !== undefined ? low[2] * 0.03 : u16(this.uds(0x58f3, now), 3) * 0.001;
-        return Object.assign({}, air, { lp, hp: diag.obdValue(0x23, now), timing: diag.obdValue(0x0e, now) });
+        const hp = finite(group.rail) ? fromDisplay(group.rail, 'bar', true) : diag.obdValue(0x23, now);
+        return Object.assign({}, air, { lp, hp, timing: diag.obdValue(0x0e, now) });
     }
 
     fuelFlow(raw, now) {
@@ -537,7 +577,7 @@ class Features {
         if (values.power === '--' && finite(torque) && finite(rpm)) engine.power = n(rpm * torque / 9549.3 * 1.341, 'hp');
         if (finite(speed) && values.speed === '--') engine.speed = reading(speed, 'km/h', sae);
         engine.boostBar = air.boost;
-        if (finite(air.boost)) engine.boost = formatBoost(air.boost, sae);
+        if (finite(air.boost)) engine.boost = formatBoost(air.boost, sae, 1);
         const oil = values.oil === '--' ? this.diagnostics.obdValue(0x5c, now) : raw.oil - 48;
         engine.widget = widgetActive(this) && this.widgetData(now, air);
         if (values.oil === '--') engine.oil = temperature(oil, sae).replace('—', '--');
@@ -580,7 +620,7 @@ class Features {
         let boostRequest;
         if (motion) {
             if (values.boostBar > 0) this.liveBoostSeen = true;
-            if (!this.liveBoostSeen || !finite(values.boostBar)) {
+            if ((!this.liveBoostSeen || !finite(values.boostBar)) && this.needsObdBoost(now)) {
                 const sample = this.enginePressure(now, 15000);
                 if (sample) boostRequest = sample.request;
             }
@@ -591,15 +631,16 @@ class Features {
         const liveWidget = widgetActive(this);
         if (this.diagnostics.enabled && !this.mhd.pending && !this.mhd.checking) {
             const requests = this.requests(now, values, raw);
-            const preferred = [gearRequest, boostRequest];
+            const preferred = [gearRequest, boostRequest].concat(this.pageBoost(now));
             // Page reads can outnumber the queue's capacity. Give the fast widget
             // signals their own turns on every page.
             if (liveWidget) {
                 const { requests: [first], groups } = READS[this.clusterTarget];
-                preferred.push(...widgetReads(this.clusterTarget, this.diagnostics.refusedGroups).filter((r) =>
-                    r.group || r.id === first.id || groups.some((ids) => ids.includes(r.id))));
+                preferred.push(...this.sharedReads(READS[this.clusterTarget], now).filter((r) =>
+                    r.group || r.id === first.id || r.id === BOOST_SPARE_ID || groups.some((ids) => ids.includes(r.id))));
             }
-            this.diagnostics.tick(requests, now, preferred, rpmRequest, liveWidget);
+            // Engine and Fuel show boost, so they read at the pace of a widget.
+            this.diagnostics.tick(requests, now, preferred, rpmRequest, liveWidget || (!!PAGE_READS[this.page] && !this.simulate));
         }
         const sae = values.sae;
         this.display.sae = sae;
@@ -660,12 +701,12 @@ class Features {
             ['Intake air', temperature(fuel.intake, sae), 'intake'], ['Intake above outside', temperatureDifference(fuel.heat, sae), 'heat'],
             ['Fuel rail pressure', pressure(fuel.hp, sae, 0), 'hp'], ['Low-pressure fuel', pressure(fuel.lp, sae, 1), 'lp'],
             ['Ignition advance', n(fuel.timing, '°', 1), 'timing'],
-            ['Boost', finite(fuel.boost) ? formatBoost(fuel.boost, sae) : '—', 'boost', 'target'],
+            ['Boost', finite(fuel.boost) ? formatBoost(fuel.boost, sae, 1) : '—', 'boost', 'target'],
         ];
         return { subtitle: '5-minute history', readout: { label: 'Fuel flow', metric: 'flow',
             value: reading(lph, 'L/h', sae, 1) }, cards: readings.map(([title, value, key, other]) => ({ title, value, metric: key,
             trace: this.trace(key, now), trace2: other ? this.trace(other, now) : undefined,
-            target: other && finite(fuel.target) ? formatBoost(fuel.target, sae) : undefined })) };
+            target: other && finite(fuel.target) ? formatBoost(fuel.target, sae, 1) : undefined })) };
     }
 
     transmissionPage(sae, now) {

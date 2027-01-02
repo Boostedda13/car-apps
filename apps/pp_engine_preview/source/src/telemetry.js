@@ -41,7 +41,7 @@ function readings(raw, page = 'engine', saeOverride) {
         ? fromDisplay(raw.boost * (unit === 'PSI' ? 0.1 : 0.01), 'bar', unit === 'PSI') : undefined;
     const inUnits = (value, unit, digits) =>
         format(value === undefined ? value : toDisplay(value, unit, sae), digits, displayUnit(unit, sae));
-    const boost = boostBar === undefined ? '--' : formatBoost(boostBar, sae);
+    const boost = boostBar === undefined ? '--' : formatBoost(boostBar, sae, 1);
     if (page === 'fuel') return { sae, boost, boostBar };
     const rpm = numberIn(raw.rpm, 0, 65534) ? raw.rpm / 4 : undefined;
     const torque = numberIn(raw.torque, 0, 4095) ? raw.torque / 2 - 1023.5 : undefined;

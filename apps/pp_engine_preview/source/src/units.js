@@ -29,8 +29,9 @@ function fromDisplay(value, unit, sae, difference = false) {
     return (value - (difference ? 0 : offset)) / factor;
 }
 
-function formatBoost(bar, sae) {
-    return sae ? Math.round(toDisplay(bar, 'bar', true)) + ' psi' : bar.toFixed(2) + ' bar';
+/** Live readings pass one decimal for psi. Scales and limits stay whole. */
+function formatBoost(bar, sae, digits = 0) {
+    return sae ? toDisplay(bar, 'bar', true).toFixed(digits).replace(/^-(0\.?0*)$/, '$1') + ' psi' : bar.toFixed(2) + ' bar';
 }
 
 module.exports = { displayUnit, toDisplay, fromDisplay, formatBoost };

@@ -51,9 +51,9 @@ test('Selected widget requests share the app queue, and boost and retard decode 
     const {Features} = require('../package/data/features');
     const {Diagnostics} = require('../package/data/diagnostics');
     const {decodeCluster, BOOST_IDS} = require('../package/data/cluster-signals');
-    assert.deepEqual(BOOST_IDS,[0x4205,0x554c,0x4201]);
+    assert.deepEqual(BOOST_IDS,[0x58dd,0x4536,0x4651,0x554c,0x4201]);
     const diagnostics = new Diagnostics();
-    const state = { page:'engine', diagnostics, uds(){} };
+    const state = Object.assign(Object.create(Features.prototype), { page: 'engine', diagnostics, uds() {} });
     const reads = () => Features.prototype.requests.call(state,Date.now());
     assert(!reads().some(r => r.id === 0x4205));
     state.clusterTarget = 'ppfuel';
@@ -61,14 +61,14 @@ test('Selected widget requests share the app queue, and boost and retard decode 
     assert(!reads().some(r => r.id === 0x4205));
     state.clusterTarget = 'ppdata';
     const grouped = reads().find(r => r.group);
-    diagnostics.link = { silent:()=>false, readMany:async()=>Buffer.from([98,66,5,100,0,85,76,254,66,1,100,0]) };
+    diagnostics.link = { silent:()=>false, readMany:async()=>Buffer.from([98,88,221,100,0,69,54,0,0,70,81,64,0,85,76,254,66,1,100,0]) };
     await diagnostics.poll(grouped,0,Date.now());
     const values = decodeCluster((service,id,age)=>diagnostics.reply({service,id,ecu:18},Date.now(),age));
     assert.equal(values.retard,-0.75);
-    assert.equal(diagnostics.reply({service:34,id:0x4205,ecu:18},Date.now(),900).length,5);
+    assert.equal(diagnostics.reply({service:34,id:0x58dd,ecu:18},Date.now(),900).length,5);
     diagnostics.link.readMany=async()=>[127,34,49];
     await diagnostics.poll(grouped,0,Date.now());
-    assert.equal(reads().filter(r=>BOOST_IDS.includes(r.id) && !r.group).length,3);
+    assert.equal(reads().filter(r=>BOOST_IDS.includes(r.id) && !r.group).length,5);
     state.simulate=true;
     assert(!reads().some(r=>r.group || r.id === 0x4205));
 });
@@ -82,7 +82,7 @@ test('PP FUEL reads five words atomically, preserves page data and falls back on
     wrong[1] ^= 1;
     for (const bad of [[127,34,49],wrong,good.slice(0,-1),null,new Error('read failed')]) {
         const diagnostics = new Diagnostics();
-        const state = {page:'fuel', clusterTarget:'ppfuel', diagnostics, uds(){}};
+        const state = Object.assign(Object.create(Features.prototype), { page: 'fuel', clusterTarget:'ppfuel', diagnostics, uds() {} });
         const reads = () => Features.prototype.requests.call(state,Date.now());
         const batch = reads().find(r=>r.group);
         assert.deepEqual(batch.group,[0x5658,0x56c1,0x5889,0x5816,0x58f3]);
@@ -160,7 +160,7 @@ test('Selected widgets share eligible tabs but never compete with Faults or Engi
     let fast;
     f.diagnostics.tick = (requests, now, preferred, fallback, widget) => { fast = widget; };
     for (const [page,target,simulate,expected] of [
-        ['engine',null,false,false], ['engine','ppdata',false,true], ['engine','ppfuel',false,true],
+        ['engine',null,false,true], ['transmission',null,false,false], ['engine','ppdata',false,true], ['engine','ppfuel',false,true],
         ['engine','ppdata',true,false], ['settings','ppdata',false,true], ['fuel','ppfuel',false,true],
         ['details','ppfuel',true,true], ['transmission','ppdata',false,true], ['faults','ppdata',false,false],
     ]) {
@@ -186,7 +186,7 @@ test('Both selected widgets receive fresh shared readings on each permitted page
         assert.equal(fast,true);
         if (f.page === 'details') {
             const priority = preferred.filter(Boolean).map(r => r.id);
-            assert.ok(priority.includes(f.clusterTarget === 'ppfuel' ? 0x5658 : 0x4205));
+            assert.ok(priority.includes(f.clusterTarget === 'ppfuel' ? 0x5658 : 0x58dd));
         }
         assert.equal(new Set(requests.map(key)).size,requests.length);
         if (f.clusterTarget === 'ppfuel') assert.equal(requests.find(r=>r.group && r.group.includes(0x58f3)).interval,500);
@@ -346,12 +346,12 @@ test('An open page cannot starve the selected widget and still refreshes its own
     const { FUEL_WORDS } = require('../package/data/cluster-signals');
     for (const page of ['engine', 'fuel', 'transmission', 'details', 'settings']) {
         const run = await cadence(t, page, 'ppdata');
-        for (const [id, limit] of [[0x4205, 500]]) {
+        for (const [id, limit] of [[0x58dd, 500]]) {
             assert.ok(run.worst(id) <= limit, `${page} ${id.toString(16)}: ${run.worst(id)} ms`);
         }
         const gaps = run.sent.slice(1).map((ms, i) => ms - run.sent[i]);
         assert.ok(Math.min(...gaps) >= 125, page + ' gap ' + Math.min(...gaps));
-        if (page === 'engine') for (const id of [0x0b, 0x05, 0x5c]) assert.ok(run.worst(id) <= 8000, 'page read ' + id + ': ' + run.worst(id));
+        if (page === 'engine') for (const id of [0x05, 0x5c]) assert.ok(run.worst(id) <= 8000, 'page read ' + id + ': ' + run.worst(id));
         if (page === 'fuel') assert.ok(run.worst(0x5656) < 7000, 'fuel flow: ' + run.worst(0x5656));
         const fuel = await cadence(t, page, 'ppfuel');
         assert.ok(fuel.worst(FUEL_WORDS[0]) <= 900, `${page} fuel: ${fuel.worst(FUEL_WORDS[0])} ms`);
@@ -361,7 +361,7 @@ test('An open page cannot starve the selected widget and still refreshes its own
 test('Page reads the DME never answers back off while a widget is selected', async t => {
     t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000000 });
     const run = await cadence(t, 'engine', 'ppdata', { silent: [0x70, 0x87, 0x5c, 0xa4] });
-    const times = run.seen[0x4205].filter(ms => ms > 1020000);
+    const times = run.seen[0x58dd].filter(ms => ms > 1020000);
     const slow = times.slice(1).filter((ms, i) => ms - times[i] > 900).length;
     assert.ok(slow <= 4, slow + ' stalls in 20 seconds');
 });
@@ -452,11 +452,11 @@ test('The open app reads every widget in its groups and one by one once a group 
     const { READS } = require('../package/data/cluster-signals');
     for (const [name, { requests, groups }] of Object.entries(READS)) {
         const diagnostics = new Diagnostics();
-        const state = { page: 'settings', clusterTarget: name, diagnostics, uds() {} };
+        const state = Object.assign(Object.create(Features.prototype), { page: 'settings', clusterTarget: name, diagnostics, uds() {} });
         const reads = () => Features.prototype.requests.call(state, Date.now());
         assert.deepEqual(reads().filter(r => r.group).map(r => r.group), groups, name);
         const ids = () => reads().flatMap(r => r.group || [r.id]).sort();
-        const wanted = Array.from(new Set(requests.map(r => r.id))).sort();
+        const wanted = Array.from(new Set(requests.map(r => r.id))).filter(id => id !== 0x4205).sort();
         assert.deepEqual(ids().filter(id => wanted.includes(id)), wanted, name + ' asks for each reading once');
         diagnostics.link = { silent: () => false, readMany: async () => [127, 34, 49] };
         for (const read of reads().filter(r => r.group)) await diagnostics.poll(read, 0, Date.now(), true);

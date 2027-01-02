@@ -8,26 +8,30 @@ The background reader works at best effort: one request at a time, and the next 
 
 | Widget | Request | Values | Every |
 | --- | --- | --- | --- |
-| PP DATA | `22 4205 554C 4201` | Boost, average timing pulled, air pressure (subtracted from boost) | 0.25 s |
+| PP DATA | `22 58DD 4536 4651 554C 4201` | Boost, target minus boost, wastegate duty cycle, average timing pulled, air pressure | 0.25 s |
 | | `23 B00060D2`, 44 bytes | MHD CAN ethanol (first byte), active map (last byte) | 2 s |
 | | `01 0F` | Intake temperature | 4 s |
 | PP FUEL | `22 5658 56C1 5889 5816 58F3` | HPFP and target, lambda and target, LPFP | 0.5 s |
 | | `23 B00060D2`, 44 bytes | MHD CAN ethanol | 5 s |
-| PP BOOST | `22 4205 4AB0 4651 554C 4201` | Boost, target, wastegate duty cycle, average timing pulled, air pressure | 0.25 s |
+| PP BOOST | `22 58DD 4536 4651 554C 4201` | The same | 0.25 s |
 | | `01 0F` | Intake temperature | 4 s |
 | PP HEAT | `22 4436 4201 4650 4402 4300` | Oil pressure, air pressure, gearbox oil, engine oil, coolant | 1 s |
 | | `01 0F` | Intake temperature | 2 s |
 | PP KNOCK | `23` timing block, 12 bytes | Timing correction, 6 cylinders | 0.25 s |
-| | `22 4205 554C 4201` | Boost, average timing pulled, air pressure | 0.5 s |
-| PP PULL | `22 4205 554C 4201` | Boost, average timing pulled, air pressure | 0.25 s |
-| | `22 5658 56C1 5889` | HPFP and target, lambda | 0.5 s |
+| | `22 58DD 4536 4651 554C 4201` | The same | 0.5 s |
+| PP PULL | `22 58DD 4536 4651 554C 4201` | The same | 0.25 s |
+| | `22 5658 56C1 5889 5816 58F3` | HPFP and target, lambda | 0.5 s |
 | | `01 0F` | Intake temperature | 4 s |
+
+From 0.2.78 every widget with boost sends the same group, and so do the Engine and Fuel pages of the app (`PAGE_READS`), so an open page and the widget on screen share one reply. The DME answers five values about as fast as one. Engine asks every 0.25 s and Fuel also sends the five-word fuel group every second for rail pressure. Engine takes RPM, torque, oil and coolant from the signals the car publishes by itself. They arrive about ten times a second, faster than any DME read.
 
 These are sent only when needed:
 
 | Request | Values | When |
 | --- | --- | --- |
 | `22 F101` | DME software, to choose the memory reads | Once, for PP DATA, PP FUEL and PP KNOCK |
+| `22 4205` | BMW's own boost pressure | Only after `58DD` alone gives no value |
+| `01 33`, `0B`, `70`, `87` | OBD pressures, for Engine and Fuel | Only when neither boost reading answers |
 | `22 550D` | BMW ethanol, used when the MHD reading is missing or zero | 30 s, PP DATA and PP FUEL |
 | `01 52` | OBD ethanol | 30 s, only after `550D` fails |
 | `01 46` | Outside temperature, for PP DATA, PP BOOST and PP HEAT | 10 s, only when the car does not publish it |
@@ -64,6 +68,9 @@ Still open: every cylinder read 0.0 at idle, so confirm under load that the timi
 
 ## Decoding notes
 
+- Boost is `58DD` minus `4201`. `58DD` is the value MHD logs as Boost: two bytes, 0.078125 hPa a step, up to 5120 hPa. On the owner's logs it stays within about 0.3 psi of MHD+ Boost (service 23, `B000602A`) up to 35 psi, so the extra memory read is not needed. Up to 0.2.77 the widgets read `4205`, which has the same scale and had topped out near 33 psi on the car. The two have not been compared on the car yet. The read test prints both.
+- The target is boost plus `4536`, which is target minus actual, signed, 0.125 hPa a step. FFFF is -0.125 hPa here, not a missing value. The sum matches MHD's Boost target RAM within about 0.01 bar on 794 steady log samples. `4AB0` also holds the target but stops at 2560 hPa, about 23 psi, and was a dash above that until 0.2.77. Details still shows `4AB0`.
+- The car's own boost signal is one byte, so the app's Engine gauge stopped at 25.4 psi until 0.2.77. It is now used only until the DME answers.
 - Memory words (service 23) arrive low byte first. Service 22 values arrive high byte first.
 - The timing block address and cylinder order depend on the exact DME program in F101 (`TIMING_READS`). Eight of the nine listed `5C64` version 14 programs store cylinders 1, 5, 3, 6, 2, 4. `00005C6414C808` stores 1 to 6. The read is skipped on any other software. The reply is sorted by cylinder before anything else uses it.
 - `554C` and `4650` are one byte. Add new one-byte identifiers to `BYTE_IDS` before grouping them.

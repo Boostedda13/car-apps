@@ -30,10 +30,11 @@ const s8 = (b, at) => b.readInt8(at);
 const s16 = (b, at) => b.readInt16BE(at);
 const f = (label, id, size, read, scale, offset, unit) => ({ label, id, size, read, scale, offset, unit });
 const D = {
-    boost: f('boost, absolute', 0x4205, 2, u16, 0.078125, 0, 'hPa'),
+    boost: f('boost, absolute', 0x58dd, 2, u16, 0.078125, 0, 'hPa'),
+    spare: f('BMW boost, absolute', 0x4205, 2, u16, 0.078125, 0, 'hPa'),
     air: f('air pressure', 0x4201, 2, u16, 0.0390625, 0, 'hPa'),
     retard: f('average retard', 0x554c, 1, s8, 0.375, 0, 'deg'),
-    target: f('boost target, absolute', 0x4ab0, 2, u16, 0.0390625, 0, 'hPa'),
+    deviation: f('target minus boost', 0x4536, 2, s16, 0.125, 0, 'hPa'),
     wastegate: f('wastegate duty', 0x4651, 2, u16, 100 / 65536, 0, '%'),
     oilPressure: f('oil pressure, absolute', 0x4436, 2, u16, 1, 0, 'hPa'),
     gearbox: f('gearbox oil', 0x4650, 1, u8, 0.75, -48, 'C'),
@@ -42,6 +43,8 @@ const D = {
     rail: f('rail', 0x5658, 2, u16, 0.29007548, 0, 'psi'),
     railTarget: f('rail target', 0x56c1, 2, u16, 0.29007548, 0, 'psi'),
     lambda: f('lambda x100', 0x5889, 2, u16, 100 / 4096, 0, ''),
+    lambdaTarget: f('lambda target x100', 0x5816, 2, u16, 100 / 4096, 0, ''),
+    lowPressure: f('low pressure', 0x58f3, 2, u16, 0.0145037738, 0, 'psi'),
 };
 const hex = (n, w) => n.toString(16).toUpperCase().padStart(w, '0');
 const obd = pid => ({ ecu: DME, sid: 1, data: [pid], echo: [pid] });
@@ -188,10 +191,10 @@ async function main() {
             await show('CAN ethanol alone', memory(0xb00060d2, 1), reply => reply.length === 2 && reply[0] === 0x63 && [reply[1] + '%']);
         }
         const groups = [
-            ['Boost, retard, air', [D.boost, D.retard, D.air]],
-            ['PP BOOST group', [D.boost, D.target, D.wastegate, D.retard, D.air]],
+            ['Boost group', [D.boost, D.deviation, D.wastegate, D.retard, D.air]],
+            ['Both boost readings', [D.boost, D.spare]],
             ['PP HEAT group', [D.oilPressure, D.air, D.gearbox, D.oil, D.coolant]],
-            ['PP PULL fuel group', [D.rail, D.railTarget, D.lambda]],
+            ['Fuel group', [D.rail, D.railTarget, D.lambda, D.lambdaTarget, D.lowPressure]],
         ];
         const single = new Set();
         for (const [name, fields] of groups) {

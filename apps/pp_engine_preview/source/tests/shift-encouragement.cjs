@@ -339,6 +339,7 @@ test('OBD-only Engine updates keep fresh RPM, gear, boost and other fields on th
     diag.link = {
         silent: () => false,
         read: async (ecu, id) => { note(id); return [0x62, id >> 8, id & 255, 0, 0]; },
+        readMany: async (ecu, ids) => { note(ids[0]); return [0x62].concat(...ids.map((id) => [id >> 8, id & 255, 0].concat(id === 0x554c ? [] : 0))); },
         physical: async (ecu, service, [id]) => { note(id); return id === 0x0c ? rpmReply : [0x41, id, 0]; },
     };
     const preferred = [EGS_GEAR, ENGINE_BOOST_READS[2]];

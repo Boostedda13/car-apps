@@ -2,7 +2,7 @@
 
 // Fixed DME measurements only. No session change, keepalive or control requests.
 // The foreground app has priority and revokes the short lease when it connects.
-const { READS, BYTE_IDS, splitReply, DME_SOFTWARE, MHD_MODES, mhdMode, TIMING_ID, timingRead, orderTiming } = require('../../package/data/cluster-signals');
+const { READS, BYTE_IDS, BOOST_ID, BOOST_SPARE_ID, splitReply, DME_SOFTWARE, MHD_MODES, mhdMode, TIMING_ID, timingRead, orderTiming } = require('../../package/data/cluster-signals');
 const TASU = 'com.harman.infotainment.systemfunctions.tasu.tasu.InternalTasu';
 const INSTANCE = 'SystemFunctionsInternalTasuInst1';
 const TASU_SPEC = { instances: [INSTANCE], methods: ['sendTasuRequest'], broadcasts: ['sendTasuResponse'] };
@@ -95,6 +95,7 @@ function createIntake(config, native, clock = Date.now, invoke = fn => fn()) {
             if (entry.due > now) continue;
             if (entry.id === DME_SOFTWARE ? mhd !== undefined :
                 entry.service === 0x23 && !memoryRead(entry)) continue;
+            if (entry.id === BOOST_SPARE_ID && !entries.some(r => r.id === BOOST_ID && r.failures)) continue;
             if (entry.service === 1 && ((entry.id === 0x46 && Number.isFinite(outside)) ||
                 (entry.id === 0x52 && !entries.some(r => r.id === 0x550d && r.failures)))) continue;
             return entry;

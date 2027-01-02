@@ -6,7 +6,7 @@ const Module = require('module');
 const path = require('path');
 const TOOLS = path.join(__dirname, '../../tools/pp-data-overlays/');
 const SCENE = process.env.PP_SCENE || '';
-const SIZES = { 0x4205: '4100', 0x4201: '6500', 0x554c: 'fc', 0x4ab0: '9000', 0x4651: '2000', 0x4436: '1400',
+const SIZES = { 0x58dd: '4100', 0x4205: '4100', 0x5816: '0e00', 0x58f3: '1000', 0x4201: '6500', 0x554c: 'fc', 0x4536: 'fd80', 0x4651: '2000', 0x4436: '1400',
     0x5658: '2710', 0x56c1: '2869', 0x5889: '0e00', 0x4650: 'a8', 0x4402: '00c0', 0x4300: '0e60', 0xd9d0: '00100008647700' };
 let receive, polls = 0;
 
@@ -30,8 +30,8 @@ function answer({ serviceID: sid, udsData: d, targetAddress: ecu }) {
         const id = SCENE === 'other software' ? '0000999914320600' : '00005c6414320600';
         return [0x62, 0xf1, 1].concat(new Array(17).fill(0), [8], Array.from(Buffer.from(id, 'hex')).slice(0, 7));
     }
-    if (d.length === 2 && d.readUInt16BE(0) === 0x4205 && ++polls > 3) return no(0x21);
-    if (SCENE === 'refuses heat' && d.length === 10) return no(0x31);
+    if (d.length === 2 && d.readUInt16BE(0) === 0x58dd && ++polls > 3) return no(0x21);
+    if (SCENE === 'refuses heat' && d.length === 10 && d.readUInt16BE(0) === 0x4436) return no(0x31);
     const out = [0x62];
     for (let i = 0; i < d.length; i += 2) {
         const value = SIZES[d.readUInt16BE(i)];

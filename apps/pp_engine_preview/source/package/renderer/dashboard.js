@@ -184,7 +184,7 @@ function drawReading(canvas, { x, y, w, key, unit, style, ticks, color, intakeRo
     const right = style.align === 'right' ? x + w - INSET : null;
     drawValue(canvas, value, unit, style.size, color, x + INSET, right, baseline);
     if (Number.isFinite(peak)) {
-        const peakValue = key === 'boost' && unit === 'psi' ? String(Math.round(peak)) : peak.toFixed(key === 'boost' ? 2 : 0);
+        const peakValue = peak.toFixed(key !== 'boost' ? 0 : unit === 'psi' ? 1 : 2);
         const size = style.peakY ? SIZE.caption : SIZE.peakSmall;
         const rowY = APP.y + y + (style.peakY || style.labelY);
         const label = t('Peak') + '  ';

@@ -90,7 +90,7 @@ test('returning to Engine reads a supported 5C64 map even when Fuel gauges are b
         if (request[1] === 0x01) throw new Error('Gauge service temporarily unavailable');
     }, () => foreground);
     features.action('page:fuel');
-    await advance(100);
+    await advance(2500); // the refused groups and single DME reads come first
     const retryAt = features.diagnostics.retryAt;
     assert(retryAt > Date.now() + 10000);
     features.action('page:engine');
